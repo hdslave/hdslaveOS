@@ -1,7 +1,7 @@
 <h1 align="center">hdslaveOS</h1>
 
 <p align="center"><strong>A techno OS for the Akai MPC Sample</strong><br>
-Drum machines, acid bass and kick synths with their own screens, on a 16-track groovebox OS built on <a href="https://github.com/keremimo/melodee-sample">Melodee</a> by Kerem Kiliç (Ellic Studio). Currently on Melodee v0.10.0.</p>
+Drum machines, acid bass and kick synths with their own screens, on a 16-track groovebox OS built on <a href="https://github.com/keremimo/melodee-sample">Melodee</a> by Kerem Kiliç (Ellic Studio). Currently on Melodee v0.10.4.</p>
 
 <p align="center">
   <a href="https://github.com/hdslave/hdslaveOS/releases/latest"><b>Download</b></a> ·
@@ -416,6 +416,11 @@ Kerem Kiliç (Ellic Studio). hdslaveOS is an independent project: Ellic Studio
 does not make or support it.
 
 Melodee and hdslaveOS are licensed under AGPL-3.0-only ([LICENSE](LICENSE)).
+Melodee's own code comes with additional terms under section 7 of that
+licence ([NOTICE](NOTICE)): its author's name and copyright stay on the
+Credits page (Settings > About, B3), a modified version has its own name and
+presents Melodee's changes as Melodee's, and the names Melodee and Ellic
+Studio, Melodee's logo and its boot art are not licensed with the code.
 They use JUCE under the AGPLv3, and the Rubik typeface and the other screen
 fonts under the SIL Open Font License 1.1 ([THIRD_PARTY.md](THIRD_PARTY.md)).
 hdslaveOS's boot film, the hdslave intro, is not covered by the AGPL (all

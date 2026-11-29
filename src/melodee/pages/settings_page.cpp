@@ -368,8 +368,15 @@ void credits_draw(Paint& p) {
     p.text(version, x, y + 30, w, 14, p.fit(version, plain(colour::sec, type::small), w, type::floor));
     unsigned effects = effect_count(); // as the effect picker counts them: not None, not the plug-in slot
     juce::String juce_version = juce::String(JUCE_MAJOR_VERSION) + "." + juce::String(JUCE_MINOR_VERSION) + "." + juce::String(JUCE_BUILDNUMBER);
+    // Melodee's attribution, the two lines its NOTICE (AGPL-3.0 section 7(b)) asks a work built on it to keep here.
+    const juce::String notice[] {juce::String::fromUTF8("Based on Melodee by Kerem Kili\xc3\xa7 (Ellic Studio)"),
+                                 juce::String::fromUTF8("Copyright (C) 2026 Kerem Kili\xc3\xa7 (Ellic Studio)")};
+    float ny = y + 52;
+    for (const auto& line : notice) {
+        p.text(line, x, ny, w, 13, p.fit(line, plain(colour::text, type::small, Weight::Medium), w, type::floor));
+        ny += 14.5f;
+    }
     const std::pair<const char*, juce::String> rows[] {
-        {"FORK OF", juce::String::fromUTF8("Melodee by Kerem Kili\xc3\xa7 (Ellic Studio)")},
         {"ENGINES", "Sampler, plug-ins, MIDI"},
         {"EFFECTS", juce::String(effects) + " effects, " + juce::String(punch_count) + " punches"},
         {"TRACKS", juce::String(track_count) + " tracks, " + juce::String(pattern_count) + " patterns each"},
@@ -377,7 +384,7 @@ void credits_draw(Paint& p) {
         {"TYPE", "Rubik, SIL Open Font Licence"},
         {"LICENCE", "AGPL-3.0"},
     };
-    float ry = y + 54;
+    float ry = ny + 8;
     for (const auto& row : rows) {
         p.text(row.first, x, ry, 64, 13, caps_text(colour::mid));
         p.text(row.second, x + 66, ry, w - 66, 13, p.fit(row.second, plain(colour::text, type::small, Weight::Medium), w - 66, type::floor));
