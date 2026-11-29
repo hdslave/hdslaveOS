@@ -290,7 +290,7 @@ struct UiState {
     // on empty time waiting for the tap that sets its end (-1 none).
     bool song_all = false;
     int16_t song_loop_in = -1;
-    std::array<uint64_t, 2> song_used {}; // the selected track's patterns that hold notes, a bit each (K2's list, refreshed on Song)
+    std::array<uint64_t, 2> song_used {}; // the selected track's patterns that hold notes or a frozen print, a bit each (K2's list, refreshed on Song)
     // Jam capture (model/jam_log.h): the bars of the run being logged and whether one is (Song's foot), the jams
     // kept; JAMS (Song's Shift + B1): open, the jam picked (its index, oldest first), its bars, the part FROM-TO
     // (bars, TO not included), and whether B2 plays it.

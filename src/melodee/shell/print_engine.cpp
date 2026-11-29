@@ -480,6 +480,7 @@ FreezeReady PrintEngine::freeze_pack(const PrintJob& job, const PrintTable& know
     pack->tap = job.tap;
     pack->deep = job.deep; // freeze plan F2d
     pack->serial = job.serial;
+    pack->transport = hears_transport(*job.project, job.track); // its plug-in hears the song stopped under its prints
     { // freeze plan F2c: what its prints were made at (a print whose hash still matches was made at these too)
         Mix m = print_mix(job.project->tracks[job.track % track_count]);
         pack->level = m.level; pack->pan = m.pan;

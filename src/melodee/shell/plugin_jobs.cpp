@@ -394,11 +394,15 @@ void Context::toggle_plugin_transport(unsigned entry) {
     if (entry >= max_plugins || !project.plugins[entry].used()) return;
     // A frozen track's prints hold what the plug-in played hearing Play or not (its own sequence, a tempo-synced
     // effect): unfreeze first, as for any edit of a frozen track's sound. A chain's plug-in only in a Post FX print.
+    // A freeze still being printed too: its pack takes TRANSPORT as it was when its job started (FreezePack::transport).
     for (unsigned t = 0; t < track_count; ++t) {
-        if (!frozen(t)) continue;
+        if (!freeze_protects_track(t)) continue;
         const auto& tr = project.tracks[t];
         bool held = tr.engine == EngineKind::Plugin && tr.plugin == entry;
-        if (prints.freeze[t].tap == PrintTap::PostFx)
+        bool post = false;
+        for (const TrackFreeze* f : {&prints.freeze[t], &freeze_requested[t], &freeze_submitted[t]})
+            post |= f->frozen() && f->tap == PrintTap::PostFx;
+        if (post)
             for (const auto& slot : tr.fx.slots) held |= slot.kind == plugin_effect_kind && unsigned(slot.params[0]) == entry;
         if (held && frozen_edit(t)) return;
     }

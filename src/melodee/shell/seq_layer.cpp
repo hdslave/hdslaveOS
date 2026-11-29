@@ -54,7 +54,7 @@ void new_take(Context& c) {
     unsigned t = c.ui.track % track_count;
     int empty = -1;
     for (unsigned n = 0; n < pattern_count && empty < 0; ++n)
-        if (c.patterns.at[t][n].empty() && !c.pattern_frozen(t, n)) empty = int(n); // a frozen one is not free
+        if (c.pattern_free(t, n)) empty = int(n); // a frozen one is not free
     if (empty < 0) { c.notice("No empty pattern left"); return; }
     launch_one(c, unsigned(empty));
     if (c.ui.recording) return;

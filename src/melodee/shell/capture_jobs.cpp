@@ -59,7 +59,7 @@ void Context::capture() {
         if (!(ask.tracks >> t & 1)) continue;
         Pattern laid;
         if (!lay_capture(*capture_ring, t, window, ask, laid)) continue;
-        int into = capture_into(patterns.at[t], project.tracks[t].pattern); // the one playing when empty, else the next empty
+        int into = next_free(t, project.tracks[t].pattern); // the one playing when free, else the next free one (capture_into())
         if (into < 0) { ++full; continue; }
         laid.feel = patterns.at[t][size_t(into)].feel; // an empty pattern's own settings stay
         laid.follow = patterns.at[t][size_t(into)].follow;

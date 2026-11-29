@@ -409,11 +409,11 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     if (ui_.colour_sheet && !ui_.colour_seq && ui_.track != ui_.colour_track) track_colour_button(context_, SurfaceButton::TopRight); // TRACK COLOUR: kept as it is
     show_track_colours(*project_); // issue 69: the colour each track shows, for the pads and the screen
     ui_.tempo_locked = ui_.settings.midi.sync_in == MidiSync::Clock && midi_io.tempo_in(); // MIDI clock in leads the tempo
-    if (ui_.page == PageId::Song) { // issue 60: K2's list, the selected track's patterns that hold notes
-        ui_.song_used = {};
+    if (ui_.page == PageId::Song) { // issue 60: K2's list, the selected track's patterns that hold notes (or a print:
+        ui_.song_used = {};          // one frozen without notes is not the next empty one)
         const unsigned t = ui_.track % track_count;
         for (unsigned n = 0; n < pattern_count; ++n)
-            if (!context_.patterns.at[t][n].empty()) ui_.song_used[n / 64] |= uint64_t(1) << (n % 64);
+            if (!context_.patterns.at[t][n].empty() || context_.pattern_frozen(t, n)) ui_.song_used[n / 64] |= uint64_t(1) << (n % 64);
     }
     // Tap Tempo held half a second with nothing turned: the Tempo page; held on it, back to the page under it.
     switch (tap_tick(tap, now, ui_.page == PageId::Tempo)) {

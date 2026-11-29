@@ -129,7 +129,7 @@ void Context::song_to_pattern() {
     int column = -1;
     for (unsigned p = 0; p < pattern_count && column < 0; ++p) {
         bool free = true;
-        for (unsigned t = 0; t < track_count && free; ++t) free = patterns.at[t][p].empty();
+        for (unsigned t = 0; t < track_count && free; ++t) free = pattern_free(t, p); // not one frozen without notes
         for (unsigned n = 0; n < song.count && free; ++n) free = song.clips[n].pattern != p;
         if (free) column = int(p);
     }

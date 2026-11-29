@@ -148,7 +148,7 @@ void Context::print_sheet_go(bool deep_freeze) {
     if (none_of(deep_freeze ? deep_picks : sheet.picks)) { notice(deep_freeze ? "No pattern with notes" : "No pattern lit"); return; }
     PrintAsk ask;
     ask.track = uint8_t(t);
-    ask.patterns = sheet.picks;
+    ask.patterns = deep_freeze ? deep_picks : sheet.picks; // a deep freeze: those it takes, named (none left out lit)
     ask.tap = sheet.tap;
     ask.tail = sheet.tail;
     ask.mode = PrintAsk::Freeze;

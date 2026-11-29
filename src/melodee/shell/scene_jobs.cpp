@@ -86,7 +86,7 @@ void Context::launch_scene(unsigned scene, bool quiet) {
             sync_pattern(t, unsigned(target));
         }
         launch(t, unsigned(target));
-        count += !pattern.empty();
+        count += !pattern.empty() || pattern_frozen(t, unsigned(target)); // one frozen without notes plays its print
     }
     const auto& s = project.scenes[scene];
     if (s.tempo) { // on the bar the patterns take over on (stopped, at once)
@@ -191,7 +191,8 @@ void Context::clear_scene(unsigned scene) {
 
 // Shift + Erase on Sequences, then two pads: sequence `to` becomes a copy of `from` (its name, tempo, colour and
 // mutes), each pattern it keeps copied into the track's next free pattern so the two are edited apart
-// (copy_scene_links); one undo. A track with no free pattern keeps the same pattern in both.
+// (copy_scene_links), never one a print plays in place of; one undo. A track with no free pattern keeps the same
+// pattern in both.
 void Context::copy_scene(unsigned from, unsigned to) {
     from %= pattern_count; to %= pattern_count;
     if (from == to) return;
@@ -202,7 +203,11 @@ void Context::copy_scene(unsigned from, unsigned to) {
     edit.track = ui.track;
     edit.scene_before = std::make_unique<SceneState>(scene_state(project, to));
     std::vector<PatternCopy> copies;
-    const unsigned shared = copy_scene_links(project, patterns, from, to, copies);
+    std::array<PatternBits, track_count> held {}; // frozen patterns (or on their way): one without notes is not free
+    for (unsigned t = 0; t < track_count; ++t)
+        for (unsigned p = 0; p < pattern_count; ++p)
+            if (pattern_frozen(t, p)) held[t][p / 64] |= uint64_t(1) << (p % 64);
+    const unsigned shared = copy_scene_links(project, patterns, from, to, copies, &held);
     for (const auto& c : copies) {
         Pattern made = patterns.at[c.track][c.from];
         edit.patterns_before.push_back({c.track, c.into, patterns.at[c.track][c.into]});

@@ -452,15 +452,15 @@ void duplicate(Context& c, int index) {
     c.sync_song();
 }
 
-// A copy of its pattern in the first empty slot, so editing it changes this clip alone.
+// A copy of its pattern in the first empty slot (not one frozen without notes: Context::pattern_free()), so editing it
+// changes this clip alone.
 void own_pattern(Context& c, int index) {
     auto& song = c.project.song;
     Clip clip = song.clips[size_t(index)];
-    const auto& patterns = c.patterns.at[clip.track];
     for (unsigned n = 0; n < pattern_count; ++n) {
         bool placed = false;
         for (unsigned k = 0; k < song.count; ++k) placed |= song.clips[k].track == clip.track && song.clips[k].pattern == n;
-        if (placed || !patterns[n].empty() || n == clip.pattern) continue;
+        if (placed || !c.pattern_free(clip.track, n) || n == clip.pattern) continue;
         c.copy_pattern(clip.track, clip.pattern, n);
         song.clips[size_t(index)].pattern = uint8_t(n);
         c.sync_song();

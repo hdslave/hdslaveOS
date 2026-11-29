@@ -568,6 +568,17 @@ public:
         const unsigned t = track % track_count;
         return (frozen(t) && prints.freeze[t].plays(pattern)) || freeze_requested[t].plays(pattern) || freeze_submitted[t].plays(pattern);
     }
+    // A pattern to put something new in: no notes, and no print in its place (one frozen without notes holds what its
+    // plug-in played by itself). next_free(): `from` when it is free, else the next free one after it, round to the
+    // first (-1: none), where Capture and VARY write.
+    bool pattern_free(unsigned track, unsigned pattern) const {
+        return patterns.at[track % track_count][pattern % pattern_count].empty() && !pattern_frozen(track, pattern % pattern_count);
+    }
+    int next_free(unsigned track, unsigned from) const {
+        for (unsigned n = 0; n < pattern_count; ++n)
+            if (pattern_free(track, (from + n) % pattern_count)) return int((from + n) % pattern_count);
+        return -1;
+    }
     // The patterns a freeze can take (a bit each): those with notes, and on a PLUGIN track whose plug-in hears the
     // transport (TRANSPORT on, model/print.h's hears_transport()) every one, as such a plug-in may play with no note
     // sent (a sequencer or an arpeggiator of its own). A pattern without notes is frozen only when it is picked: by

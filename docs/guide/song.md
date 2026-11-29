@@ -15,7 +15,7 @@ cursor's bar and time, and the loop.
 | Encoder | Move the cursor by a bar. |
 | Pads | Select a lane. An empty track opens its [new track cards](tracks.md#make-a-new-track), then comes back to Song. |
 | **K1** | Zoom (4–64 bars). |
-| **K2** / **K3** | The next clip's pattern and length (1–128 bars), or those of the clip under the cursor. **K2** steps through the track's patterns that hold notes and the next empty one (A1, A2 … H16). |
+| **K2** / **K3** | The next clip's pattern and length (1–128 bars), or those of the clip under the cursor. **K2** steps through the track's patterns that hold notes or a frozen print and the next empty one (A1, A2 … H16). |
 | **PAD BANK** | Show all 16 tracks at once, or the selected track's lanes again. With all tracks shown, copy, paste and erase of a loop range work on every track. |
 | **B3** | Place a clip of the pattern and length on **K2** and **K3**. On a clip: duplicate it after itself. |
 | **B2** | Mute or unmute the clip. |

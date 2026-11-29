@@ -355,8 +355,10 @@ class PluginHostTests(unittest.TestCase):
                                 str(ROOT / "tests/clap_fixture.cpp"), "-o", str(plugin)], check=True)
             env = {**os.environ, "MELODEE_PLUGIN_STAGE": str(Path(temp) / "stage")}
             modes = ("freeze", "transport-off", "plain", "deep-stage", "deep-command", "gate", "launch")
+            # Where a frozen pattern without notes is not taken for an empty one: the pages and jobs, at one rate.
+            pages = ("scene", "song", "song-own", "song-column", "vary", "capture", "deep-sheet", "seq-copy", "gate-pending")
             for rate in (44100, 48000):
-                for mode in modes:
+                for mode in modes + (pages if rate == 44100 else ()):
                     plugin = plain if mode == "plain" else sequencer
                     with self.subTest(rate=rate, mode=mode):
                         run = subprocess.run([str(ROOT / "build/test-transport-freeze"), str(card), str(plugin), mode, str(rate)],

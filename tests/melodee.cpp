@@ -13160,6 +13160,8 @@ void sequence_links() {
         CHECK(free_pattern(*p, *bank, 0, 0, 1) == 6);
         CHECK(free_pattern(*p, *bank, 0, 0, 7) == 2); // the scene copied onto may give up its own
         CHECK(free_pattern(*p, *bank, 1, 4, 1) == 5);
+        PatternBits held {}; held[0] = uint64_t(1) << 6; // P7 frozen (a print plays there): not free
+        CHECK(free_pattern(*p, *bank, 0, 0, 1, &held) == 7);
         std::vector<PatternCopy> copies;
         CHECK(copy_scene_links(*p, *bank, 0, 1, copies) == 0);
         CHECK(copies.size() == 2);

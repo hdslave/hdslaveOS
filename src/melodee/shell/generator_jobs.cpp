@@ -37,9 +37,7 @@ void Context::vary(Variation v) {
     bool kit = t.engine == EngineKind::Sampler || drum_pads(t); // Drums pads: a key is a drum, as a kit's
     if (kit && !variation_on_kit(v)) { notice(std::string(variation_name(v)) + ": not on a kit"); return; }
     if (pattern().empty()) { notice("No notes to vary"); return; }
-    int into = -1; // the next empty pattern after the one playing, round to the first (as Capture)
-    for (unsigned k = 1; k <= pattern_count && into < 0; ++k)
-        if (patterns.at[ui.track][(t.pattern + k) % pattern_count].empty()) into = int((t.pattern + k) % pattern_count);
+    const int into = next_free(ui.track, t.pattern + 1); // the next free pattern after the one playing, round to the first (as Capture)
     if (into < 0) { notice("No empty pattern for a variation"); return; }
     VaryPlace place;
     place.kit = kit; place.bar = project.bar_ticks(); place.beat = project.beat_ticks(); place.root = project.root;
