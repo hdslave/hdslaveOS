@@ -491,7 +491,8 @@ public:
         unsigned pushes = 0;          // History::pushes once its step was kept
         std::unique_ptr<Edit> edit;   // until Seq Record ends
     } song_take;
-    unsigned song_started = 0; // the bar the song last played from (Play, Shift + Play)
+    unsigned song_started = 0; // where an armed take's clip starts: the bar the song last played from (Play, Shift +
+                               // Play), or the next after a MIDI Continue inside a bar
     bool record_song_audio(unsigned track, unsigned bar);
     void song_take_tick();  // often: the clip grows while the take runs; the loop coming round ends it
     void end_song_take();   // Seq Record off: the clip ends with the last bar heard, and is kept

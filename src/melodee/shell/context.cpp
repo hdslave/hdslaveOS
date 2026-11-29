@@ -2446,12 +2446,14 @@ void Context::play(bool external, bool after_stop) {
     if (host.playing() && !after_stop) return;
     if (ui.jam_sheet && ui.page == PageId::Song && !external) { audition_jam(); return; } // JAMS: the picked jam
     played_song = ui.page == PageId::Song;
-    if (played_song) song_started = external ? 0u : ui.song_cursor; // a MIDI Start: the song's top
+    // Where an armed take's clip starts: the cursor's bar; a MIDI clock Start's, the song's top. MTC's Start goes to the
+    // bar its Cue put the cursor on (the engine then places the song by the code).
+    if (played_song) song_started = external && ui.settings.midi.sync_in != MidiSync::Mtc ? 0u : ui.song_cursor;
     ui.span_count = 0; // the punches heard (pad-fx C) counted from this Play
     if (ui.rec_armed) { ui.rec_armed = false; set_recording(true); }
     // A loop armed while stopped counts in as a recording does (docs/LOOPER.md).
     bool count = (ui.recording || host.looper().armed()) && ui.settings.count_in && !external;
-    if (played_song) send({Type::Play, uint8_t(count), 0, uint16_t(song_started), 1});
+    if (played_song) send({Type::Play, uint8_t(count), 0, external ? uint16_t(0) : ui.song_cursor, 1}); // a MIDI Start: the song's top
     else send({Type::Play, uint8_t(count)});
     if (external) send({Type::ExtSync, 0, 0, 3}); // the ticks wait for the clock's pulses
 }
@@ -2482,17 +2484,20 @@ void Context::play_continue(bool external, bool after_stop, int64_t song_ticks) 
         if (const int64_t b = at / bar; song.looping() && b >= song.loop_end && b >= int64_t(std::max(song.length(), 1u)))
             at = (song.loop_start + (b - song.loop_start) % (song.loop_end - song.loop_start)) * int64_t(bar) + at % bar;
     }
-    // The bar the song goes on from (an audio take armed starts its clip there): where it stopped, or the Continue's.
-    if (played_song) song_started = at >= 0 ? unsigned(std::min<int64_t>(at / bar, 0xffff)) : host.song_bar();
+    // The bar the song goes on from: where it stopped, or the Continue's. An armed take's clip starts on a bar the song
+    // plays from its top (its take begins there): the next one when a Continue goes on inside a bar, as one begun
+    // while playing does.
+    const unsigned from_bar = at >= 0 ? unsigned(std::min<int64_t>(at / bar, 0xffff)) : host.song_bar();
+    if (played_song) song_started = at >= 0 && at % bar ? std::min(from_bar + 1, 0xffffu) : from_bar;
     ui.span_count = 0; // the punches heard (pad-fx C) counted from this Play
     if (ui.rec_armed) { ui.rec_armed = false; set_recording(true); }
     bool count = (ui.recording || host.looper().armed()) && ui.settings.count_in && !external;
     if (at >= 0) {
-        Command c {Type::Play, uint8_t(count), 0, uint16_t(song_started), 1};
+        Command c {Type::Play, uint8_t(count), 0, uint16_t(from_bar), 1};
         c.position = uint32_t(at % bar);
         send(c);
     }
-    else if (played_song) send({Type::Play, uint8_t(count), 0, uint16_t(song_started), 1}); // from the bar it stopped in
+    else if (played_song) send({Type::Play, uint8_t(count), 0, uint16_t(from_bar), 1}); // from the bar it stopped in
     else if (external && song_ticks < 0) { Command c {Type::Play, uint8_t(count)}; c.position = host.ticks(); send(c); }
     else { Command c {Type::Play, uint8_t(count)}; c.position = uint32_t(played_ticks(ui.locate, track().speed)); send(c); } // as the track plays it
     if (external) send({Type::ExtSync, 0, 0, 3});

@@ -1043,7 +1043,7 @@ void PluginRack::watch_files() {
         for (unsigned e = 0; e < max_plugins; ++e) {
             const auto& entry = entries[e];
             const bool ready = entry.live && entry.status == PluginStatus::Ready;
-            if (!entry.watch.watching || !(ready || entry.status == PluginStatus::Failed) || entry.reload) continue;
+            if (!entry.watch.watching || !(ready || entry.status == PluginStatus::Failed) || entry.reload || entry.reopen) continue;
             looks.push_back({e, entry.generation, entry.file.library.empty() ? entry.file.path : entry.file.library, {}});
         }
     }
@@ -1052,10 +1052,11 @@ void PluginRack::watch_files() {
     std::lock_guard<std::mutex> held(lock);
     for (const auto& l : looks) {
         auto& entry = entries[l.entry];
-        if (entry.generation != l.generation) continue; // replaced or opened again meanwhile
+        // Replaced or opened again meanwhile, or given a state (a project, an undo): that opens it again anyway.
+        if (entry.generation != l.generation || entry.reload || entry.reopen) continue;
         if (!watch_look(entry.watch, l.stamp, now)) continue;
         kept_state(entry); // what it is now, as reload() keeps it
-        entry.reload = true; // the next sync() opens it again
+        entry.reopen = true; // the next sync() opens it again
         const std::string said = "Reloaded " + entry.file.name; // (once for tracks that share it)
         if (std::find(reload_notices.begin(), reload_notices.end(), said) == reload_notices.end())
             reload_notices.push_back(said);
@@ -2229,13 +2230,13 @@ void PluginRack::restart(PluginHandle* handle) {
     std::lock_guard<std::mutex> held(lock);
     for (unsigned e = 0; e < max_plugins; ++e) {
         auto& entry = entries[e];
-        if (entry.live != handle || entry.status != PluginStatus::Ready || entry.reload) continue;
+        if (entry.live != handle || entry.status != PluginStatus::Ready || entry.reload || entry.reopen) continue;
         if (!stage_tag.empty() || !restart_allowed(entry.ready_at, rack_ms())) {
             std::fprintf(stderr, "plugins: %s asked to restart as it opened, left as it is\n", entry.file.name.c_str());
             return;
         }
         kept_state(entry); // what it is now, as reload() keeps it
-        entry.reload = true; // the next sync() opens it again
+        entry.reopen = true; // the next sync() opens it again
         const std::string said = "Reloaded " + entry.file.name;
         if (std::find(reload_notices.begin(), reload_notices.end(), said) == reload_notices.end())
             reload_notices.push_back(said);

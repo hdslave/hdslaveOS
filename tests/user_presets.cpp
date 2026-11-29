@@ -737,6 +737,98 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
 
 // A separate invocation starts a fresh project and a new plug-in instance.
 // The simulated SD card is the only thing shared by the two invocations.
+// An armed audio take on Song (Context::record_song_audio) started by a transport from outside: its clip goes on a
+// bar the song plays from its top, where the take begins. A MIDI Continue inside a bar: the next bar (on the bar under
+// way it would wait for a top that never comes). A MIDI clock Start: the song's top. MTC's Start: the bar its Cue put
+// the cursor on, where the engine then places the song.
+static void song_take_start(const std::string& card) {
+    constexpr unsigned rate = 48000, block = EngineHost::block;
+    dsp::device_rate.store(rate);
+    struct Run {
+        std::unique_ptr<EngineHost> host;
+        std::unique_ptr<PrintEngine> printer;
+        std::unique_ptr<Shell> shell;
+    };
+    auto make = [&](const std::string& name, MidiSync sync) {
+        Run r;
+        r.host = std::make_unique<EngineHost>();
+        r.host->set_render_threads(0);
+        r.printer = std::make_unique<PrintEngine>(nullptr);
+        r.printer->set_pager(&r.host->streams());
+        r.shell = std::make_unique<Shell>(*r.host);
+        r.shell->set_printer(r.printer.get());
+        auto& c = r.shell->context();
+        c.project_path = (fs::path(card) / (name + ".mldp")).string();
+        c.now = 1000;
+        load_sound(r.shell->project().tracks[0], EngineKind::Audio, 0);
+        r.host->load(r.shell->project(), r.shell->patterns());
+        r.host->set_audio_format(rate, block);
+        auto& ui = r.shell->ui();
+        ui.settings.midi.sync_in = sync;
+        ui.settings.midi.port = MidiPort::External;
+        c.open(PageId::Song);
+        ui.track = 0;
+        return r;
+    };
+    std::array<int32_t, block * 2> out {};
+    auto tick = [&](Run& r) {
+        auto& c = r.shell->context();
+        c.plugins_tick(++c.now);
+        c.print_tick();
+        while (r.host->streams().pump()) {}
+        r.host->render(out.data(), block, 0.7f);
+    };
+    MidiPortInfo port;
+    port.driver = "SerialMIDI"; // the 1/8" jacks
+    port.input = true;
+    auto midi = [&](Run& r, std::initializer_list<uint8_t> bytes) {
+        MidiPacket packet;
+        for (uint8_t b : bytes) packet.bytes[packet.size++] = b;
+        packet.timestamp_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        auto& c = r.shell->context();
+        r.shell->midi(port, packet, ++c.now);
+    };
+    { // a Song Position at bar 3's second beat, then a Continue: the clip on bar 4, and the take runs once it plays
+        auto r = make("continue", MidiSync::Clock);
+        auto& c = r.shell->context();
+        const unsigned sixteenths = 2 * 16 + 4;
+        midi(r, {0xf2, uint8_t(sixteenths & 0x7f), uint8_t(sixteenths >> 7)});
+        r.shell->ui().rec_armed = true;
+        midi(r, {0xfb});
+        for (int k = 0; k < 2; ++k) { midi(r, {0xf8}); tick(r); }
+        CHECK(r.shell->ui().recording && c.song_take.track == 0 && c.song_take.bar == 3);
+        CHECK(r.host->playing() && r.host->song_bar() == 2);
+        for (int k = 0; k < 20000 && !(r.host->song_bar() == 3 && r.host->audio_take().running()); ++k) { midi(r, {0xf8}); tick(r); }
+        CHECK(r.host->song_bar() == 3 && r.host->audio_take().running());
+        midi(r, {0xfc});
+        for (int k = 0; k < 8; ++k) tick(r);
+    }
+    { // a MIDI clock Start with the cursor on bar 6: the song's top
+        auto r = make("start", MidiSync::Clock);
+        auto& c = r.shell->context();
+        r.shell->ui().song_cursor = 5;
+        r.shell->ui().rec_armed = true;
+        midi(r, {0xfa});
+        for (int k = 0; k < 2; ++k) { midi(r, {0xf8}); tick(r); }
+        CHECK(c.song_take.track == 0 && c.song_take.bar == 0);
+        midi(r, {0xfc});
+        for (int k = 0; k < 8; ++k) tick(r);
+    }
+    { // MTC's Start (midi_io.cpp, K::Start) after a Cue to bar 6: there
+        auto r = make("mtc", MidiSync::Mtc);
+        auto& c = r.shell->context();
+        r.shell->ui().song_cursor = 5;
+        r.shell->ui().rec_armed = true;
+        c.play(true);
+        tick(r);
+        CHECK(c.song_take.track == 0 && c.song_take.bar == 5);
+        c.stop();
+        for (int k = 0; k < 8; ++k) tick(r);
+    }
+    std::printf("song-take-start ok\n");
+}
+
 int main(int argc, char** argv) {
     CHECK(argc >= 4);
     const std::string card = argv[1], plugin = argv[2], mode = argv[3];
@@ -754,6 +846,7 @@ int main(int argc, char** argv) {
     }
     if (mode == "native-ring") { native_ring_wav(card, plugin); return 0; }
     if (mode == "stale-stage") { stale_stage(card, plugin); return 0; }
+    if (mode == "song-take-start") { song_take_start(card); return 0; }
     bool saving = mode == "save" || mode == "fxsave";
     bool fx = mode == "fxsave" || mode == "fxload"; // the fixture's effect in a chain, not a track's synth
     // Rack-level modes beside the preset ones: a failed save keeping the rack's state, a sleeping LV2 woken by
@@ -1408,6 +1501,34 @@ int main(int argc, char** argv) {
         for (int k = 0; k < 20; ++k) tick();
         CHECK(row_of("Ab.clap") >= 0 && int(ui.plugins_cursor) == row_of("C.clap"));
         unsetenv("MELODEE_TEST_SLOW_OPEN");
+        shell->set_plugins(nullptr);
+        return 0;
+    }
+    if (mode == "reopen-park") {
+        // Its file changed on the card: the rack's thread marks it to open again. The track cleared before the shell's
+        // next sync: what the plug-in was is kept all the same, so an undo brings it back as it was, not at its defaults.
+        wait([&] { return ready(entry); });
+        set_control("Wave", 1000);
+        wait([&] { return values(entry)[1] == 2; });
+        fs::last_write_time(plugin, fs::last_write_time(plugin) + std::chrono::seconds(1));
+        std::string said; // no tick meanwhile: no sync
+        for (int k = 0; k < 500 && (said = rack->reload_notice()).empty(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(said.rfind("Reloaded ", 0) == 0);
+        c.open(PageId::Master); // Clear Track: Pad Bank + Erase + its pad, then B3
+        button(SurfaceButton::PadBank, true);
+        button(SurfaceButton::Erase, true);
+        pad(0);
+        button(SurfaceButton::Erase, false);
+        button(SurfaceButton::PadBank, false);
+        CHECK(ui.ask == UiState::Ask::ClearTrack);
+        tap(SurfaceButton::TopRight);
+        CHECK(!tr.used());
+        wait([&] { return rack->status(entry) == PluginStatus::None; });
+        for (int k = 0; k < 20; ++k) tick();
+        undo();
+        wait([&] { return ready(entry); });
+        CHECK(tr.engine == EngineKind::Plugin && tr.plugin == entry && values(entry)[1] == 2);
+        std::printf("reopen-park ok\n");
         shell->set_plugins(nullptr);
         return 0;
     }

@@ -12004,6 +12004,17 @@ void deep_freeze_f2d() {
         p.status = PluginStatus::Ready;
         p.state = {7}; p.reload = true; // redo: the new one's, as it was when undone
         CHECK(plan_plugin(p, "New.vst3", 0, false, 48000, true) == PluginStep::Load && p.state == std::vector<uint8_t>({7}));
+        // Opened again by itself (its file changed, or request_restart): its own state, kept only for itself. Another
+        // plug-in named here before the next sync starts from its defaults; nothing named, it is let go.
+        p.status = PluginStatus::Ready;
+        p.state = {9}; p.reopen = true;
+        CHECK(plan_plugin(p, "New.vst3", 0, false, 48000, true) == PluginStep::Load && p.state == std::vector<uint8_t>({9}) && !p.reopen);
+        p.status = PluginStatus::Ready;
+        p.state = {9}; p.reopen = true;
+        CHECK(plan_plugin(p, "Other.vst3", 0, false, 48000, true) == PluginStep::Load && p.state.empty() && !p.reopen);
+        p.status = PluginStatus::Ready;
+        p.state = {9}; p.reopen = true;
+        CHECK(plan_plugin(p, "", 0, false, 48000, true) == PluginStep::Unload && p.state.empty() && !p.reopen);
         Edit replaced;
         replaced.plugin = std::make_unique<PluginSwap>();
         std::snprintf(replaced.plugin->before.name, sizeof(PluginRef::name), "Surge XT");

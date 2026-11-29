@@ -253,6 +253,12 @@ class PluginHostTests(unittest.TestCase):
     def test_midi_start_while_playing_plays_from_the_top(self):
         self.run_rack_fixture("midi-start")
 
+    def test_an_armed_audio_take_starts_on_a_bar_an_outside_transport_plays_from_its_top(self):
+        self.run_rack_fixture("song-take-start")
+
+    def test_a_plugin_reopened_by_itself_and_let_go_before_the_next_sync_comes_back_on_undo(self):
+        self.run_rack_fixture("reopen-park")
+
     def test_a_relative_plugin_stage_unpacks_support_at_an_absolute_path(self):
         for mode in ("relative-stage", "stage-error"):
             with self.subTest(mode=mode):

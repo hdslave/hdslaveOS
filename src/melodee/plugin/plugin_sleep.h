@@ -40,6 +40,10 @@ struct PluginPlan {
     PluginStatus status = PluginStatus::None;
     std::vector<uint8_t> state;       // to load with
     bool reload = false;              // a new project: open it again (with `state`) even where the path is the same
+    // Its file changed on the card, or it asked (request_restart): open it again with `state`, its own as it was then.
+    // Set on the rack's thread, apart from `reload`, which says a state was handed in (a project, an undo): this one
+    // keeps no state for another plug-in, and a plug-in let go meanwhile is still kept for an undo (PluginRack::sync).
+    bool reopen = false;
     bool asleep = false;              // wanted, but only by deep-frozen tracks: not loaded, `state` kept
 };
 
@@ -59,7 +63,7 @@ inline PluginStep plan_plugin(PluginPlan& e, const std::string& want, int32_t id
         e.path = want;
         e.id = id;
         e.asleep = true;
-        e.reload = false;
+        e.reload = e.reopen = false;
         ++e.generation; // a load under way is dropped
         e.status = PluginStatus::None;
         if (!busy) return PluginStep::Changed;
@@ -68,12 +72,13 @@ inline PluginStep plan_plugin(PluginPlan& e, const std::string& want, int32_t id
     const bool woke = e.asleep && !want.empty();
     e.asleep = false;
     const bool rerate = !want.empty() && same && e.rate != 0 && e.rate != rate && e.status == PluginStatus::Ready;
-    const bool again = (e.reload || woke) && !want.empty();
-    e.reload = false;
+    const bool given = (e.reload || woke) && !want.empty(); // its state handed in: kept for whichever plug-in loads
+    const bool again = given || (e.reopen && !want.empty());
+    e.reload = e.reopen = false;
     if (same && !rerate && !again) return PluginStep::Keep;
     const bool keep_live = rerate && loaded;
     // Another plug-in in this entry: its own defaults; but a project just opened (`reload`) brought its own state.
-    if (!keep_live && !same && !e.path.empty() && !want.empty() && !again) e.state.clear();
+    if (!keep_live && !same && !e.path.empty() && !want.empty() && !given) e.state.clear();
     e.path = want;
     e.id = id;
     e.rate = rate;
