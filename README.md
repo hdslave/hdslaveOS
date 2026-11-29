@@ -348,21 +348,21 @@ cd hdslaveOS
 ./build.sh
 ```
 
-To make an unsigned package from a committed tree, build with the version,
-strip as `release.sh` does, and package (`release.sh` itself makes Melodee's
+To make an unsigned package from a committed tree, build with the version
+and package (`release.sh` itself makes Melodee's
 signed releases and needs its author's key):
 
 ```sh
 MELODEE_VERSION=v0.10.0-hdslave.1 ./build.sh
-docker run --rm --platform linux/arm64 -v "$PWD:/work" sample-base-builder \
-    sh -c 'strip -o build/melodee.release build/melodee && build/melodee.release --self-test build/release-test.wav'
 python3 tools/package_unsigned.py v0.10.0-hdslave.1
 ```
 
 This writes `dist/hdslaveOS-MPC-Sample-<version>-unsigned.zip`.
 
-`./build.sh` builds `build/melodee`, then runs the tests, a sound
-self-test, a monkey test and the page previews (`build/melodee-preview/`).
+`./build.sh` compiles and runs the tests, sound self-test, monkey test, and
+preview checks in a disposable Linux container. It exports the checked
+`build/melodee` and `build/melodee.release` binaries, stem separator and
+model, release licenses, and page previews (`build/melodee-preview/`).
 
 | Path | Contents |
 | --- | --- |

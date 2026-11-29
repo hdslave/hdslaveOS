@@ -17,7 +17,11 @@ import make_release  # noqa: E402
 import package_unsigned  # noqa: E402
 
 
-@unittest.skipUnless((ROOT / "build/deps/rubik/OFL.txt").is_file(), "dependencies not fetched")
+@unittest.skipUnless(
+    (ROOT / "build/release-licenses/Rubik-OFL.txt").is_file()
+    or (ROOT / "build/deps/rubik/OFL.txt").is_file(),
+    "release licenses have not been built",
+)
 class ReleaseTests(unittest.TestCase):
     def collect(self):
         with tempfile.TemporaryDirectory() as temp:

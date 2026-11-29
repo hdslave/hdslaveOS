@@ -86,6 +86,32 @@ def readme(version, commit, *, template=ROOT / "release/README.txt", source=SOUR
     return text.replace("{version}", version).replace("{commit}", commit).replace("{source}", source).encode()
 
 
+def dependency_licenses():
+    """Return the license files supplied by the pinned build dependencies."""
+    exported = ROOT / "build/release-licenses"
+    deps = ROOT / "build/deps"
+    hosting = deps / "JUCE/modules/juce_audio_processors_headless/format_types"
+    paths = {
+        "Rubik-OFL.txt": deps / "rubik/OFL.txt",
+        "JUCE-LICENSE.md": deps / "JUCE/LICENSE.md",
+        "VST3-SDK-LICENSE.txt": hosting / "VST3_SDK/LICENSE.txt",
+        "CLAP-LICENSE.txt": deps / "clap/LICENSE",
+    }
+    for lib in ("lilv", "lv2", "serd", "sord", "sratom"):
+        paths[f"LV2-{lib}-COPYING.txt"] = hosting / "LV2_SDK" / lib / "COPYING"
+    if exported.is_dir():
+        paths = {name: exported / name for name in paths}
+        for folder in ("fonts", "armhf-runtime"):
+            for path in sorted((exported / folder).glob("*")):
+                paths[f"{folder}/{path.name}"] = path
+    else:
+        for face in sorted((deps / "fonts").glob("*/OFL.txt")):
+            paths[f"fonts/{face.parent.name}-OFL.txt"] = face
+        for path in sorted((ROOT / "build/plugin-support/licenses").glob("*")):
+            paths[f"armhf-runtime/{path.name}"] = path
+    return {name: path.read_bytes() for name, path in paths.items()}
+
+
 def collect(binary, version, commit, stems=ROOT / "build/stems"):
     """Every file of the zip, as {path in zip: bytes}. `stems`: the stem separator as tools/stems/build.py leaves it."""
     device = base_device()
@@ -111,18 +137,8 @@ def collect(binary, version, commit, stems=ROOT / "build/stems"):
     files[f"{licenses}/NOTICE.txt"] = (ROOT / "NOTICE").read_bytes() # the additional terms under section 7
     files[f"{licenses}/THIRD_PARTY.md"] = (ROOT / "THIRD_PARTY.md").read_bytes()
     files[f"{licenses}/ellic-core-LICENSE.txt"] = (ROOT / "core/LICENSE").read_bytes() # the core/ submodule, MIT
-    files[f"{licenses}/Rubik-OFL.txt"] = (ROOT / "build/deps/rubik/OFL.txt").read_bytes()
-    for face in sorted((ROOT / "build/deps/fonts").glob("*/OFL.txt")): # Settings > SCREEN > Font (src/melodee/dependencies.py FACES)
-        files[f"{licenses}/fonts/{face.parent.name}-OFL.txt"] = face.read_bytes()
-    files[f"{licenses}/JUCE-LICENSE.md"] = (ROOT / "build/deps/JUCE/LICENSE.md").read_bytes()
-    # Plug-ins (docs/MELODEE.md): the VST3 SDK and LV2 libraries inside JUCE, the CLAP headers, and the armhf runtime inside the binary's support pack.
-    files[f"{licenses}/VST3-SDK-LICENSE.txt"] = (ROOT / "build/deps/JUCE/modules/juce_audio_processors_headless/format_types/VST3_SDK/LICENSE.txt").read_bytes()
-    files[f"{licenses}/CLAP-LICENSE.txt"] = (ROOT / "build/deps/clap/LICENSE").read_bytes()
-    lv2_sdk = ROOT / "build/deps/JUCE/modules/juce_audio_processors_headless/format_types/LV2_SDK"
-    for lib in ("lilv", "lv2", "serd", "sord", "sratom"):
-        files[f"{licenses}/LV2-{lib}-COPYING.txt"] = (lv2_sdk / lib / "COPYING").read_bytes()
-    for path in sorted((ROOT / "build/plugin-support/licenses").glob("*")):
-        files[f"{licenses}/armhf-runtime/{path.name}"] = path.read_bytes()
+    for name, data in dependency_licenses().items():
+        files[f"{licenses}/{name}"] = data
     # Stems (src/melodee/shell/stems.h): the separating program and its model stay on the card, in a folder of
     # their own; Melodee copies the program into RAM for a job. SpleeterRT, Deezer's Spleeter model and OpenBLAS:
     # their licences beside the others.

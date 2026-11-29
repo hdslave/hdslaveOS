@@ -11,7 +11,7 @@ Such a package installs by hand only: unzip it and copy its autorun folder to th
 folder for Melodee). Melodee's own updater, on the MPC or on its web page, will not take it, and a Melodee built
 from this fork will not take the author's releases as updates either until update.h holds a key of the fork's.
 
-Run after ./build.sh and the strip that release.sh does (build/melodee.release).
+Run after ./build.sh has exported build/melodee.release.
 """
 import argparse
 import hashlib
