@@ -1853,37 +1853,43 @@ void button_remap() {
             CHECK(seq);
         }
     }
-    // An audio track's take on Song (shell/song_take.h): the first empty pattern no clip plays; the clip reaches the bar
-    // after the one playing, what was there giving way; closed on the last bar heard.
+    // The engine reserves its next bar, but only bars reached by the take cut clips in the project.
     {
         Song song;
         auto bank = std::make_unique<PatternBank>();
         bank->at[3][0].events.push_back({}); // P1 holds a note
         song.place({3, 1, 8, 2, false});      // P2 empty, but on the lane
         CHECK(song_take_pattern(song, *bank, 3) == 2);
-        song.place({3, 5, 2, 4, false});      // T4 bars 3-6, P6
+        song.place({3, 5, 2, 4, true});       // bars 3-6 on T4, muted P6
         song.place({3, 2, 1, 1, false});      // the take's clip at bar 2, P3
         CHECK(song_take_pattern(song, *bank, 3) == 3);
-        CHECK(!song_take_grow(song, 3, 2, 1, 0)); // the count before it: it holds bar 2 already
-        CHECK(song_take_grow(song, 3, 2, 1, 1) && song.clips[size_t(song_take_clip(song, 3, 2, 1))].bars == 2);
-        const int p6 = song.clip_at(3, 3);
-        CHECK(p6 >= 0 && song.clips[size_t(p6)].bar == 3 && song.clips[size_t(p6)].bars == 3); // gave way a bar
-        CHECK(song_take_grow(song, 3, 2, 1, 2) && song.clips[size_t(song_take_clip(song, 3, 2, 1))].end() == 4);
-        CHECK(!song_take_grow(song, 3, 2, 1, 2)); // once a bar
-        CHECK(song_take_close(song, 3, 2, 1, 2) == 2 && song.clips[size_t(song_take_clip(song, 3, 2, 1))].end() == 3);
-        CHECK(song.clip_at(3, 3) < 0 && song.clip_at(3, 4) >= 0 && song.clips[size_t(song.clip_at(3, 4))].pattern == 5); // what gave way stays cut
-        CHECK(song_take_close(song, 3, 2, 1, 0) == 1); // never under a bar
+
+        auto playback = song;
+        CHECK(song_take_grow(playback, 3, 2, 1, 1, true)); // engine can record into bar 3
+        CHECK(playback.clips[size_t(playback.clip_at(3, 2))].pattern == 2);
+        CHECK(!song_take_grow(song, 3, 2, 1, 1));
+        CHECK(song_take_close(song, 3, 2, 1, 1) == 1); // stop before reaching bar 3
+        CHECK(song.clip_at(3, 2) >= 0);
+        const auto next = song.clips[size_t(song.clip_at(3, 2))];
+        CHECK(next.pattern == 5 && next.bar == 2 && next.bars == 4 && next.muted);
+
+        CHECK(song_take_grow(song, 3, 2, 1, 2)); // did reach bar 3
+        CHECK(song_take_close(song, 3, 2, 1, 2) == 2);
+        CHECK(song.clip_at(3, 3) >= 0);
+        const auto tail = song.clips[size_t(song.clip_at(3, 3))];
+        CHECK(tail.pattern == 5 && tail.bar == 3 && tail.bars == 3 && tail.muted);
         CHECK(song_take_close(song, 3, 7, 1, 4) == 0); // gone
         Song long_one;
         long_one.place({0, 0, 10, 1, false});
         for (unsigned bar = 10; bar < 10 + max_bars + 4; ++bar) song_take_grow(long_one, 0, 0, 10, bar);
         CHECK(long_one.clips[0].bars == max_bars);
-        Song looped; // the loop ahead: the clip stops at its end, the clip after it keeps its first bar
+        Song looped;
         looped.loop_start = 0; looped.loop_end = 4;
         looped.place({1, 0, 2, 1, false});
         looped.place({1, 1, 4, 2, false});
-        CHECK(song_take_grow(looped, 1, 0, 2, 2) && looped.clips[size_t(song_take_clip(looped, 1, 0, 2))].end() == 4);
-        CHECK(!song_take_grow(looped, 1, 0, 2, 3) && looped.clip_at(1, 4) >= 0 && looped.clips[size_t(looped.clip_at(1, 4))].pattern == 1);
+        CHECK(song_take_grow(looped, 1, 0, 2, 2, true));
+        CHECK(!song_take_grow(looped, 1, 0, 2, 3, true));
+        CHECK(looped.clips[size_t(looped.clip_at(1, 4))].pattern == 1);
     }
     // Song (issue 60, shell/song_range.h): the loop range copied, pasted as an insert and taken out, on one lane or
     // every lane with the markers and tempo points; K2's list of the patterns that hold notes and the next empty.

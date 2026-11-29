@@ -28,6 +28,7 @@
 #include <bitset>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -480,15 +481,14 @@ public:
     void end_audio(bool keep);
     // Seq Record on an audio track's lane with the song playing (shell/song_take.h): the take in a clip of its own, made
     // where it starts, in the track's first empty pattern no clip plays. The clip and the pattern go into the history as
-    // Seq Record ends (one step: Undo takes back the clip and the take), the take into that step once its file is whole.
+    // Seq Record ends (one step: Undo takes back the clip and the take), with the audio filled in once its file is whole.
     struct SongTake {
         int track = -1;               // -1: none
         uint8_t pattern = 0;
         uint16_t bar = 0;             // where the clip starts
         unsigned last = ~0u;          // the last bar heard while the take ran (~0u: it has not run)
         bool ended = false;           // Seq Record ended: the take's file to come
-        bool keep = false;            // its step kept: the take goes into it
-        unsigned pushes = 0;          // History::pushes once its step was kept
+        uint32_t length = 0;         // finalized pattern length, or 0 if the take was cancelled
         std::unique_ptr<Edit> edit;   // until Seq Record ends
     } song_take;
     unsigned song_started = 0; // where an armed take's clip starts: the bar the song last played from (Play, Shift +
@@ -528,7 +528,13 @@ public:
     void flatten_pad();
     void flatten_tick();
     void flatten_landed();
-    struct FlattenFrom { uint8_t track = 0, pad = 0; PadSound sound {}; Chain chain {}; unsigned tempo = 0; bool loop = false; uint32_t loop_start = 0; };
+    struct FlattenFrom {
+        PadSound sound {};
+        Chain chain {};
+        unsigned tempo = 0;
+        bool loop = false;
+        uint32_t loop_start = 0;
+    };
     FlattenFrom flatten_from;
     // A MIDI track's instrument outside (engine/external_notes.h): the job under way is one; the input whose sound
     // the input's ring and meter are given while the sheet is on a MIDI track or its job runs (-1: Input Config's own).
@@ -888,7 +894,15 @@ public:
     // land: 0 Extract (the next empty pad after `pad`), or Trim (`trim`); 1 onto `pad` itself (Recall,
     // Resample; one undo); 2 the take of Sample Record onto `pad`, with the pads cut from it (ui.rec_chop_*); 3 to 6
     // stems; 7 a flatten's file onto `pad` (flatten_landed()).
-    struct PendingFile { int16_t slot = -1; uint8_t track = 0; int16_t pad = -1; bool trim = false; PadSound sound {}; uint8_t land = 0; };
+    struct PendingFile {
+        int16_t slot = -1;
+        uint8_t track = 0;
+        int16_t pad = -1;
+        bool trim = false;
+        PadSound sound {};
+        uint8_t land = 0;
+        std::optional<FlattenFrom> flatten {};
+    };
     std::array<PendingFile, 8> pending_files {};
     // A sample slot held for a file the service thread makes, landing as `land` says; -1 when slots or the list are full.
     int hold_file(const std::string& name, unsigned track, int pad, uint8_t land);

@@ -116,3 +116,7 @@ build/test-find-moved: tests/find_moved.cpp $(OBJECTS)
 # PRINT, the rack and the engine (tests/test_plugin_hosts.py runs it).
 build/test-transport-freeze: tests/transport_freeze.cpp $(OBJECTS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wall -Wextra -Werror $< $(filter-out build/obj/main.o,$(OBJECTS)) $(LDLIBS) -o $@
+
+# Song audio completion and Pad Flatten through the whole shell.
+build/test-recording-jobs: tests/recording_jobs.cpp $(OBJECTS)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wall -Wextra -Werror $< $(filter-out build/obj/main.o,$(OBJECTS)) $(LDLIBS) -o $@

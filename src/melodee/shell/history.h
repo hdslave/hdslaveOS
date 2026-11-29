@@ -289,6 +289,7 @@ public:
     Edit* upcoming() { return redo_.empty() ? nullptr : &redo_.back(); }
     // Every edit kept, to undo and to redo (roadmap P3: which sample slots they could bring back).
     template <typename F> void each(F&& f) const { for (const auto& e : undo_) f(e); for (const auto& e : redo_) f(e); }
+    template <typename F> void each(F&& f) { for (auto& e : undo_) f(e); for (auto& e : redo_) f(e); }
     unsigned pushes = 0; // edits kept so far: a press that kept its own edit is not kept twice (shell/undo_scope.h)
     const uint32_t* clock = nullptr; // the shell's clock (ms, Context::now): each edit's `at`
     // The undo list (shell/history_list.h): the steps undone, the next redo last, and the steps done, the newest last.

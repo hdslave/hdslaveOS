@@ -6,9 +6,8 @@
 #include <cstdint>
 
 // An audio track's take on Song (shell/audio_jobs.cpp): Seq Record with an audio track's lane picked and the song
-// playing makes a clip where the take starts, of the track's first empty pattern no clip plays. While the take runs the
-// clip holds the bar after the one playing (what was there gives way, as a launch written into the song does); the take
-// ended, it stops with the last bar heard, and its pattern is as long as it. Pure, for the shell and the tests.
+// playing makes a clip where the take starts, of the track's first empty pattern no clip plays. The song keeps only
+// the bars reached by the take. The copy the engine plays adds one extra bar so recording can cross the next bar line.
 namespace melodee {
 
 // The track's first pattern with nothing in it that no clip on its lane plays (-1: none).
@@ -32,13 +31,12 @@ inline int song_take_clip(const Song& song, unsigned track, unsigned pattern, un
     return -1;
 }
 
-// The song on bar `playing`: the clip reaches the bar after it (no further than max_bars, nor past the song's last
-// bar, nor past the loop's end while the loop is ahead: the bar after it is the loop's first). False: nothing changed.
-inline bool song_take_grow(Song& song, unsigned track, unsigned pattern, unsigned bar, unsigned playing) {
+// Grow through the bar being recorded. Only the engine's copy uses one bar of lookahead.
+inline bool song_take_grow(Song& song, unsigned track, unsigned pattern, unsigned bar, unsigned playing, bool lookahead = false) {
     int n = song_take_clip(song, track, pattern, bar);
     if (n < 0) return false;
     const Clip c = song.clips[size_t(n)];
-    unsigned end = std::min<unsigned>({playing + 2, unsigned(c.bar) + max_bars, song_bars});
+    unsigned end = std::min<unsigned>({playing + (lookahead ? 2u : 1u), unsigned(c.bar) + max_bars, song_bars});
     if (song.looping() && playing < song.loop_end) end = std::min<unsigned>(end, song.loop_end);
     if (end <= c.end()) return false;
     song.cut(track, c.end(), end); // clips after it move in the list

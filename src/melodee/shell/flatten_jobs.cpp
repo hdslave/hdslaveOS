@@ -82,7 +82,7 @@ void Context::flatten_pad() {
     if (plugins) job.states = plugins->states();
     job.card_top = library->card();
     if (!printer->start(std::move(job))) { notice("A print is under way"); return; }
-    flatten_from = {uint8_t(ui.track), uint8_t(k), sound, t.pad_fx.at[k], project.tempo_of(t.pattern % pattern_count), false, 0};
+    flatten_from = {sound, t.pad_fx.at[k], project.tempo_of(t.pattern % pattern_count)};
     ui.flatten_track = int8_t(ui.track);
     ui.flatten_pad = uint8_t(k);
     notice(pad_text("Flattening", k));
@@ -100,9 +100,10 @@ void Context::flatten_tick() {
         while (held < pending_files.size() && pending_files[held].slot >= 0) ++held;
         const int slot = held < pending_files.size() ? sample_slot(r.path, fs::path(r.path).stem().string()) : -1;
         if (slot < 0) { notice(held < pending_files.size() ? "Flatten: samples full" : "Flatten: busy"); continue; }
-        flatten_from.loop = r.loop;
-        flatten_from.loop_start = r.loop_start;
-        pending_files[held] = {int16_t(slot), r.track, int16_t(r.pad), false, flatten_from.sound, flatten_land};
+        auto source = flatten_from;
+        source.loop = r.loop;
+        source.loop_start = r.loop_start;
+        pending_files[held] = {int16_t(slot), r.track, int16_t(r.pad), false, {}, flatten_land, source};
     }
 }
 
@@ -110,16 +111,17 @@ void Context::flatten_tick() {
 void Context::flatten_landed() {
     if (!library) return;
     for (auto& p : pending_files) {
-        if (p.slot < 0 || p.land != flatten_land) continue;
+        if (p.slot < 0 || !p.flatten) continue;
         const auto loaded = library->slot(unsigned(p.slot));
         if (!loaded.ready && loaded.error.empty()) continue; // still being read
         const PendingFile was = p;
         p = PendingFile {};
+        const auto& source = *was.flatten;
         auto& ref = project.samples.edit(size_t(was.slot));
         if (!loaded.ready) { ref = SampleRef {}; notice("Flatten: file not read"); continue; }
         const unsigned t = was.track % track_count, k = unsigned(was.pad) % sampler_pads;
         auto& track = project.tracks[t];
-        if (!same_bytes(track.pads[k], flatten_from.sound) || !same_bytes(track.pad_fx.at[k], flatten_from.chain)) {
+        if (!same_bytes(track.pads[k], source.sound) || !same_bytes(track.pad_fx.at[k], source.chain)) {
             ref = SampleRef {};
             char label[4];
             pad_label(k, label);
@@ -137,7 +139,7 @@ void Context::flatten_landed() {
         edit.pad = int16_t(k);
         edit.pad_before = pad_state(track, k);
         PadState now = edit.pad_before;
-        now.sound = flattened_pad(track, flatten_from.sound, uint16_t(was.slot), flatten_from.loop, flatten_from.loop_start, flatten_from.tempo);
+        now.sound = flattened_pad(track, source.sound, uint16_t(was.slot), source.loop, source.loop_start, source.tempo);
         now.chain = Chain {};
         now.chain.size = pad_slots;
         now.trims.clear();
@@ -145,7 +147,7 @@ void Context::flatten_landed() {
         edit.pad_after = now;
         // Its baked lanes: gone from every pattern of the track, in the same undo.
         auto before = std::make_unique<TrackMotion>(track_motion(t));
-        const unsigned gone = drop_flattened_lanes(patterns.at[t], k, flatten_from.sound);
+        const unsigned gone = drop_flattened_lanes(patterns.at[t], k, source.sound);
         if (gone) {
             for (unsigned q = 0; q < pattern_count; ++q)
                 if (patterns.at[t][q].motion != before->lanes[q]) sync_pattern(t, q);

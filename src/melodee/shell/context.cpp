@@ -9,6 +9,7 @@
 #include "melodee/shell/free_length.h"
 #include "melodee/shell/follow_tempo.h"
 #include "melodee/shell/mute_mode.h"
+#include "melodee/shell/song_take.h"
 #include "melodee/model/pad_params.h"
 #include "melodee/shell/input_choices.h"
 #include "melodee/shell/step_edit.h"
@@ -166,6 +167,13 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
         freeze_restoring |= 1u << t;
         request_freeze(t, prints.freeze[t]);
     }
+    if (song_take.track >= 0) {
+        end_audio(false);
+        song_take.ended = true;
+        song_take.length = 0;
+        song_take.edit.reset(); // consume this worker's result without applying it to the next project
+    }
+    for (auto& file : pending_files) if (file.flatten) file = {};
     audio_stale = 0xffff; // freeze plan F3: its audio tracks' regions mapped again (the audio thread lets the last go)
     audio_peaks.reset();  // and their takes' overviews read again (another folder's)
     audio_prune = true;   // and its takes no pattern plays removed (nothing in its history can bring them back)
@@ -2370,7 +2378,16 @@ void Context::set_return(unsigned bus, int level) {
     send({Type::Return, 0, 0, uint16_t(bus % bus_count), int16_t(level)});
 }
 
-void Context::sync_song() { send_song(project.song); }
+void Context::sync_song() {
+    const auto& take = song_take;
+    if (take.track >= 0 && !take.ended && take.last != ~0u) {
+        Song playback = project.song;
+        song_take_grow(playback, unsigned(take.track), take.pattern, take.bar, take.last, true);
+        send_song(playback);
+        return;
+    }
+    send_song(project.song);
+}
 
 void Context::send_song(const Song& song) {
     for (unsigned n = 0; n < song.count; ++n) {
