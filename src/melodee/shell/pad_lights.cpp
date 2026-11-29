@@ -22,6 +22,7 @@
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/roll.h"
 #include "melodee/shell/sequences.h"
+#include "melodee/shell/track_colours.h"
 #include "melodee/shell/track_copy.h"
 #include "melodee/shell/shift_pad_jobs.h"
 #include "melodee/shell/stage_map.h"
@@ -869,8 +870,8 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
         }
         switch (pad_context(ui, t, s.facts, pad)) {
         case PadContext::Sheet: look = sheet_look(s, pad); break;
-        case PadContext::ColourPick: // TRACK COLOUR: the sixteen as the pads sit, the track's bright
-            look = colour_slot(pad, pad == track_colour_slot(s.project.tracks[ui.colour_track % track_count], ui.colour_track) ? full : dim);
+        case PadContext::ColourPick: // TRACK COLOUR or a sequence's: the sixteen as the pads sit, the one it has bright
+            look = colour_slot(pad, int(pad) == colour_sheet_slot(s.project, ui) ? full : dim);
             break;
         case PadContext::Tracks: look = tracks_look(s, pad); break;
         case PadContext::Name: look = name_look(s, pad); break;
@@ -886,7 +887,7 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
                 unsigned kit = kit_of(t, pad);
                 if (!t.pads[kit].used()) break;
                 look = muted_now(s, kit) ? red(dim) : flare(pad_soloed(t, kit) ? white(mid) : kit_hue(s, kit, mid), snd.level[pad]);
-                // Issue 40: a mute waiting for its step of Q (Rec quantize) blinks until it is heard
+                // Issue 40: a mute waiting for its step of Q (Mute quantize) blinks until it is heard
                 if ((s.host.pad_mutes_waiting(selected_index(s), kit / 64) >> (kit % 64) & 1) && !blink(s.now, blink_ms)) look = kit_hue(s, kit, faint);
                 break;
             }

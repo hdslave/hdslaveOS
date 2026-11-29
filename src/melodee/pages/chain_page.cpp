@@ -16,7 +16,8 @@
 // back), and Shift + B3 opens its sheet (on any device). Push on the plus opens the
 // picker: 41 effects in six families, each with its glyph; Push enters a
 // family, B3 adds, B1 backs out. A bus or the master has no track, so it is
-// drawn in neutral.
+// drawn in neutral. On PAD EFFECTS Shift + B1 FLATTEN renders the pad into a
+// sample of its own (shell/flatten_jobs.cpp); while it renders, CANCEL.
 #include "melodee/engine/effect_info.h"
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
@@ -143,6 +144,17 @@ void draw(Paint& p, const Snapshot& s) {
         h.right.push_back(label("MASTER", colour::mid));
     }
     if (pad) keys = mix_keys(s); // the pad's name is in the header
+    if (pad) { // Flatten (shell/flatten_jobs.cpp): Shift + B1 renders the pad into a sample of its own; while it does, calls it off
+        const unsigned last = s.track().last_pad % sampler_pads;
+        const auto& sound = s.track().pads[last];
+        const bool flattening = s.ui.flatten_track == int8_t(s.ui.track % track_count) && s.ui.flatten_pad == last;
+        if (s.ui.flatten_track >= 0) h.left.push_back(pill(Icon::Wav, flattening ? "FLATTEN" : "FLATTEN T" + juce::String(s.ui.flatten_track + 1), colour::amber));
+        if (s.ui.shift && s.ui.flatten_track >= 0) keys = SoftKeys {{"CANCEL", "", ""}, -1, c};
+        else if (s.ui.shift && sound.used() && !s.project.samples[sound.sample % sample_slots].instrument()) {
+            keys = SoftKeys {{"FLATTEN", "", ""}, -1, c};
+            keys.glyphs[0] = Icon::Wav;
+        }
+    }
     if (s.ui.sheet_open && cursor < count) // the device's cards: B1 BACK, the wheel and Push the rest
         keys = SoftKeys {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
     if (s.ui.picker_open) {
@@ -288,6 +300,10 @@ void soft(Context& c, int key) {
     }
     if (ui.sheet_open) { // the cards: B1 BACK; the wheel and Push do the rest
         if (key == 0) ui.sheet_open = false;
+        return;
+    }
+    if (key == 0 && ui.shift && ui.page == PageId::PadFx && c.track().engine == EngineKind::Sampler) { // Shift + B1 FLATTEN
+        c.flatten_pad();
         return;
     }
     if (key == 2 && ui.shift && ui.page != PageId::PadFx) { // Shift + B3: the device's cards, Bypass lit (a plug-in's own page: Push opens that)

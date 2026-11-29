@@ -95,7 +95,7 @@ inline unsigned menu_tile_turn(const UiState& ui, unsigned tile, int delta) {
 enum class MenuJob : uint8_t {
     None, SequenceCapture, SequenceName, SequenceFollowAll, SequenceLaunch, SequenceClear,
     PatternDouble, PatternHalf, PatternClear, TrackMove, TrackCopy, TrackClear, Looper, Freeze, ModAdd, Chords, ChordFile, Stems,
-    TrackName, TrackColour,
+    TrackName, TrackColour, SequenceColour, Flatten,
 };
 struct MenuItem {
     MenuJob job = MenuJob::None;
@@ -131,12 +131,14 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
     case PageId::Scenes:
         add(J::SequenceCapture, "CAPTURE", "SHIFT + B2");
         add(J::SequenceName, "NAME", "PUSH");
+        add(J::SequenceColour, "COLOUR", "SHIFT + ENCODER"); // the colour sheet (shell/track_colours.h)
         if (follow_shown(ui)) add(J::SequenceFollowAll, "FOLLOW TO ALL", "SHIFT + B3");
         add(J::SequenceLaunch, "LAUNCH", "PAD");
         add(J::SequenceClear, "CLEAR", "ERASE", true);
         break;
     case PageId::Patterns:
         add(J::SequenceLaunch, "LAUNCH SEQUENCE", "PUSH");
+        add(J::SequenceColour, "SEQUENCE COLOUR", "SHIFT + B1, K2");
         add(J::PatternDouble, "DOUBLE", "SHIFT + PAD 3");
         add(J::PatternHalf, "HALF", "SHIFT + PAD 2");
         freeze();
@@ -155,6 +157,10 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
         if (ui.page == PageId::Stage && levels_keys(track).key[0] != LevelsKey::None) { // the pads as chords (shell/levels_keys.h), and their file
             add(J::Chords, "CHORDS", "16 LEVELS + B2");
             add(J::ChordFile, "CHORD FILE", "16 LEVELS + B2, B2");
+        }
+        if (ui.page == PageId::PadFx && track.engine == EngineKind::Sampler) { // the kit pad in hand into a sample of its own (shell/flatten_jobs.cpp)
+            const auto& sound = track.pads[track.last_pad % sampler_pads];
+            if (sound.used() && !project.samples[sound.sample % sample_slots].instrument()) add(J::Flatten, "FLATTEN PAD", "SHIFT + B1");
         }
         if (ui.page == PageId::Stage && track.engine == EngineKind::Sampler) { // a kit pad's sample into its stems (shell/stems_jobs.cpp)
             const auto& sound = track.pads[track.last_pad % sampler_pads];

@@ -42,6 +42,7 @@ class PluginRack;
 struct FilesView;
 class PrintEngine;
 class AudioTracks;
+struct AudioTakeDone;
 struct PluginFile;
 class SampleLibrary;
 struct FrameView;
@@ -214,7 +215,7 @@ public:
     // Mix
     void set_mute(unsigned track, bool on);
     void set_solo(unsigned track, bool on);
-    // Issue 40: with Rec quantize on (Shift + Pad 10) and the transport running, a mute or solo of the track waits for
+    // Issue 40: with Mute quantize on (Settings > SEQ) and the transport running, a mute or solo of the track waits for
     // the next step of its pattern's Q: that step in ticks as the track plays it; 0 at once.
     uint32_t mute_grid(unsigned track) const;
     // The mixer's channels by strip number (shell/mixer_channels.h): a track's, a submix's or (mute only) a bus's.
@@ -348,6 +349,7 @@ public:
     void launch_scene(unsigned scene, bool quiet = false); // each track on its kept pattern: a sequence (shell/sequences.h); quiet: no notice (the chain)
     void set_scene_tempo(unsigned scene, int tenths); // below 30 BPM: none of its own
     void set_scene_colour(unsigned scene, int colour); // 0 none, 1-16 a track colour (issue 19)
+    void scene_colour_kept(unsigned scene, uint8_t before); // the colour sheet's DONE: one undo step from `before`
     void name_scene(unsigned scene);                  // the Name sheet
     void name_track(unsigned t);                      // the Name sheet: a name of its own, kept when its sound changes
     void clear_scene(unsigned scene);                 // its kept patterns, name, tempo and colour; one undo
@@ -476,6 +478,24 @@ public:
     // (and a notice) when it cannot be. end_audio(): it ends now and is kept, or (not begun) is let go.
     bool record_audio(unsigned track);
     void end_audio(bool keep);
+    // Seq Record on an audio track's lane with the song playing (shell/song_take.h): the take in a clip of its own, made
+    // where it starts, in the track's first empty pattern no clip plays. The clip and the pattern go into the history as
+    // Seq Record ends (one step: Undo takes back the clip and the take), the take into that step once its file is whole.
+    struct SongTake {
+        int track = -1;               // -1: none
+        uint8_t pattern = 0;
+        uint16_t bar = 0;             // where the clip starts
+        unsigned last = ~0u;          // the last bar heard while the take ran (~0u: it has not run)
+        bool ended = false;           // Seq Record ended: the take's file to come
+        bool keep = false;            // its step kept: the take goes into it
+        unsigned pushes = 0;          // History::pushes once its step was kept
+        std::unique_ptr<Edit> edit;   // until Seq Record ends
+    } song_take;
+    unsigned song_started = 0; // the bar the song last played from (Play, Shift + Play)
+    bool record_song_audio(unsigned track, unsigned bar);
+    void song_take_tick();  // often: the clip grows while the take runs; the loop coming round ends it
+    void end_song_take();   // Seq Record off: the clip ends with the last bar heard, and is kept
+    void land_song_take(const AudioTakeDone& take);
     void set_region_value(const Binding& b, int value); // Stage's CLIP and FADES cards on the pattern's take
     struct PrintAsk {
         uint8_t track = 0;
@@ -500,6 +520,15 @@ public:
     void autosample_landed(const AutoSampleResult& result);
     int first_empty_track() const; // -1: none
     int8_t autosample_track = -1;
+    // Flatten (shell/flatten_jobs.cpp, engine/pad_flatten.h): Shift + B1 on the pad EFFECTS page renders the kit pad
+    // in hand once into Samples/Flattened/<sample> FLAT.wav on the print engine, and once the file is read it plays on
+    // that pad with the values it baked back as a new pad has them, its chain empty and its baked Motion lanes gone:
+    // one undo. Shift + B1 again while it renders calls it off. flatten_from: the pad as it was when it started.
+    void flatten_pad();
+    void flatten_tick();
+    void flatten_landed();
+    struct FlattenFrom { uint8_t track = 0, pad = 0; PadSound sound {}; Chain chain {}; unsigned tempo = 0; bool loop = false; uint32_t loop_start = 0; };
+    FlattenFrom flatten_from;
     // A MIDI track's instrument outside (engine/external_notes.h): the job under way is one; the input whose sound
     // the input's ring and meter are given while the sheet is on a MIDI track or its job runs (-1: Input Config's own).
     bool autosample_outside = false, autosample_playing_told = false;
@@ -845,7 +874,8 @@ public:
     void note_preview_end();  // what a preview still sounds ends now
     NotePreview note_preview;
     // land: 0 Extract (the next empty pad after `pad`), or Trim (`trim`); 1 onto `pad` itself (Recall,
-    // Resample; one undo); 2 the take of Sample Record onto `pad`, with the pads cut from it (ui.rec_chop_*).
+    // Resample; one undo); 2 the take of Sample Record onto `pad`, with the pads cut from it (ui.rec_chop_*); 3 to 6
+    // stems; 7 a flatten's file onto `pad` (flatten_landed()).
     struct PendingFile { int16_t slot = -1; uint8_t track = 0; int16_t pad = -1; bool trim = false; PadSound sound {}; uint8_t land = 0; };
     std::array<PendingFile, 8> pending_files {};
     // A sample slot held for a file the service thread makes, landing as `land` says; -1 when slots or the list are full.

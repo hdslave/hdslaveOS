@@ -3,7 +3,8 @@
 // SETTINGS (Shift + Pad 8): Melodee's own settings, kept on the card next
 //   to the projects, as eight doors (four by two): PADS (response, pressure,
 //   Repeat velocity, the pad lights, their fade, the Tap Tempo light), SEQ
-//   (Rec quantize, as Shift + Pad 10; Follow: Step Edit and Roll with the playhead; what Double Seq puts in the
+//   (Rec quantize, as Shift + Pad 10; Follow: Step Edit and Roll with the playhead; Mute quantize: mutes and solos on
+//   the next step of Q while playing; what Double Seq puts in the
 //   new half, how many bars Capture keeps and how it puts them on the grid),
 //   KNOBS (how the knobs,
 //   Knob FX and the fader take over a value: Pickup, Scaled, Instant),
@@ -52,8 +53,9 @@ constexpr int8_t none = -1;
 const std::array<Door, 8> doors {{
     {Icon::Pads, "PADS", ROWS(Settings::PadResponse, Settings::PadPressure, Settings::RepeatVelocity, Settings::PadLights, Settings::PadFade,
                               Settings::TapLight, Settings::PadLevel)},
-    {Icon::Pattern, "SEQ", ROWS(Settings::RecQuantize, Settings::SeqFollow, Settings::NotePreview, Settings::MuteKind, Settings::SeqPads, Settings::DoubleSeq,
-                            Settings::CaptureBars, Settings::CaptureQuantize, Settings::Autosave, Settings::FindMovedRow)}, // hdslaveOS: find moved files
+    {Icon::Pattern, "SEQ", ROWS(Settings::RecQuantize, Settings::SeqFollow, Settings::NotePreview, Settings::MuteKind, Settings::MuteQuantize, Settings::SeqPads,
+                            Settings::DoubleSeq, Settings::CaptureBars, Settings::CaptureQuantize, Settings::Autosave,
+                            Settings::FindMovedRow)}, // hdslaveOS: find moved files
     {Icon::Knob, "KNOBS", ROWS(Settings::KnobTakeover, Settings::KnobFxTakeover, Settings::FaderTakeover)},
     {Icon::Screen, "SCREEN", ROWS(Settings::Palette, Settings::Font, Settings::Screen, Settings::DimAfter, Settings::ScreensaverRow, Settings::Refresh,
                                   Settings::PlaceBarRow, Settings::PluginSkins, Settings::Mirror, Settings::MirrorSize, Settings::MirrorRate)},

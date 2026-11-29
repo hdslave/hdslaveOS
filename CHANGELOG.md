@@ -2,6 +2,47 @@
 
 Changes in Melodee for the Akai MPC Sample. Install and update steps, and the notes of earlier versions, are on the [releases page](https://github.com/keremimo/melodee-sample/releases).
 
+## 0.10.4 (2026-11-28)
+
+### Changed: read this first
+
+- **Mute quantize is its own setting** (#40). Settings > **SEQ** > **Mute quantize** (on or off) decides whether a mute or solo waits for the next step of the pattern's **Q** while a pattern plays. **Rec Quantize** (**SHIFT** + **Pad 10**) only places recorded notes now. After the update, **Mute quantize** starts as **Rec Quantize** was set. See [Mute and solo](https://github.com/keremimo/melodee-sample/blob/main/docs/guide/basics.md#mute-and-solo).
+
+### New
+
+- **Flatten a pad.** On a kit, **SHIFT** + **B1** (**FLATTEN**) on the pad's own chain page plays the last pad hit once at full velocity and saves the sound as a new sample in `Samples/Flattened`, with its layers, tune, warp, envelopes, filter, Cloud and its own effects. The new sample goes on the same pad and the chain is emptied, which frees its four slots and the CPU they took. Volume, pan, sends and output stay as they were. A looping pad keeps looping. **SHIFT** + **B1** again cancels; undo puts the pad back. See [Flatten a pad](https://github.com/keremimo/melodee-sample/blob/main/docs/guide/mixer-and-effects.md#flatten-a-pad).
+
+## 0.10.3 (2026-11-28)
+
+### New
+
+- **Plug-ins reload by themselves.** Copy a new build of a plug-in over its file on the card (from the web page, over card access, or any other way) and a moment after the copy ends Melodee opens it again on every track that uses it, with the sound it had. The header shows **Reloaded** and the plug-in's name. Melodee looks only at the plug-in's own file: after changing the folders beside it, pick it again with **SAMPLE SELECT**. See [Plug-ins](https://github.com/keremimo/melodee-sample/blob/main/docs/guide/plug-ins.md#what-runs).
+- **For plug-in makers: CLAP `request_restart`.** A CLAP plug-in that calls it is opened again with its state, from a fresh copy of its library, so it reads the files beside it again. [Melodee Modules](https://github.com/keremimo/melodee-modules) uses it to pick up module and SysEx files added to its folders.
+
+### Fixed
+
+- **A MIDI keyboard on 16 Levels plays an instrument pad with its TUNE** (#43). C4 (key 60) plays the pad as its pads play it. In **Zones** the keyboard plays the instrument at its real pitch, as the pads do. See [Sampled instruments](https://github.com/keremimo/melodee-sample/blob/main/docs/guide/kits-and-sampling.md#sampled-instruments).
+
+## 0.10.2 (2026-11-28)
+
+### New
+
+- **Sequence colour from the Menu.** On Sequences, hold the encoder to open the Menu and push **COLOUR** (on Patterns: **SEQUENCE COLOUR**). The pads light in the 16 colours. Press a pad or turn the encoder to pick one for the sequence in hand. **B3** (**DONE**) keeps it as one undo step, **B1** (**BACK**) keeps the colour it had, **B2** (**NONE**) takes the colour away. See [Sequences page](https://github.com/keremimo/melodee-sample/blob/main/docs/guide/sequencing.md#sequences-page).
+
+### Licence
+
+- **NOTICE**: Melodee's additional terms under section 7 of the AGPL: author attribution, origin, and the names and logos. It is in the repository and in the zip's `licenses` folder. Each source file of Melodee's own carries its copyright line.
+
+## 0.10.1 (2026-11-28)
+
+### Fixed
+
+- **USB-C audio from a computer or phone at 44.1 kHz** (#74). With the MPC at 44.1 kHz, part of what a Mac or an iPhone played into the MPC could arrive as short bursts of silence: in a take, on a sampled pad and while monitoring, on some starts and not others. Melodee now starts its USB-C stream back to the computer as soon as the computer starts playing, so the computer keeps time with the MPC from the start.
+
+### New
+
+- **Record into the song on an audio track.** On Song, select an audio track's lane, move the cursor to the bar to start on, press **SEQ RECORD**, then **PLAY**. The track's input records into a new clip at the cursor, which grows a bar at a time. **SEQ RECORD** again or **STOP** ends it. **SHIFT** + **−** takes back the clip and the take together. See [Record into the song](https://github.com/keremimo/melodee-sample/blob/main/docs/guide/song.md#audio-tracks).
+
 ## 0.10.0 (2026-11-27)
 
 Back up `Melodee/Projects` before you update. In 0.9.1 and earlier, a track colour you picked shows as the colour of the track's place, and a pad whose layers follow a CC plays as **Random hold**.

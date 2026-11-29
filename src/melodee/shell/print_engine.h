@@ -62,6 +62,23 @@ struct PrintJob {
     bool probe_first = false;            // autosample: the check, then sampled as it heard (`melodee-autosample ... auto`)
     AutoSampleSettings sampling;
     std::string sample_folder, sample_name;
+    // Flatten (shell/flatten_jobs.cpp): kit pad `pad` of the track rendered once (engine/pad_flatten.h) and
+    // written to `flatten_path`, not its patterns printed.
+    bool flatten = false;
+    uint8_t pad = 0;
+    std::string flatten_path;
+};
+
+// Flatten: the pad's render written, or why not. `loop_start`: where its loop goes round from, 44.1 kHz frames (a
+// loop's), and `frames` the file's, 44.1 kHz.
+struct FlattenResult {
+    std::string project_path;
+    uint8_t track = 0, pad = 0;
+    std::string path;
+    bool loop = false;
+    uint32_t loop_start = 0, frames = 0;
+    double seconds = 0;
+    std::string error; // empty: made
 };
 
 // Freeze plan F2c: a print's first pass in small, for Stage: the loudest of each column, 0..255 full scale.
@@ -140,6 +157,8 @@ public:
     bool take_sampled(AutoSampleResult& out);
     // MIDI thread: a check's findings.
     bool take_probed(AutoProbeResult& out);
+    // MIDI thread: a flatten's file, made or not.
+    bool take_flattened(FlattenResult& out);
     // An instrument outside: its notes, sent by the MIDI thread once the input's clock (RecallRing::written()) has
     // reached their frame, so their lengths do not hang on the print thread's turn. post(): the print thread;
     // due(): the MIDI thread, each command whose frame has come, in order.
@@ -169,6 +188,7 @@ private:
     AutoProbeResult probe_track(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples,
                                 std::unique_ptr<NoteSource>* keep = nullptr);
     FreezeReady freeze_pack(const PrintJob& job, const PrintTable& known);
+    FlattenResult flatten_one(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples);
     void empty_trash(); // print thread: the packs discarded, freed
     struct MappedPrint {
         PrintRecord record;
@@ -188,6 +208,7 @@ private:
     std::deque<PrintResult> results;   // under lock
     std::deque<AutoSampleResult> sampled; // under lock
     std::deque<AutoProbeResult> probed;   // under lock
+    std::deque<FlattenResult> flattened;  // under lock
     std::deque<std::pair<uint64_t, Command>> outbox; // under lock: post()'s, by frame
     std::deque<std::string> lines;     // under lock: the latest results
     std::string doing;                 // under lock

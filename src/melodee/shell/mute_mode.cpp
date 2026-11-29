@@ -60,7 +60,7 @@ void set_pad_mute(Context& c, unsigned t, unsigned kit, bool on) {
     if (track.pad_muted(kit) == on && pad_muted_now(c, t, kit) == on) return;
     track.set_pad_muted(kit, on);
     Command cmd {Command::Type::PadMute, uint8_t(t), 0, uint16_t(kit), int16_t(on)};
-    cmd.position = c.mute_grid(t); // issue 40: on the next step of Q while Rec quantize is on
+    cmd.position = c.mute_grid(t); // issue 40: on the next step of Q while Mute quantize is on
     c.send(cmd);
     if (t == c.ui.track % track_count) // on the lane where it is heard: the next step of Q (written ticks)
         c.record_motion(motion_lane(motion_pad_mute, kit), on, cmd.position ? c.patterns.at[t][c.host.pattern_of(t) % pattern_count].q() : 0);

@@ -257,7 +257,10 @@ grammar (`shell/pad_light.h`):
   step). `ui::track_slot()` maps a track to its colour for the screen
   (`track_colour`, `knob_shade`), the LEDs (`pad_light::track`) and the Live
   Set export; a sequence's colour and the MENU's groups are the sixteen
-  themselves (`slot_colour`, `pad_light::colour_slot`). Moved, copied or
+  themselves (`slot_colour`, `pad_light::colour_slot`). The same sheet
+  (`ui.colour_seq`) sets the sequence in hand's colour from Sequences'
+  MENU COLOUR or Patterns' SEQUENCE COLOUR: B2 NONE, DONE one undo step
+  (`Context::scene_colour_kept`). Moved, copied or
   cleared, a track keeps its colour.
 - **Brightness** has five rungs: Off, Faint 0.25, Dim 0.4, Mid 0.65 and
   Full. The LEDs square a level before the 0–127 drive, so below about 0.2
@@ -555,8 +558,9 @@ beat; the meters show the mix.
   On a kit pad (no arp), a MIDI keyboard plays that pad on every key
   (`levels_key()`, shell/midi_route.h), whatever the type: key 60 a sample
   as a C (one with a note: each key that note), the pad's Semi kept; an
-  instrument at its real pitch, its Semi undone. The keyboard's velocity
-  plays as it comes.
+  instrument key 60 the pad as its pads play it, its Semi kept too (issue
+  43), and under Zones at its real pitch, its Semi undone, as Zones' pads.
+  The keyboard's velocity plays as it comes.
 - **Note Repeat** stays on the page: while on, B1–B3 are 1/8, 1/16, 1/32
   (Shift: their triplets); the lit B1 again is 1/4, the lit B3 again 1/64
   (dots under them), and back; straight rates swing with the project. It is
@@ -912,7 +916,8 @@ hold to steer, Shift + Seq to zoom in**.
   live. On a kit the rows are its pads, a lane
   each, the kit's bank in view and numbered as the pads are (every other
   lane, the cursor's always); it opens on the last pad's lane.
-- **Quantized mutes** (issue 40): with Rec quantize on and the transport
+- **Quantized mutes** (issue 40; Settings > SEQ > Mute quantize, On by
+  first, `Settings::mute_quantize`): with it on and the transport
   running, a track's mute or solo and a kit pad's mute (mute mode, Shift +
   Mute's unmute all, the mixer) wait for the next step of the track's
   pattern Q: `Context::mute_grid()` puts that step's ticks (as the track
@@ -921,7 +926,9 @@ hold to steer, Shift + Seq to zoom in**.
   nothing waits; Stop sets what waits; the model and the pads say the new
   state at once, the pad blinks until heard (`mutes_waiting()`,
   `pad_mutes_waiting()`). With Seq Record on, a pad's mute point is written
-  on that step. Rec quantize off: at once.
+  on that step. Mute quantize off: at once. Rec quantize does not touch it;
+  a settings file from before the row takes Rec quantize's value (mutes
+  followed Rec quantize until then).
 - **Mute** (Settings > SEQ, issue 27; `Settings::note_mutes`, Command
   MuteMode): Audio (first) silences a muted track or kit pad at once;
   Notes stops its new notes (pattern, pads, MIDI in, arp, Note Repeat, MIDI
@@ -1279,6 +1286,29 @@ deep and thawing tracks, the last thaw in ms, the plug-ins with `asleep`
 for unloaded ones), `melodee-unfreeze TRACK` (a deep-frozen track thaws
 first).
 
+**Flatten** (`engine/pad_flatten.h`, `shell/flatten_jobs.cpp`), the
+MPC's Flatten Pad: Shift + B1 FLATTEN on a kit's PAD EFFECTS (or FLATTEN
+PAD in its MENU) renders the last pad hit in a print host, once at
+velocity 127 with nothing else playing, as the kit hears it before its
+chain: its layers, region, tune, warp at the tempo now, envelopes,
+filter, Cloud, reverse, Normalize and its own chain, with the kit's
+Decay and Follow. Its tail runs until 1.5 s below -70 dB (10 s at
+most); 2 minutes at most. The file, `Samples/Flattened/<sample>
+FLAT.wav` (24-bit, 32-bit float past full scale), then plays on the same
+pad with those values as a new pad has them and its chain empty. Kept
+live: level, pan, sends, output, velocity, offset, mute group, Mono /
+Poly, Pad Link, colour, Note On's release, and the kit's tune, level and
+filter (the render is made at 0 dB centred, the file 3 dB up for the
+centre's -3 dB a side, so the pad sounds as before through its pan; a
+level-sensitive effect in its chain heard the pad at 0 dB). Warp's Seq
+stays on from the tempo it was rendered at. A loop is rendered through
+its first pass and two turns and loops from where the second turn
+starts. The Motion lanes of what it baked are cleared. One undo puts
+the pad, its chain and its lanes back; the old sample stays in the
+project. Shift + B1 again while it renders (CANCEL; the header shows
+FLATTEN) calls it off. Not on an instrument pad; a frozen kit asks to
+unfreeze first. `melodee-print status` lists each flatten.
+
 **Auto sample.** The print host also samples a plug-in track's
 instrument into an MPC keygroup program (`shell/auto_sample.h`): one
 root every few semitones (MIDI 36–96, every 3, by default), each in up
@@ -1635,7 +1665,7 @@ the file holds, to the bit.
   that play from then on (the default first). A hit plays key 60 plus the
   pad's Semi. **16 Levels** on the pad plays it: Tune or Scale for notes,
   Zones its keys that sound one a pad, Velocity through its layers; while 16 Levels is on it, a MIDI keyboard plays
-  it at real pitch. On such a pad Stage's TRIM is **ZONES** (round 3
+  it with the pad's Semi as the pads do (key 60 the pad), at real pitch under Zones. On such a pad Stage's TRIM is **ZONES** (round 3
   "instrument C"): a tile a zone over a keyboard of its range (keys across,
   velocities up, a dot at each root), its format, zones, files, velocity
   layers and round robin above, the zone in hand outlined with its file,
@@ -2769,7 +2799,17 @@ it is moved, or from the old folder while it is still there (`card_plugin_path()
   changed files. Each preset's folder under its location is its folder in
   PRESETS; with more than one location holding presets (Surge XT: Factory,
   Third Party, User), each location is a folder too, named without the
-  plug-in's name. No editor windows, as for VST3.
+  plug-in's name. No editor windows, as for VST3. A plug-in's
+  `request_restart()` (from any thread) opens it again with its state, as
+  picking it again does, its library copied afresh from the card: a plug-in
+  that reads files beside it when its library loads (Melodee Modules' module
+  files) sees them again. One asked within 3 s of opening is let go, so a
+  plug-in that asks at each start never opens over and over.
+- **Plug-in files changed on the card.** Every 2 s the rack looks at the
+  file each plug-in in use was opened from (a bundle's library). A changed
+  one is opened again with its state once it has held still a second, and
+  the header says Reloaded (`plugin/plugin_watch.h`). The folders beside a
+  plug-in are not looked at: a plug-in may write there itself.
 - **A plug-in's own screen.** CLAP and VST2 plug-ins can use the MIT-licensed
   [Melodee screen SDK](PLUGIN_SCREENS.md). Instruments draw a 320 × 218 page
   on Edit and Stage’s PANEL. An effect also draws a 320 × 144 strip under

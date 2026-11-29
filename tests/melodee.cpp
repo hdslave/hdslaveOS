@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // Melodee's model and audio side on the host: pad layouts, knob bindings,
 // the engine host's sequencer and mixer, and synth tracks as plug-ins.
 #include "drivers/direct_monitor.h"
@@ -52,6 +53,7 @@
 #include "melodee/model/print.h"
 #include "melodee/engine/plugin_engine.h"
 #include "melodee/plugin/plugin_sleep.h"
+#include "melodee/plugin/plugin_watch.h"
 #include "melodee/plugin/rate_bridge.h"
 #include "melodee/plugin/idle_gate.h"
 #include "melodee/engine/punch.h"
@@ -122,6 +124,7 @@
 #include "melodee/shell/menu.h"
 #include "melodee/shell/stems.h"
 #include "melodee/shell/stems_room.h"
+#include "melodee/shell/song_take.h"
 #include "melodee/shell/sample_memory.h"
 #include "melodee/shell/stream_holds.h"
 #include "melodee/engine/stream_pager.h"
@@ -953,6 +956,31 @@ void sampler_kit() {
         for (unsigned b = 0; b < 2 * 88200 / 128; ++b) host.render(out.data(), 128, 1);
         CHECK(!host.playing());
     }
+    // An audio track's take on Song (shell/song_take.h): armed, it waits while its lane has no clip, starts with the
+    // clip's first bar (its pattern as long as a pattern can be, so no pass ends it), and ends where -2 says, kept.
+    {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        load_sound(project->tracks[2], EngineKind::Audio, 0);
+        bank->at[2][4].length = project->max_length();
+        project->song.place({2, 4, 1, 2, false}); // bars 2-3; bar 1 silent on its lane
+        auto host_held = std::make_unique<EngineHost>();
+        auto& host = *host_held;
+        host.load(*project, *bank);
+        host.send({Command::Type::AudioRecord, 2, 0, 0, 0});
+        host.send({Command::Type::SongRecord, 0, 0, 0, 1});
+        host.send({Command::Type::Play, 0, 0, 0, 1});
+        std::vector<int32_t> out(256);
+        for (unsigned b = 0; b < 88200 / 2 / 128; ++b) host.render(out.data(), 128, 1); // half of bar 1
+        CHECK(host.audio_take_track() == 2 && host.audio_take().cued() && host.audio_take_pattern() < 0);
+        for (unsigned b = 0; b < 88200 / 128; ++b) host.render(out.data(), 128, 1); // into bar 2
+        CHECK(host.song_bar() == 1 && host.audio_take().running() && host.audio_take_pattern() == 4);
+        for (unsigned b = 0; b < 88200 / 128; ++b) host.render(out.data(), 128, 1); // into bar 3: no pass ends it
+        CHECK(host.song_bar() == 2 && host.audio_take().running());
+        host.send({Command::Type::AudioRecord, 2, 0, 0, -2});
+        host.render(out.data(), 128, 1);
+        CHECK(host.audio_take_track() == -1 && !host.audio_take().running() && !host.audio_take().cued());
+    }
     // Motion on an effect: the track's filter shut at step 8 by a written event, open again from step 0.
     {
         auto project = std::make_unique<Project>();
@@ -1543,7 +1571,7 @@ void button_remap() {
         std::array<MenuItem, menu_here_max> items {};
         f.page = PageId::Scenes;
         unsigned n = menu_here(*project, f, items);
-        CHECK(n == 4);
+        CHECK(n == 5); // CAPTURE, NAME, COLOUR, LAUNCH, CLEAR
         for (unsigned k = 0; k < n; ++k) CHECK(items[k].job != MenuJob::SequenceFollowAll);
         f.page = PageId::Mixer; n = menu_here(*project, f, items);
         for (unsigned k = 0; k < n; ++k) CHECK(items[k].job != MenuJob::Looper && items[k].job != MenuJob::Freeze);
@@ -1750,12 +1778,26 @@ void button_remap() {
         std::array<MenuItem, menu_here_max> items {};
         UiState m; m.track = 0;
         m.page = PageId::Scenes;
-        CHECK(menu_here(*project, m, items) == 5 && items[0].job == MenuJob::SequenceCapture && items[4].danger);
+        CHECK(menu_here(*project, m, items) == 6 && items[0].job == MenuJob::SequenceCapture && items[2].job == MenuJob::SequenceColour && items[5].danger);
         m.page = PageId::Mixer;
         unsigned count = menu_here(*project, m, items);
         CHECK(count >= 4 && items[0].job == MenuJob::TrackMove && items[count - 1].job == MenuJob::TrackClear);
         m.page = PageId::Tempo;
         CHECK(menu_here(*project, m, items) == 0 && std::string(menu_page_name(PageId::Tempo)).empty());
+        // Flatten (shell/flatten_jobs.cpp): FLATTEN PAD first on a kit's pad EFFECTS, for a pad holding a sample.
+        auto kit = std::make_unique<Project>();
+        kit->tracks[0].engine = EngineKind::Sampler;
+        kit->tracks[0].last_pad = 5;
+        std::snprintf(kit->samples.edit(2).path, sizeof(SampleRef::path), "/media/card/Samples/Kick.wav");
+        m.page = PageId::PadFx;
+        count = menu_here(*kit, m, items);
+        CHECK(count && items[0].job != MenuJob::Flatten); // pad 6 is empty
+        kit->tracks[0].pads[5].sample = 2;
+        count = menu_here(*kit, m, items);
+        CHECK(count && items[0].job == MenuJob::Flatten && std::string(items[0].key) == "SHIFT + B1");
+        m.page = PageId::Rack;
+        count = menu_here(*kit, m, items);
+        for (unsigned n = 0; n < count; ++n) CHECK(items[n].job != MenuJob::Flatten);
     }
     // Track colour (issue 69, shell/track_colours.h): its place's until one is picked; kept in TCOL (none written while
     // every track is in its place's); the screen, the pads and the Live Set export follow; the MENU offers it on the mixer.
@@ -1795,6 +1837,53 @@ void button_remap() {
         for (unsigned n = 0; n < count; ++n) CHECK(items[n].job != MenuJob::TrackColour);
         m.colour_sheet = true; CHECK(pad_context(m, coloured->tracks[3], PadFacts {}, 0) == PadContext::ColourPick);
         m.ask = UiState::Ask::ClearTrack; CHECK(pad_context(m, coloured->tracks[3], PadFacts {}, 0) == PadContext::Sheet);
+        // A sequence's colour on the same sheet: offered on Sequences' and Patterns' MENU; none, then the sixteen round.
+        CHECK(sequence_colour_step(0, 1) == 1 && sequence_colour_step(0, -1) == 16 && sequence_colour_step(0, 3) == 3);
+        CHECK(sequence_colour_step(16, 1) == 1 && sequence_colour_step(1, -1) == 16 && sequence_colour_step(5, 0) == 5);
+        UiState q; q.colour_sheet = true; q.colour_seq = true; q.colour_scene = 2; q.colour_track = 3;
+        CHECK(colour_sheet_slot(*coloured, q) == -1); // none yet, though track 3 has Sky
+        coloured->scenes[2].colour = 7;
+        CHECK(colour_sheet_slot(*coloured, q) == 6);
+        q.colour_seq = false; CHECK(colour_sheet_slot(*coloured, q) == 4); // the track's again
+        for (PageId page : {PageId::Scenes, PageId::Patterns}) {
+            UiState here; here.page = page;
+            count = menu_here(*coloured, here, items);
+            bool seq = false;
+            for (unsigned n = 0; n < count; ++n) seq |= items[n].job == MenuJob::SequenceColour;
+            CHECK(seq);
+        }
+    }
+    // An audio track's take on Song (shell/song_take.h): the first empty pattern no clip plays; the clip reaches the bar
+    // after the one playing, what was there giving way; closed on the last bar heard.
+    {
+        Song song;
+        auto bank = std::make_unique<PatternBank>();
+        bank->at[3][0].events.push_back({}); // P1 holds a note
+        song.place({3, 1, 8, 2, false});      // P2 empty, but on the lane
+        CHECK(song_take_pattern(song, *bank, 3) == 2);
+        song.place({3, 5, 2, 4, false});      // T4 bars 3-6, P6
+        song.place({3, 2, 1, 1, false});      // the take's clip at bar 2, P3
+        CHECK(song_take_pattern(song, *bank, 3) == 3);
+        CHECK(!song_take_grow(song, 3, 2, 1, 0)); // the count before it: it holds bar 2 already
+        CHECK(song_take_grow(song, 3, 2, 1, 1) && song.clips[size_t(song_take_clip(song, 3, 2, 1))].bars == 2);
+        const int p6 = song.clip_at(3, 3);
+        CHECK(p6 >= 0 && song.clips[size_t(p6)].bar == 3 && song.clips[size_t(p6)].bars == 3); // gave way a bar
+        CHECK(song_take_grow(song, 3, 2, 1, 2) && song.clips[size_t(song_take_clip(song, 3, 2, 1))].end() == 4);
+        CHECK(!song_take_grow(song, 3, 2, 1, 2)); // once a bar
+        CHECK(song_take_close(song, 3, 2, 1, 2) == 2 && song.clips[size_t(song_take_clip(song, 3, 2, 1))].end() == 3);
+        CHECK(song.clip_at(3, 3) < 0 && song.clip_at(3, 4) >= 0 && song.clips[size_t(song.clip_at(3, 4))].pattern == 5); // what gave way stays cut
+        CHECK(song_take_close(song, 3, 2, 1, 0) == 1); // never under a bar
+        CHECK(song_take_close(song, 3, 7, 1, 4) == 0); // gone
+        Song long_one;
+        long_one.place({0, 0, 10, 1, false});
+        for (unsigned bar = 10; bar < 10 + max_bars + 4; ++bar) song_take_grow(long_one, 0, 0, 10, bar);
+        CHECK(long_one.clips[0].bars == max_bars);
+        Song looped; // the loop ahead: the clip stops at its end, the clip after it keeps its first bar
+        looped.loop_start = 0; looped.loop_end = 4;
+        looped.place({1, 0, 2, 1, false});
+        looped.place({1, 1, 4, 2, false});
+        CHECK(song_take_grow(looped, 1, 0, 2, 2) && looped.clips[size_t(song_take_clip(looped, 1, 0, 2))].end() == 4);
+        CHECK(!song_take_grow(looped, 1, 0, 2, 3) && looped.clip_at(1, 4) >= 0 && looped.clips[size_t(looped.clip_at(1, 4))].pattern == 1);
     }
     // Song (issue 60, shell/song_range.h): the loop range copied, pasted as an insert and taken out, on one lane or
     // every lane with the markers and tempo points; K2's list of the patterns that hold notes and the next empty.
@@ -1939,6 +2028,28 @@ void button_remap() {
         CHECK(!old.note_mutes);
         notes.set_choice(Settings::MuteKind, 0);
         CHECK(!notes.note_mutes);
+    }
+    // Settings > SEQ > Mute quantize (issue 40): its own row, apart from Rec quantize; a file from before the row
+    // takes Rec quantize's value, as mutes followed it then.
+    {
+        Settings fresh;
+        CHECK(fresh.mute_quantize && fresh.value_text(Settings::MuteQuantize) == "On" && fresh.choice(Settings::MuteQuantize) == 1 &&
+              std::string(Settings::row_name(Settings::MuteQuantize)) == "Mute quantize" && fresh.choices(Settings::MuteQuantize) == 2);
+        Settings off = fresh;
+        off.step(Settings::MuteQuantize, 1);
+        CHECK(!off.mute_quantize && off.rec_quantize && off.value_text(Settings::MuteQuantize) == "Off");
+        Settings back; back.read(off.text());
+        CHECK(!back.mute_quantize && back.rec_quantize);
+        Settings apart = fresh;
+        apart.step(Settings::RecQuantize, 1); // Rec quantize off leaves it on
+        back.read(apart.text());
+        CHECK(!back.rec_quantize && back.mute_quantize);
+        Settings old; old.read("rec_quantize=0\n"); // before the row: as Rec quantize
+        CHECK(!old.mute_quantize);
+        Settings old_on; old_on.read("seq_follow=1\n");
+        CHECK(old_on.mute_quantize);
+        off.reset_factory();
+        CHECK(off.mute_quantize);
     }
     // Settings > SEQ > Note preview (shell/note_preview.h): On unless the file says Off; how long a note sounds and
     // which of a list are heard.
@@ -11767,6 +11878,37 @@ void tempo_lane_p5() {
     }
 }
 
+// A plug-in's file changed on the card (plugin/plugin_watch.h): opened again once it has held still a second; not
+// while it is still changing, not for a file gone, not twice for one change; one not there when it opened counts as
+// changed once it is there. stamp_of(): a file's size and time, none for one not there.
+void plugin_file_watch() {
+    FileWatch w {{100, 5}, {}, 0, true};
+    CHECK(!watch_look(w, {100, 5}, 0));                  // the same
+    CHECK(!watch_look(w, {}, 2000));                     // gone
+    CHECK(!watch_look(w, {120, 6}, 4000));               // changed: from now
+    CHECK(!watch_look(w, {140, 7}, 4500));               // still changing
+    CHECK(!watch_look(w, {140, 7}, 5000));               // half a second still
+    CHECK((watch_look(w, {140, 7}, 5600) && w.opened == FileStamp {140, 7}));   // a second still: again
+    CHECK(!watch_look(w, {140, 7}, 9000));               // once
+    FileWatch none;                                       // opened from no file yet
+    CHECK(!watch_look(none, {1, 1}, 0) && !watch_look(none, {1, 1}, 5000));
+    FileWatch missing {{}, {}, 0, true};                  // not on the card when it opened
+    CHECK(!watch_look(missing, {10, 1}, 100) && watch_look(missing, {10, 1}, 1200));
+    const auto path = (std::filesystem::temp_directory_path() / "melodee-watch-test.clap").string();
+    { std::ofstream f(path, std::ios::binary); f << "abc"; }
+    const auto a = stamp_of(path);
+    CHECK(a.there() && a.size == 3);
+    { std::ofstream f(path, std::ios::binary | std::ios::app); f << "defg"; }
+    const auto b = stamp_of(path);
+    CHECK(b.size == 7 && b != a);
+    std::filesystem::remove(path);
+    CHECK(!stamp_of(path).there());
+    // request_restart(): honoured once the plug-in has played 3 s since it opened, not sooner (one that asks at each
+    // start would open over and over); across the clock's wrap too
+    CHECK(!restart_allowed(1000, 1000) && !restart_allowed(1000, 3999) && restart_allowed(1000, 4000));
+    CHECK(restart_allowed(0xFFFFF000u, 0xFFFFF000u + 3000u) && !restart_allowed(0xFFFFFF00u, 100u));
+}
+
 // Freeze plan F2d: a deep freeze in the file and in the plug-in rack's bookkeeping (plugin/plugin_sleep.h). FRZN
 // keeps Deep; the plug-in states go and come back byte for byte. A project opened with a deep-frozen track never
 // loads that track's plug-ins (its own and its chain's), keeps their state as the file had it, and loads them with
@@ -13499,6 +13641,7 @@ int main() {
     jam_list();
     banks_f1();
     deep_freeze_f2d();
+    plugin_file_watch();
     midi_tracks_p4();
     mix_motion_p4();
     keyed_dynamics_p4();

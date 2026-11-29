@@ -333,6 +333,21 @@ sim**, add the Neural Amp Modeler plug-in (see
 
 ![A keyed compressor on a track](../images/screens/rackkey.png)
 
+### Flatten a pad
+
+On a kit, the pad's own chain page has **SHIFT** + **B1** (**FLATTEN**). It
+plays the last pad hit once at full velocity and saves the sound as a new
+sample in `Samples/Flattened`: its layers, tune, warp, envelopes, filter,
+Cloud and its own effects. The new sample goes on the same pad, those
+settings go back to their defaults and the chain is emptied, which frees its
+four slots and the CPU they took. Volume, pan, sends, output, velocity,
+offset, mute group, Mono / Poly, Pad Link and colour stay as they were. A
+looping pad keeps looping. Motion recorded for the settings it baked is
+cleared.
+
+**SHIFT** + **B1** again while it works cancels. Undo (**SHIFT** + **−**)
+puts the pad, its effects and its Motion back.
+
 ## Knob FX
 
 Press **KNOB FX** to turn on Knob FX mode. **K1**–**K3** control one

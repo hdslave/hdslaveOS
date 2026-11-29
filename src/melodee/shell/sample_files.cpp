@@ -279,8 +279,9 @@ void Context::files_landed() {
         else { samples_on_card_now(bank, library->card()); load_bank(bank, name); } // saved on another card: this one's files
     }
     stems_landed(); // a sample's four stems together (shell/stems_jobs.cpp)
+    flatten_landed(); // a flattened pad's file (shell/flatten_jobs.cpp)
     for (auto& p : pending_files) {
-        if (p.slot < 0 || p.land >= 3) continue; // 3 and up: stems, landed above
+        if (p.slot < 0 || p.land >= 3) continue; // 3 and up: stems and Flatten, landed above
         auto loaded = library->slot(unsigned(p.slot));
         if (!loaded.ready) continue; // still being made
         if (p.land == 2 && loaded.streamed && !loaded.shaped) continue; // a long take's cuts land on its hits, once found

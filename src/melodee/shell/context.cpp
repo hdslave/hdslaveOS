@@ -1400,14 +1400,14 @@ void Context::pressure(unsigned pad, uint8_t value) {
 
 uint32_t Context::mute_grid(unsigned t) const {
     t %= track_count;
-    if (!ui.settings.rec_quantize || !host.playing()) return 0;
+    if (!ui.settings.mute_quantize || !host.playing()) return 0;
     const auto& p = patterns.at[t][host.pattern_of(t) % pattern_count];
     return uint32_t(std::max<uint64_t>(played_ticks(p.q(), project.tracks[t].speed), 1));
 }
 void Context::set_mute(unsigned t, bool on) {
     project.tracks[t % track_count].mix.mute = on;
     Command c {Type::Mute, uint8_t(t), 0, 0, int16_t(on)};
-    c.position = mute_grid(t); // issue 40: on the next step of Q while Rec quantize is on
+    c.position = mute_grid(t); // issue 40: on the next step of Q while Mute quantize is on
     send(c);
     keep_mute(t, on); // kept in the sequence in hand (model/scene_links.h)
 }
@@ -2446,11 +2446,12 @@ void Context::play(bool external, bool after_stop) {
     if (host.playing() && !after_stop) return;
     if (ui.jam_sheet && ui.page == PageId::Song && !external) { audition_jam(); return; } // JAMS: the picked jam
     played_song = ui.page == PageId::Song;
+    if (played_song) song_started = external ? 0u : ui.song_cursor; // a MIDI Start: the song's top
     ui.span_count = 0; // the punches heard (pad-fx C) counted from this Play
     if (ui.rec_armed) { ui.rec_armed = false; set_recording(true); }
     // A loop armed while stopped counts in as a recording does (docs/LOOPER.md).
     bool count = (ui.recording || host.looper().armed()) && ui.settings.count_in && !external;
-    if (played_song) send({Type::Play, uint8_t(count), 0, external ? uint16_t(0) : ui.song_cursor, 1}); // a MIDI Start: the song's top
+    if (played_song) send({Type::Play, uint8_t(count), 0, uint16_t(song_started), 1});
     else send({Type::Play, uint8_t(count)});
     if (external) send({Type::ExtSync, 0, 0, 3}); // the ticks wait for the clock's pulses
 }
@@ -2466,27 +2467,32 @@ void Context::fill(bool on) {
 // Shift + Play: on from where it stopped (or where the wheel moved it on Patterns).
 void Context::play_continue(bool external, bool after_stop, int64_t song_ticks) {
     if (host.playing() && !after_stop) return;
-    ui.span_count = 0; // the punches heard (pad-fx C) counted from this Play
-    if (ui.rec_armed) { ui.rec_armed = false; set_recording(true); }
-    bool count = (ui.recording || host.looper().armed()) && ui.settings.count_in && !external;
     // A MIDI Continue goes by the page in view, as a Start and MTC do: the song on Song, else the patterns. Without a
     // Song Position (`song_ticks` < 0) it goes on from where the transport stopped, the tick in the bar too, so a
     // clock master's count holds: on Song that bar and tick; the patterns from the song's tick, each track at its own
     // place (not the track in view's place in its pattern).
     if (external) played_song = ui.page == PageId::Song;
     const uint32_t bar = std::max(project.bar_ticks(), 1u);
+    int64_t at = -1; // an external Continue's place in the song, in ticks
     if (played_song && external) {
-        int64_t at = song_ticks >= 0 ? song_ticks : int64_t(host.song_bar()) * bar + host.ticks() % bar;
+        at = song_ticks >= 0 ? song_ticks : int64_t(host.song_bar()) * bar + host.ticks() % bar;
         // A Song Position past a looped song's end is the song gone round its loop under the master's longer
         // timeline, as MTC places it (EngineHost::mtc_place): folded into the loop, in phase.
         const auto& song = project.song;
         if (const int64_t b = at / bar; song.looping() && b >= song.loop_end && b >= int64_t(std::max(song.length(), 1u)))
             at = (song.loop_start + (b - song.loop_start) % (song.loop_end - song.loop_start)) * int64_t(bar) + at % bar;
-        Command c {Type::Play, uint8_t(count), 0, uint16_t(std::min<int64_t>(at / bar, 0xffff)), 1};
+    }
+    // The bar the song goes on from (an audio take armed starts its clip there): where it stopped, or the Continue's.
+    if (played_song) song_started = at >= 0 ? unsigned(std::min<int64_t>(at / bar, 0xffff)) : host.song_bar();
+    ui.span_count = 0; // the punches heard (pad-fx C) counted from this Play
+    if (ui.rec_armed) { ui.rec_armed = false; set_recording(true); }
+    bool count = (ui.recording || host.looper().armed()) && ui.settings.count_in && !external;
+    if (at >= 0) {
+        Command c {Type::Play, uint8_t(count), 0, uint16_t(song_started), 1};
         c.position = uint32_t(at % bar);
         send(c);
     }
-    else if (played_song) send({Type::Play, uint8_t(count), 0, uint16_t(host.song_bar()), 1}); // from the bar it stopped in
+    else if (played_song) send({Type::Play, uint8_t(count), 0, uint16_t(song_started), 1}); // from the bar it stopped in
     else if (external && song_ticks < 0) { Command c {Type::Play, uint8_t(count)}; c.position = host.ticks(); send(c); }
     else { Command c {Type::Play, uint8_t(count)}; c.position = uint32_t(played_ticks(ui.locate, track().speed)); send(c); } // as the track plays it
     if (external) send({Type::ExtSync, 0, 0, 3});
@@ -2566,8 +2572,16 @@ void Context::set_recording(bool on) {
     if (on == ui.recording) return;
     if (track().is_audio() || (!on && audio_take_track >= 0)) { // freeze plan F3: an audio track's take (shell/audio_jobs.cpp)
         ui.rec_armed = false;
-        if (on && !record_audio(ui.track)) return;
-        if (!on) end_audio(true);
+        if (on) {
+            // With the song playing, a clip of its own from the bar it starts on (Play: where the song starts; playing:
+            // the next bar). Else one pass of the pattern in hand.
+            const bool song = host.playing() ? host.song_playing() : played_song;
+            const unsigned bar = !host.playing() || host.count_in() ? song_started : host.song_bar() + 1;
+            if (!(song ? record_song_audio(ui.track, bar) : record_audio(ui.track))) return;
+        } else {
+            end_song_take(); // first: the bar the take is on, before it ends
+            end_audio(true);
+        }
         ui.recording = on;
         if (ui.settings.click == 2) send_click();
         return;
@@ -2594,7 +2608,8 @@ void Context::set_recording(bool on) {
 void Context::seq_record() {
     if (ui.recording) { set_recording(false); return; }
     if (frozen_edit(ui.track)) return; // freeze plan F2c: "Unfreeze track N?" first
-    if (track().used() && track().off && !host.song_playing()) { // off in its sequence: a new take in its first empty pattern, kept
+    const bool song_audio = track().is_audio() && (host.playing() ? host.song_playing() : ui.page == PageId::Song); // a clip of its own
+    if (track().used() && track().off && !host.song_playing() && !song_audio) { // off in its sequence: a new take in its first empty pattern, kept
         int empty = -1;
         for (unsigned n = 0; n < pattern_count && empty < 0; ++n) if (patterns.at[ui.track % track_count][n].empty()) empty = int(n);
         if (empty < 0) { notice("No empty pattern left"); return; }

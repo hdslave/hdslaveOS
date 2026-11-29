@@ -9,6 +9,7 @@
 #include "melodee/engine/print_render.h"
 #include "melodee/engine/release_fit.h"
 #include "melodee/engine/loop_find.h"
+#include "melodee/engine/pad_flatten.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/engine/sample_data.h"
 #include "melodee/model/scales.h"
@@ -272,6 +273,14 @@ bool PrintEngine::due(uint64_t now, Command& out) {
     return true;
 }
 
+bool PrintEngine::take_flattened(FlattenResult& out) {
+    std::lock_guard<std::mutex> held(lock);
+    if (flattened.empty()) return false;
+    out = std::move(flattened.front());
+    flattened.pop_front();
+    return true;
+}
+
 bool PrintEngine::take_probed(AutoProbeResult& out) {
     std::lock_guard<std::mutex> held(lock);
     if (probed.empty()) return false;
@@ -338,6 +347,23 @@ void PrintEngine::run() {
             shown.count = uint16_t(job->patterns.size());
         }
         auto samples = library ? library->hold_samples() : std::array<const SampleData*, sample_slots> {};
+        if (job->flatten) { // a kit pad baked into a sample of its own, not patterns
+            FlattenResult made = flatten_one(*job, samples);
+            if (library) library->release_samples();
+            std::lock_guard<std::mutex> held(lock);
+            char line[200];
+            std::snprintf(line, sizeof(line), "flatten track=%u pad=%u %s seconds=%.2f", made.track + 1u, made.pad + 1u,
+                          made.error.empty() ? ("frames=" + std::to_string(made.frames) + (made.loop ? " loop=" + std::to_string(made.loop_start) : std::string())).c_str()
+                                             : ("error=" + made.error).c_str(),
+                          made.seconds);
+            lines.push_back(line);
+            while (lines.size() > kept_lines) lines.pop_front();
+            flattened.push_back(std::move(made));
+            doing.clear();
+            shown.busy = false; shown.pattern = -1;
+            running.store(false, std::memory_order_release);
+            continue;
+        }
         if (job->probing) { // the auto sampler's check: a few notes heard, nothing kept
             AutoProbeResult heard = probe_track(*job, samples);
             if (library) library->release_samples();
@@ -1146,6 +1172,75 @@ AutoProbeResult PrintEngine::probe_track(const PrintJob& job, const std::array<c
     found.heard = true;
     show(4);
     if (keep) *keep = std::move(source);
+    return r;
+}
+
+// ---- flatten
+
+// Kit pad `job.pad` of `job.track` hit once in a print host of its own (engine/pad_flatten.h, render_pad()) and
+// written to `job.flatten_path`: 24-bit, or 32-bit float where it goes past full scale (a pad louder than 0 dB, or its
+// centring's 3 dB), at the device's rate. A pad streamed from the card plays no faster than real time, as a print's
+// instrument does.
+FlattenResult PrintEngine::flatten_one(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples) {
+    FlattenResult r;
+    r.project_path = job.project_path;
+    r.track = uint8_t(job.track % track_count);
+    r.pad = uint8_t(job.pad % sampler_pads);
+    r.path = job.flatten_path;
+    const auto t0 = Clock::now();
+    const unsigned t = r.track, k = r.pad;
+    {
+        std::lock_guard<std::mutex> held(lock);
+        doing = "track=" + std::to_string(t + 1) + " flatten pad=" + std::to_string(k + 1);
+    }
+    auto project = std::make_unique<Project>(*job.project);
+    auto bank = std::make_unique<PatternBank>(*job.bank);
+    const PadSound sound = project->tracks[t].pads[k];
+    const auto& ref = project->samples[sound.sample % sample_slots];
+    flatten_project(*project, *bank, t, k);
+    PrintHost opened = open_print_host(*project, *bank, project->tracks[t], samples, job.states, job.card_top, cancelled);
+    if (!opened.error.empty()) { r.error = opened.error; return r; }
+    bool streamed = false; // a long sample read from the card: its pager runs too
+    for (unsigned n = 0; n < pad_layers; ++n) {
+        const PadLayer layer = sound.layer(n);
+        if (layer.used() && samples[layer.sample % sample_slots] && samples[layer.sample % sample_slots]->stream) streamed = true;
+    }
+    if (streamed && !opened.streams) { opened.streams = true; opened.host->streams().start(); }
+    const float rate = dsp::sample_rate();
+    const uint64_t cloud_hold = uint64_t(double(region_frames(sound, ref.frames)) * rate / dsp::model_rate);
+    const uint64_t most = uint64_t(double(flatten_most_frames) * rate / dsp::model_rate);
+    unsigned blocks = 0;
+    const auto r0 = Clock::now();
+    PadAudio made = render_pad(*opened.host, t, k, project->tracks[t].pads[k], cloud_hold, most, flatten_most_tail, [&] {
+        if (opened.streams) { // no faster than real time, so the pager's reads keep up
+            const double ahead = double(blocks) * EngineHost::block / rate - since(r0);
+            if (ahead > 0) std::this_thread::sleep_for(std::chrono::duration<double>(ahead));
+        }
+        ++blocks;
+        if (opened.rack && (blocks & 63) == 1) idle_new_threads(opened.threads_before, opened.threads_idle);
+        return !cancelled.load();
+    });
+    if (!made.error.empty()) { r.error = made.error; return r; }
+    if (opened.streams && opened.host->streams().underruns()) { r.error = "the card's reads came late"; return r; }
+    float peak = 0;
+    for (size_t f = 0; f < made.left.size(); ++f) peak = std::max({peak, std::fabs(made.left[f]), std::fabs(made.right[f])});
+    if (peak < 0.000316f) { r.error = "silent"; return r; }
+    std::error_code e;
+    fs::create_directories(fs::path(job.flatten_path).parent_path(), e);
+    WavStream wav;
+    bool written = wav.open(job.flatten_path, unsigned(std::lround(rate)), peak > 1.0f ? 32 : 24, 0, 2);
+    std::vector<float> interleaved(2 * EngineHost::block);
+    for (size_t at = 0; written && at < made.left.size(); at += EngineHost::block) {
+        const unsigned n = unsigned(std::min<size_t>(EngineHost::block, made.left.size() - at));
+        for (unsigned f = 0; f < n; ++f) { interleaved[2 * f] = made.left[at + f]; interleaved[2 * f + 1] = made.right[at + f]; }
+        written = wav.add(interleaved.data(), n);
+    }
+    written = wav.close() && written;
+    if (!written) { fs::remove(job.flatten_path, e); r.error = "cannot write " + fs::path(job.flatten_path).filename().string(); return r; }
+    r.loop = made.loop_at >= 0;
+    r.loop_start = r.loop ? model_frames_of(uint64_t(made.loop_at), rate) : 0;
+    r.frames = model_frames_of(made.left.size(), rate);
+    r.seconds = since(t0);
     return r;
 }
 

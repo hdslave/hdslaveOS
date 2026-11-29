@@ -304,6 +304,7 @@ struct UiState {
     // Freeze plan F3: an audio track's take armed or recording (its track, -1 none), and whether it runs now.
     int8_t audio_rec_track = -1;
     bool audio_rec_running = false;
+    int8_t song_rec_pattern = -1; // Song: the pattern of the clip an audio take is written into (-1 none)
     // Per chain: the slot (or + ADD) and parameter row; the pad chains share the last entry (cursor_of()).
     std::array<uint8_t, mix_chain_count + 1> fx_cursor {}, fx_row {};
     static unsigned cursor_of(unsigned chain) { return chain < mix_chain_count ? chain : mix_chain_count; } // the pads' chains share the last
@@ -578,6 +579,10 @@ struct UiState {
         bool running = false;
     };
     StemsSheet stems_sheet;
+    // Flatten (shell/flatten_jobs.cpp): the kit pad whose render is under way (track -1: none), for the pad EFFECTS
+    // page's header and its Shift + B1, which calls it off then.
+    int8_t flatten_track = -1;
+    uint8_t flatten_pad = 0;
     // Seq held + Sample Record: each pattern pad freezes or thaws its pattern of the selected track until Seq is let
     // go (`seq_frozen`: the patterns as they will be then); the prints are made on the release.
     bool seq_print = false;
@@ -623,8 +628,9 @@ struct UiState {
     };
     FindView find;
     // TRACK COLOUR (issue 69, shell/track_colours.h): the sheet open, for which track, and its colour before (B1 BACK).
-    bool colour_sheet = false;
-    uint8_t colour_track = 0, colour_before = 0;
+    // colour_seq: the same sheet for sequence colour_scene's colour (Sequences' or Patterns' MENU).
+    bool colour_sheet = false, colour_seq = false;
+    uint8_t colour_track = 0, colour_before = 0, colour_scene = 0;
     // A word over the header for a moment: what an undo, redo, delete or copy did.
     char notice[32] {};
     uint32_t notice_at = 0;   // ms
