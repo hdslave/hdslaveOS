@@ -18,7 +18,7 @@ namespace melodee {
 inline const char* pad_job(const Project& project, const UiState& ui) {
     if (ui.menu || ui.ask != UiState::Ask::None || ui.name.open() || ui.exit_open) return "";
     if (ui.copying != UiState::Copying::Off || ui.scene_capture) return ""; // a copy, a move or a capture: its prompt says what to pick
-    if (ui.pad_bank) return "TRACKS";                                           // Pad Bank held
+    if (ui.pad_bank) return stock_controls() ? "BANKS" : "TRACKS";             // Pad Bank held (the stock app: pads 1-8 the banks)
     if (loop_grid_held(ui)) return "LOOPS";                                     // Loop held: the loop grid
     if (ui.seq_held) return sequences_lit(ui) ? "SEQUENCES" : "PATTERNS";       // Seq held: the track's patterns; with Shift held, the sequences
     if (ui.mute_mode()) return "";
@@ -28,6 +28,7 @@ inline const char* pad_job(const Project& project, const UiState& ui) {
     case PageId::StepEdit: if (ui.step_pads) return "STEPS"; break;
     case PageId::Punch: return "PAD FX";
     case PageId::Looper: return "LOOPS";
+    case PageId::Mixer: return ""; // the pads select channels: the mixer's own SELECT chip says so
     default: break;
     }
     const auto& t = project.tracks[ui.track % track_count];

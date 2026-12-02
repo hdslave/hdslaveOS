@@ -43,7 +43,7 @@ as MIDI passes.
   kind of track. A kit plays note 36 as pad A01. Notes record with **SEQ RECORD**.
   - The pitch wheel bends plug-in tracks and kits (2 semitones each way on a
     kit). The mod wheel and the pitch wheel record as Motion lanes on the
-    selected track.
+    selected track, and so does pressure on a plug-in or MIDI track.
   - The sustain pedal (CC 64) holds a kit's notes. Plug-in tracks get every
     CC as it comes. MIDI tracks send CCs out on their own port and channel.
   - Each track can take its own controller. Select the track (**PAD BANK**

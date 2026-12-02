@@ -11,18 +11,25 @@
 #include "melodee/shell/track_colours.h"
 #include "melodee/shell/mpc_program.h"
 #include "melodee/shell/mpc_project.h"
+#include "melodee/shell/mpc_project_save.h"
+#include "melodee/shell/app_profile.h"
+#include "melodee/shell/xpj_document.h"
+#include "melodee/engine/sample_data.h"
+#include "melodee/shell/settings.h"
+#include "melodee/shell/stock_settings.h"
 #include "melodee/shell/live_export.h"
 #include "melodee/shell/mpc3_export.h"
 #include "melodee/ui/shades.h"
 #include "runtime/app.h"
 #include <algorithm>
 #include <cstdlib>
-#include <cstring>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 
 namespace melodee {
 namespace fs = std::filesystem;
@@ -62,6 +69,205 @@ std::string folder_dir(const std::string& root, const std::string& folder) {
     if (in_stock(folder)) return stock_projects(root) + folder.substr(std::strlen(stock_folder));
     return root + (folder.empty() ? "" : "/" + folder);
 }
+// The card's MPC-Sample/Projects, where the stock app saves projects on the card: Purist's (stock_projects) too.
+std::string stock_dir(const std::string& root) { return root.empty() ? std::string() : card_of(root) + "/MPC-Sample/Projects"; }
+
+// The stock app's temp project: what its background save writes and what it opens at start, and the file it stands
+// for (its name, CRLF, its path, no line end after; none while the project has no file of its own).
+constexpr const char* temp_file = "/data/TempProjects/Temp-Project.xpj";
+constexpr const char* temp_data = "/data/TempProjects/Temp-Project_[ProjectData]";
+constexpr const char* temp_link = "/data/TempProjects/original_project_data.txt";
+
+std::string data_folder_of(const std::string& project) {
+    const fs::path p(project);
+    return (p.parent_path() / (p.stem().string() + "_[ProjectData]")).string();
+}
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// A sample file copied into a project's data folder as `name`, mode 0644 as the stock app's (the app's umask would
+// make 0600). False when it could not be.
+bool copy_sample(const fs::path& from, const fs::path& to) {
+    std::error_code error;
+    if (!fs::copy_file(from, to, fs::copy_options::overwrite_existing, error)) return false;
+    fs::permissions(to, fs::perms(0644), error);
+    return true;
+}
+
+// `name` in `folder`, as it is there or in another case ("x.WAV" for "x.wav"); "" when none.
+fs::path file_in(const std::string& folder, const std::string& name) {
+    std::error_code error;
+    if (folder.empty()) return {};
+    const fs::path exact = fs::path(folder) / name;
+    if (fs::is_regular_file(exact, error)) return exact;
+    for (const auto& item : fs::directory_iterator(folder, error))
+        if (lower(item.path().filename().string()) == lower(name) && item.is_regular_file(error)) return item.path();
+    return {};
+}
+
+// The stock app's start with no temp project (none yet, or New Project and a power cut before its first background
+// save): its own (app_profile().factory_temp) copied into the temp project's place, each file with its mode, and no
+// link: an untitled project. Folders made new get 0755 as the stock app's, not the app's umask. The project file goes
+// in last, so a copy cut short is made again at the next start.
+void copy_factory_temp() {
+    const char* from = app_profile().factory_temp;
+    std::error_code error;
+    if (!from || !fs::is_regular_file(fs::path(from) / "Temp-Project.xpj", error)) return;
+    for (const fs::path& dir : {fs::path(temp_data).parent_path(), fs::path(temp_data)})
+        if (!fs::is_directory(dir, error) && fs::create_directory(dir, error)) fs::permissions(dir, fs::perms(0755), error);
+    auto copy = [&](const fs::path& source, const fs::path& target) {
+        const auto mode = fs::status(source, error).permissions();
+        if (fs::copy_file(source, target, fs::copy_options::overwrite_existing, error)) fs::permissions(target, mode, error);
+        error.clear();
+    };
+    for (const auto& item : fs::directory_iterator(fs::path(from) / "Temp-Project_[ProjectData]", error))
+        if (item.is_regular_file(error)) copy(item.path(), fs::path(temp_data) / item.path().filename());
+    const std::string part = std::string(temp_file) + ".new";
+    copy(fs::path(from) / "Temp-Project.xpj", part);
+    fs::rename(part, temp_file, error);
+}
+
+// Written beside, then put in place: a pulled card or a power cut never leaves half a file. It keeps the permissions
+// of the file it replaces (the stock app's are 0644; the app's own umask would make 0600), a new one gets 0644.
+bool write_whole(const std::string& path, const void* data, size_t size) {
+    std::error_code error;
+    const auto temporary = path + ".new";
+    const auto was = fs::status(path, error);
+    const auto mode = error || !fs::exists(was) ? fs::perms(0644) : was.permissions();
+    error.clear();
+    {
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        file.write(static_cast<const char*>(data), std::streamsize(size));
+        if (!file) { fs::remove(temporary, error); return false; }
+    }
+    fs::permissions(temporary, mode, error);
+    error.clear();
+    fs::rename(temporary, path, error);
+    return !error;
+}
+
+std::vector<uint8_t> read_file(const std::string& path);
+
+// The stock app's settings file's entries that Settings has (shell/stock_settings.h), as Settings' own text.
+std::string stock_settings_text() {
+    const auto bytes = read_file(stock_settings::file_path);
+    Settings s;
+    if (!bytes.empty()) stock_settings::read(std::string(bytes.begin(), bytes.end()), s);
+    return s.text();
+}
+
+// Settings' text written into the stock app's settings file: the entries both have, in place; nothing added.
+void write_stock_settings(const std::string& text) {
+    const auto bytes = read_file(stock_settings::file_path);
+    if (bytes.empty()) return;
+    std::string xml(bytes.begin(), bytes.end());
+    Settings s;
+    s.read(text);
+    if (stock_settings::write(xml, s)) write_whole(stock_settings::file_path, xml.data(), xml.size());
+}
+
+// The stock app's MIDI settings put into a project it is about to write, as it writes them into every project
+// (stock_settings.h project_midi); left as they are without its settings file.
+void stock_midi_into(xpj::Document& document) {
+    const auto bytes = read_file(stock_settings::file_path);
+    if (xpj::Value* data = document.root.find("data"); data && !bytes.empty())
+        xpj::apply_stock_midi(*data, stock_settings::project_midi(std::string(bytes.begin(), bytes.end())));
+}
+
+// What the stock app's New Project takes from its settings file's Project Defaults, put into a blank project's `data`
+// (stock_settings.h new_project_defaults); the factory's without the file. True when anything changed.
+bool stock_defaults_into(xpj::Value& data) {
+    const auto bytes = read_file(stock_settings::file_path);
+    return xpj::apply_new_project_defaults(data, bytes.empty() ? xpj::NewProjectDefaults {}
+                                                               : stock_settings::new_project_defaults(std::string(bytes.begin(), bytes.end())));
+}
+
+// The values of the project's empty pads (StockEmptyPads), their envelopes' Attack and Decay at the settings' Project
+// Defaults, as the stock app sets them on a pad a sample is loaded onto (1.4.0.8: a WAV loaded onto an empty pad kept
+// its instrument's volume, pan, filter, tune and the rest, its envelopes went to defaultEnvAttack and defaultEnvDecay).
+std::shared_ptr<const StockEmptyPads> stock_empty_pads(const MpcProjectMap& map) {
+    const auto bytes = read_file(stock_settings::file_path);
+    const auto defaults = bytes.empty() ? xpj::NewProjectDefaults {} : stock_settings::new_project_defaults(std::string(bytes.begin(), bytes.end()));
+    auto table = std::make_shared<StockEmptyPads>();
+    for (unsigned t = 0; t < track_count; ++t)
+        for (unsigned n = 0; n < std::min<unsigned>(MpcProjectMap::pads, sampler_pads); ++n) {
+            const auto& pad = map.tracks[t].pad[n];
+            if (!pad.has_empty) continue;
+            PadSound sound = pad.empty;
+            set_stock_step(sound, StockValue::Attack, int(std::lround(defaults.env_attack)));
+            set_stock_step(sound, StockValue::Decay, int(std::lround(defaults.env_decay)));
+            set_stock_step(sound, StockValue::FAttack, int(std::lround(defaults.env_attack)));
+            set_stock_step(sound, StockValue::FDecay, int(std::lround(defaults.env_decay)));
+            table->pad[t][n] = sound;
+            table->known[t][n] = true;
+        }
+    return table;
+}
+
+// A WAV file's length in seconds (a new samples entry's loadImpl); 0 when it cannot be read.
+double wav_seconds(const std::string& path) {
+    WavReader reader;
+    return reader.open(path, 6 * 3600).empty() && reader.rate() ? double(reader.frames()) / double(reader.rate()) : 0;
+}
+
+// Each samples entry's loadImpl as the stock app works it out from the WAV file when it loads a project: 1 for one
+// longer than 2.0 s (streamed from the card), else 0 (all 127 samples of its own temp project). An entry whose file is
+// not in `folder` keeps its own. True when any changed.
+bool stock_load_impls(xpj::Value& data, const std::string& folder) {
+    if (folder.empty()) return false;
+    bool changed = false;
+    auto in_list = [&](xpj::Value* list) {
+        if (!list || !list->is_array()) return;
+        for (auto& entry : list->items) {
+            const xpj::Value* path = entry.find("path");
+            xpj::Value* impl = entry.find("loadImpl");
+            if (!path || !path->is_string() || path->text.empty() || !impl) continue;
+            const double seconds = wav_seconds((fs::path(folder) / path->text).string());
+            if (seconds <= 0) continue;
+            const int64_t now = seconds > 2.0 ? 1 : 0;
+            if (impl->integer() != now) { impl->set_integer(now); changed = true; }
+        }
+    };
+    in_list(data.find("samples"));
+    if (xpj::Value* tracks = data.find("tracks"); tracks && tracks->is_array())
+        for (auto& track : tracks->items)
+            if (xpj::Value* program = track.find("program")) in_list(program->find("samples"));
+    return changed;
+}
+
+// A sequence not made yet as the stock app shows it (app_profile stock_sequencer): the settings' Project Defaults'
+// length (defaultSequenceLengthBars), and in a project with no sequence at all their time signature (Melodee's model
+// has one a project). The factory's (2 bars, 4/4) without the file.
+void stock_sequence_defaults(Project& project, PatternBank& patterns, const MpcProjectMap& map) {
+    Settings defaults;
+    const auto bytes = read_file(stock_settings::file_path);
+    if (!bytes.empty()) stock_settings::read(std::string(bytes.begin(), bytes.end()), defaults);
+    bool made = false;
+    for (unsigned n = 0; n < pattern_count; ++n) made = made || map.sequence[n] >= 0;
+    if (!made)
+        for (unsigned n = 0; n < time_signature_count; ++n)
+            if (time_signatures[n].beats == defaults.stock_signature_beats && time_signatures[n].unit == defaults.stock_signature_unit) project.signature = uint8_t(n);
+    const uint32_t length = std::min<uint32_t>(std::max<unsigned>(defaults.stock_sequence_bars, 1) * project.bar_ticks(), project.max_length());
+    for (unsigned t = 0; t < track_count; ++t) {
+        if (!project.tracks[t].used()) continue;
+        for (unsigned n = 0; n < pattern_count; ++n) {
+            auto& p = patterns.at[t][n];
+            if (map.sequence[n] >= 0 || !p.empty()) continue;
+            p.length = length;
+            p.free = false;
+        }
+    }
+}
+
+// The tempo the stock app gives a sequence it makes, from its settings file (stock_settings.h); 0 without one.
+double stock_new_sequence_bpm() {
+    const auto bytes = read_file(stock_settings::file_path);
+    return bytes.empty() ? 0 : stock_settings::new_sequence_bpm(std::string(bytes.begin(), bytes.end()));
+}
+
 // Where a project or folder made while `folder` is in view goes: nothing is written to the stock app's folders.
 std::string write_dir(const std::string& root, const std::string& folder) {
     return folder.empty() || in_stock(folder) || on_internal(folder) || on_card_top(folder) ? root : root + "/" + folder;
@@ -81,6 +287,16 @@ std::string card_folder_of(const std::string& card, const std::string& root, con
     if (!card.empty() && under(card)) return card_folder + dir.substr(card.size());
     return {};
 }
+
+struct ProjectStore::StockOpen {
+    std::string path;
+    std::string source_data; // the data folder its samples were read from (its own, or the stock app's temp project's)
+    xpj::Document document;
+    MpcProjectMap map;
+    std::vector<uint8_t> baseline; // the project as last read or saved (save_project's bytes)
+    uint32_t serial = 0;           // LoadedProject::serial
+    std::map<std::string, std::string> names; // a WAV file put on a pad: the name it was given in the project
+};
 
 ProjectStore::ProjectStore() = default;
 ProjectStore::~ProjectStore() {
@@ -187,13 +403,32 @@ void ProjectStore::append_usage(const std::string& file, const std::string& text
 std::string ProjectStore::named_path(const std::string& name) const {
     std::string dir;
     { std::lock_guard<std::mutex> guard(lock); dir = known.root.empty() ? std::string() : write_dir(known.root, known.folder); }
+    const bool stock = app_profile().stock_projects; // the MPC's own folder and file (shell/app_profile.h)
+    if (stock) { std::lock_guard<std::mutex> guard(lock); dir = stock_dir(known.root); }
     if (dir.empty() || name.empty()) return {};
     std::error_code error;
     for (unsigned n = 1; n < 1000; ++n) {
-        auto path = dir + "/" + name + (n == 1 ? std::string() : " " + std::to_string(n)) + extension;
-        if (!fs::exists(path, error)) return path;
+        const auto base = dir + "/" + name + (n == 1 ? std::string() : " " + std::to_string(n));
+        if (!fs::exists(base + (stock ? ".xpj" : extension), error) && !(stock && fs::exists(base + "_[ProjectData]", error)))
+            return base + (stock ? ".xpj" : extension);
     }
     return {};
+}
+
+std::string ProjectStore::stock_path(const std::string& name, bool internal) const {
+    if (name.empty()) return {};
+    if (internal) return internal_projects() + "/" + name + ".xpj";
+    std::lock_guard<std::mutex> guard(lock);
+    const std::string dir = stock_dir(known.root);
+    return dir.empty() ? std::string() : dir + "/" + name + ".xpj";
+}
+
+bool ProjectStore::internal_path(const std::string& path) { return fs::path(path).parent_path() == fs::path(internal_projects()); }
+
+void ProjectStore::settle_missing(bool resolve) {
+    auto* request = new Request {Request::Kind::Settle, {}, {}};
+    request->serial = resolve;
+    push(request);
 }
 
 // Sounds of one's own, read whole: they are a few hundred bytes each.
@@ -225,15 +460,19 @@ void ProjectStore::view(View& out) const { std::lock_guard<std::mutex> guard(loc
 std::string ProjectStore::free_path(const std::string& base) const {
     std::string dir;
     { std::lock_guard<std::mutex> guard(lock); dir = known.root.empty() ? std::string() : write_dir(known.root, known.folder); }
+    const bool stock = app_profile().stock_projects;
+    if (stock) { std::lock_guard<std::mutex> guard(lock); dir = stock_dir(known.root); }
     if (dir.empty()) return {};
     std::error_code error;
     for (unsigned n = 1; n < 1000; ++n) {
         std::string name = base.empty() ? "Project " + std::to_string(n) : (n == 1 ? base + " copy" : base + " copy " + std::to_string(n));
-        auto path = dir + "/" + name + extension;
-        if (!fs::exists(path, error)) return path;
+        auto path = dir + "/" + name + (stock ? ".xpj" : extension);
+        if (!fs::exists(path, error) && !(stock && fs::exists(dir + "/" + name + "_[ProjectData]", error))) return path;
     }
     return {};
 }
+
+void ProjectStore::new_stock() { push(new Request {Request::Kind::NewStock, {}, {}}); }
 
 void ProjectStore::publish_message(const std::string& message) {
     std::lock_guard<std::mutex> guard(lock);
@@ -254,6 +493,12 @@ std::string ProjectStore::projects_root(const std::vector<StorageSpace>& storage
     if (const char* forced = std::getenv("MELODEE_PROJECTS")) return forced;
     const StorageSpace* card = first_card(storage);
     return card ? card->path + "/Melodee/Projects" : std::string();
+}
+
+std::string ProjectStore::own_root(const std::vector<StorageSpace>& storage) {
+    if (const char* forced = std::getenv("MELODEE_PROJECTS")) return fs::path(forced).parent_path().string();
+    const StorageSpace* card = first_card(storage);
+    return card ? card->path + "/" + app_profile().card_folder : std::string();
 }
 
 ProjectStore::SettingsFile ProjectStore::read_settings_file(const std::string& root) {
@@ -278,7 +523,8 @@ void ProjectStore::service(Hardware& hardware) {
         uint64_t free_bytes = card ? card->free_bytes : 0;
         if (found != root) {
             root = found;
-            crash_log::set_folder(root.empty() ? root : fs::path(root).parent_path().string() + "/Crashes"); // melodee/crash_log.h
+            own = own_root(storage);
+            crash_log::set_folder(own.empty() ? own : own + "/Crashes"); // melodee/crash_log.h
             folder.clear();
             std::error_code error;
             // Nothing is created on the card until something is saved there.
@@ -287,6 +533,11 @@ void ProjectStore::service(Hardware& hardware) {
             start = on_card_now(file.start, card_of(root)); // a settings file copied from another card: this card's
             last = on_card_now(file.last, card_of(root));
             settings = std::move(file.settings);
+            if (app_profile().stock_projects) { // the stock app's settings file, not Melodee's (shell/stock_settings.h)
+                start.clear();
+                last.clear();
+                settings = stock_settings_text();
+            }
             {
                 std::lock_guard<std::mutex> guard(lock);
                 known.settings = settings; known.settings_read = !root.empty();
@@ -294,8 +545,24 @@ void ProjectStore::service(Hardware& hardware) {
             scan_sounds();
             scan();
             const auto& resume = !start.empty() && fs::exists(start, error) ? start : last;
-            if (!started && !resume.empty() && fs::exists(resume, error)) {
+            if (!started && app_profile().stock_projects && !fs::exists(temp_file, error)) copy_factory_temp(); // none: the stock app's own
+            if (!started && app_profile().stock_projects && fs::exists(temp_file, error)) { // the stock app's temp project, as it opens it
+                std::string link;
+                std::ifstream in(temp_link);
+                std::getline(in, link);
+                std::getline(in, link);
+                if (!link.empty() && link.back() == '\r') link.pop_back();
+                if (!in || !fs::exists(link, error)) link.clear(); // no file of its own (yet, or any more)
+                auto* l = new LoadedProject {link, {}, read_file(temp_file), false, {}, {}, card_of(root)};
+                if (!l->bytes.empty()) load_stock(*l, temp_file);
+                if (l->bytes.empty() || !loaded.push(l)) delete l;
+            } else if (!started && !resume.empty() && fs::exists(resume, error)) {
                 auto* l = new LoadedProject {resume, {}, read_file(resume), false, {}, {}, card_of(root)};
+                if (!l->bytes.empty() && stock_project_path(resume)) load_stock(*l); // an .xpj as itself (app_profile.h)
+                if (l->bytes.empty() || !loaded.push(l)) delete l;
+            } else if (!started && app_profile().stock_projects && app_profile().blank_project) { // nothing to reopen: the MPC's blank
+                auto* l = new LoadedProject {{}, {}, app_profile().blank_project(), false, {}, {}, card_of(root)};
+                if (!l->bytes.empty()) load_stock(*l, {}, true);
                 if (l->bytes.empty() || !loaded.push(l)) delete l;
             }
             started = true;
@@ -436,6 +703,179 @@ void copy_prints(const fs::path& from, const fs::path& to) {
 }
 } // namespace
 
+// The stock app's project layout (app_profile.h upgrade_schema), read on first use; null without one.
+const xpj::UpgradeSchema* ProjectStore::stock_layout() {
+    if (!upgrade_schema_read) {
+        upgrade_schema_read = true;
+        if (app_profile().upgrade_schema) {
+            auto layout = std::make_unique<xpj::UpgradeSchema>();
+            const auto error = xpj::read_schema(mpc_file_text(app_profile().upgrade_schema()), *layout);
+            if (error.empty()) upgrade_schema = std::move(layout);
+            else std::fprintf(stderr, "melodee: upgrade schema: %s\n", error.c_str());
+        }
+    }
+    return upgrade_schema.get();
+}
+
+// The MPC's own project as itself: read with where each part came from, its text kept for SAVE.
+void ProjectStore::load_stock(LoadedProject& l, const std::string& read_from, bool blank) {
+    auto open = std::make_unique<StockOpen>();
+    open->path = l.path;
+    const std::string source = read_from.empty() ? l.path : read_from; // the stock app's temp project stands for l.path
+    open->source_data = source.empty() ? std::string() : data_folder_of(source);
+    const std::string error = xpj::parse(mpc_file_text(l.bytes), open->document);
+    if (!error.empty()) { l.error = l.note = "Not an MPC project: " + error; l.bytes.clear(); return; }
+    const auto* layout = stock_layout();
+    const bool upgraded = layout && xpj::upgrade(open->document, *layout); // an older project, as the stock app opens one
+    // Any project as the stock app loads it: its sequences named by their place and in its order. Written with the
+    // next change, as the stock app writes it.
+    xpj::Value* data = open->document.root.find("data");
+    const bool impls = data && stock_load_impls(*data, open->source_data); // read again from the WAV files, as the stock app does
+    const bool loaded = data && xpj::stock_load(*data);
+    const bool defaults = blank && data && stock_defaults_into(*data); // a new project: the settings' Project Defaults
+    if (upgraded || loaded || defaults || impls) l.bytes = mpc_file_bytes(xpj::write(open->document));
+    auto project = std::make_unique<Project>();
+    auto patterns = std::make_unique<PatternBank>();
+    MpcImport report;
+    l.error = import_mpc_project(l.bytes, source, *project, *patterns, report, &open->map, stock_steps());
+    l.bytes.clear();
+    if (!l.error.empty()) { l.note = l.error; return; }
+    if (stock_sequencer()) stock_sequence_defaults(*project, *patterns, open->map); // a sequence not made yet, as the stock app shows it
+    if (source != l.path) // read from the temp project: named after the project it stands for, untitled when none
+        std::snprintf(project->name, sizeof(project->name), "%s", fs::path(l.path).stem().string().c_str());
+    l.bytes = save_project(*project, *patterns);
+    open->baseline = l.bytes;
+    l.empty_pads = stock_empty_pads(open->map);
+    l.stock = true;
+    l.serial = open->serial = ++stock_serial;
+    if (report.missing) l.note = std::to_string(report.missing) + " samples missing";
+    stock_open = std::move(open);
+}
+
+// The name a WAV file put on a pad takes in the open MPC project, as the stock app names one it loads onto a pad (core
+// mpc_sample_name; reference/session-1/FINDINGS.md in sample-purist): its own name, numbered when the temp project's
+// data folder, where the stock app copies it, has a file of that name. Kept for the file while the project is open, so
+// each background save and SAVE name it alike. A file of the project's own (in its data folder or the temp project's)
+// keeps its name.
+std::string ProjectStore::stock_sample_name(const std::string& path) {
+    const fs::path file(path);
+    const std::string stem = file.stem().string(), folder = file.parent_path().string();
+    if (!stock_open) return stem;
+    if (folder == temp_data || folder == stock_open->source_data) return stem;
+    if (auto found = stock_open->names.find(path); found != stock_open->names.end()) return found->second;
+    std::vector<std::string> taken; // lower case, without ".wav": files there, and names given since
+    std::error_code error;
+    for (const std::string& dir : {std::string(temp_data), stock_open->source_data})
+        if (!dir.empty())
+            for (const auto& item : fs::directory_iterator(dir, error))
+                if (lower(item.path().extension().string()) == ".wav") taken.push_back(lower(item.path().stem().string()));
+    for (const auto& [from, name] : stock_open->names) taken.push_back(lower(name));
+    std::string name = mpc_sample_name(stem, [&](const std::string& n) { return std::find(taken.begin(), taken.end(), lower(n)) != taken.end(); });
+    if (name.empty()) name = stem;
+    stock_open->names[path] = name;
+    return name;
+}
+
+// SAVE on the MPC project open as itself: what changed since it was read (or last saved) written into its text,
+// beside it, then put in place, and its data folder as the stock app leaves it after a Save: exactly the samples the
+// project lists, each as "<name>.wav" (a file no sample is listed for goes). False (and a message) when it could not be.
+bool ProjectStore::save_stock(const Request& r) {
+    if (!stock_open) { publish_message("Could not save: no MPC project open"); return false; }
+    std::error_code error;
+    const fs::path to(r.path), data = to.parent_path() / (to.stem().string() + "_[ProjectData]");
+    // Another project of that name: the stock app writes over it (its name red on the Save sheet); not until
+    // Purist's sheet shows that.
+    if (stock_open->path != r.path && fs::exists(to, error)) { publish_message("A project has that name"); return false; }
+    auto before = std::make_unique<Project>();
+    auto before_patterns = std::make_unique<PatternBank>();
+    auto after = std::make_unique<Project>();
+    auto after_patterns = std::make_unique<PatternBank>();
+    if (!load_project(stock_open->baseline, *before, *before_patterns).empty() || !load_project(r.bytes, *after, *after_patterns).empty()) {
+        publish_message("Could not save");
+        return false;
+    }
+    xpj::Document document = stock_open->document;
+    MpcProjectMap map = stock_open->map;
+    MpcSave report;
+    auto frames = [](const std::string& path) {
+        WavReader reader;
+        return reader.open(path, 6 * 3600).empty() ? reader.frames() : 0u;
+    };
+    save_into_mpc_project(document, map, *before, *before_patterns, *after, *after_patterns, report, frames,
+                          [this](const std::string& path) { return stock_sample_name(path); }, stock_new_sequence_bpm(), wav_seconds);
+    if (!fs::is_directory(data, error) && fs::create_directories(data, error)) fs::permissions(data, fs::perms(0755), error);
+    error.clear();
+    // Every sample the project lists, in its data folder under the name the list gives it: a WAV file put on a pad
+    // from where it was, else the project's own copy (its data folder before, or the temp project's).
+    std::vector<std::string> listed;
+    if (const auto* list = document.root.find("data") ? document.root.find("data")->find("samples") : nullptr)
+        for (const auto& entry : list->items)
+            if (const auto* name = entry.find("path"); name && name->is_string() && !name->text.empty()) listed.push_back(name->text);
+    for (const auto& name : listed) {
+        if (fs::is_regular_file(data / name, error)) continue;
+        fs::path source;
+        for (const auto& c : report.copy) if (lower(c.name) == lower(name) && fs::is_regular_file(c.from, error)) source = c.from;
+        if (source.empty()) source = file_in(stock_open->source_data, name);
+        if (source.empty()) source = file_in(temp_data, name);
+        if (source.empty()) continue; // not found anywhere: listed, as it was
+        if (!copy_sample(source, data / name)) publish_message("Could not copy " + name);
+    }
+    stock_midi_into(document);
+    const auto bytes = mpc_file_bytes(xpj::write(document));
+    if (!write_whole(r.path, bytes.data(), bytes.size())) { publish_message("Could not save"); return false; }
+    // What the project no longer lists leaves its folder, as the stock app's Save leaves it: files only, and never one
+    // a layer names, nor any when the file has no samples list.
+    stock_open->document = std::move(document);
+    std::vector<std::string> keep = mpc_layer_files(stock_open->document);
+    keep.insert(keep.end(), listed.begin(), listed.end());
+    for (auto& name : keep) name = lower(fs::path(name).filename().string());
+    std::vector<fs::path> going;
+    const auto* data_value = stock_open->document.root.find("data");
+    if (data_value && data_value->find("samples") && data_value->find("samples")->is_array())
+        for (const auto& item : fs::directory_iterator(data, error)) {
+            const std::string name = lower(item.path().filename().string());
+            if (item.is_regular_file(error) && std::find(keep.begin(), keep.end(), name) == keep.end()) going.push_back(item.path());
+        }
+    for (const auto& path : going) fs::remove(path, error);
+    error.clear();
+    stock_open->map = std::move(map);
+    stock_open->baseline = r.bytes;
+    stock_open->path = r.path;
+    stock_open->source_data = data.string();
+    // The temp project is the project as saved, standing for its file, with each of its samples.
+    std::vector<MpcSave::Copy> into_temp;
+    for (const auto& name : listed)
+        if (fs::is_regular_file(data / name, error)) into_temp.push_back({(data / name).string(), name});
+    write_temp(stock_open->document, {}, into_temp);
+    if (report.left_out) publish_message("Saved; " + std::to_string(report.left_out) + " changes have no place in an MPC project yet");
+    return true;
+}
+
+// An .xpj loaded: opened as itself and the temp project made from it, as the stock app's Load (its data folder copied
+// in); held instead, under stock_projects, while samples its layers name are not in its data folder, until the app
+// answers as the stock app asks ("Sample not found", ABORT or RESOLVE: settle_missing()).
+void ProjectStore::open_stock(LoadedProject* l, bool ask) {
+    if (app_profile().stock_projects && ask) {
+        xpj::Document document;
+        if (xpj::parse(mpc_file_text(l->bytes), document).empty()) {
+            std::error_code error;
+            const std::string folder = data_folder_of(l->path);
+            for (const auto& file : mpc_layer_files(document))
+                if (!fs::is_regular_file(fs::path(folder) / fs::path(file).filename(), error)) l->missing.push_back(file);
+        }
+        if (!l->missing.empty()) {
+            held = {l->path, std::move(l->bytes), l->missing};
+            l->bytes.clear();
+            l->stock = true;
+            if (!loaded.push(l)) { delete l; held = {}; }
+            return;
+        }
+    }
+    load_stock(*l);
+    if (l->stock && stock_open) write_temp(stock_open->document, data_folder_of(l->path), {}); // as the stock app does on Load
+    if (!loaded.push(l)) delete l;
+}
+
 void ProjectStore::run(Request& r) {
     std::error_code error;
     switch (r.kind) {
@@ -443,6 +883,13 @@ void ProjectStore::run(Request& r) {
         folder = r.path;
         break;
     case Request::Kind::Save: {
+        if (stock_project_path(r.path)) {
+            if (!save_stock(r)) return;
+            scanned.erase(r.path);
+            remember(r.path);
+            saved.fetch_add(1, std::memory_order_release);
+            break;
+        }
         // Write beside it, then put it in place, so a pulled card never leaves half a project.
         fs::create_directories(fs::path(r.path).parent_path(), error);
         auto temporary = r.path + ".new";
@@ -459,14 +906,56 @@ void ProjectStore::run(Request& r) {
         saved.fetch_add(1, std::memory_order_release);
         break;
     }
+    case Request::Kind::NewStock: {
+        auto* l = new LoadedProject {{}, {}, app_profile().blank_project ? app_profile().blank_project() : std::vector<uint8_t> {}, false, {}, {}, card_of(root)};
+        if (l->bytes.empty()) l->error = l->note = "No blank project";
+        else load_stock(*l, {}, true); // with the stock settings' Project Defaults, as its New Project
+        if (l->stock && stock_open) write_temp(stock_open->document, {}, {}, true); // as the stock app's New Project: no file
+        if (!loaded.push(l)) delete l;
+        return;
+    }
+    case Request::Kind::SaveTemp: {
+        [&] {
+            if (!stock_open || r.serial != stock_open->serial) return; // made from another project than the one open
+            auto before = std::make_unique<Project>();
+            auto before_patterns = std::make_unique<PatternBank>();
+            auto after = std::make_unique<Project>();
+            auto after_patterns = std::make_unique<PatternBank>();
+            if (!load_project(stock_open->baseline, *before, *before_patterns).empty() || !load_project(r.bytes, *after, *after_patterns).empty())
+                return;
+            xpj::Document document = stock_open->document; // the project's own text and map stay for SAVE
+            MpcProjectMap map = stock_open->map;
+            MpcSave report;
+            save_into_mpc_project(document, map, *before, *before_patterns, *after, *after_patterns, report, [](const std::string& path) {
+                WavReader reader;
+                return reader.open(path, 6 * 3600).empty() ? reader.frames() : 0u;
+            }, [this](const std::string& path) { return stock_sample_name(path); }, stock_new_sequence_bpm(), wav_seconds);
+            write_temp(document, {}, report.copy);
+        }();
+        saved.fetch_add(1, std::memory_order_release); // written or not: an exit or an update waiting on it goes on
+        return;
+    }
     case Request::Kind::ExportMpc3: case Request::Kind::ExportLive:
         start_export(r);
         return;
     case Request::Kind::Load: {
         auto* l = new LoadedProject {r.path, {}, read_file(r.path), false, {}, {}, card_of(root)};
+        held = {}; // a Load still waiting on its missing samples is dropped: this one asks instead
         if (l->bytes.empty()) l->error = "Could not read";
+        else if (stock_project_path(r.path)) { open_stock(l); return; }
         else if (is_mpc_project(r.path) || is_drum_program(r.path)) import_mpc(*l, root);
         if (!loaded.push(l)) delete l;
+        return;
+    }
+    case Request::Kind::Settle: { // the answer to "Sample not found": RESOLVE opens it without them, ABORT drops it
+        HeldLoad load = std::move(held);
+        held = {};
+        if (load.path.empty() || !r.serial) return;
+        xpj::Document document;
+        if (!xpj::parse(mpc_file_text(load.bytes), document).empty()) return;
+        drop_mpc_samples(document, load.missing);
+        auto* l = new LoadedProject {load.path, {}, mpc_file_bytes(xpj::write(document)), false, {}, {}, card_of(root)};
+        open_stock(l, false); // answered: opened as it is now
         return;
     }
     case Request::Kind::Duplicate: {
@@ -527,8 +1016,8 @@ void ProjectStore::run(Request& r) {
         break;
     }
     case Request::Kind::Usage: { // the usage log's lines, added to its file (no card: they go)
-        if (root.empty()) break;
-        auto dir = fs::path(root).parent_path() / "Usage";
+        if (own.empty()) break;
+        auto dir = fs::path(own) / "Usage";
         fs::create_directories(dir, error);
         std::ofstream file(dir / r.path, std::ios::binary | std::ios::app);
         file.write(reinterpret_cast<const char*>(r.bytes.data()), std::streamsize(r.bytes.size()));
@@ -560,7 +1049,60 @@ void ProjectStore::remember(const std::string& path) {
     write_settings(error);
 }
 
+// The stock app's temp project (stock_projects): `document` as its text, the file it stands for (the open project's
+// own, none while it has no file), and its samples: every file of `copy_all_from` (a project just loaded), or an empty
+// folder (`start_again`: NEW), else the samples already there and those in `copy` (put on pads since).
+void ProjectStore::write_temp(xpj::Document& document, const std::string& copy_all_from, const std::vector<MpcSave::Copy>& copy,
+                              bool start_again) {
+    std::error_code error;
+    fs::create_directories(temp_data, error);
+    error.clear();
+    const bool fresh = !stock_open || stock_open->path.empty();
+    if (!copy_all_from.empty() || start_again) { // another project, or a new one: the folder starts again
+        for (const auto& item : fs::directory_iterator(temp_data, error)) fs::remove_all(item.path(), error);
+        error.clear();
+    }
+    if (!copy_all_from.empty()) // as the stock app's Load copies them: 0644
+        for (const auto& item : fs::directory_iterator(copy_all_from, error)) {
+            if (item.is_regular_file(error)) copy_sample(item.path(), fs::path(temp_data) / item.path().filename());
+            error.clear();
+        }
+    for (const auto& c : copy) { // as the stock app copies a sample loaded onto a pad: under its name there, 0644
+        const fs::path target = fs::path(temp_data) / c.name;
+        if (!fs::exists(target, error) && fs::path(c.from) != target) copy_sample(c.from, target);
+        error.clear();
+    }
+    // Written only when its text changed: a setting, a page or an undo back to where it was leaves the files alone.
+    stock_midi_into(document);
+    const std::string text = xpj::write(document);
+    if (mpc_file_text(read_file(temp_file)) != text) {
+        const auto bytes = mpc_file_bytes(text);
+        write_whole(temp_file, bytes.data(), bytes.size());
+    }
+    if (start_again) fs::permissions(temp_file, fs::perms(0755), error); // the stock app's New Project writes a new one, 0755
+    error.clear();
+    if (!fresh) {
+        const std::string link = fs::path(stock_open->path).stem().string() + "\r\n" + stock_open->path; // as the stock app writes it
+        const auto was = read_file(temp_link);
+        if (std::string(was.begin(), was.end()) != link) write_whole(temp_link, link.data(), link.size());
+    } else {
+        fs::remove(temp_link, error); // the stock app's New Project leaves none
+    }
+}
+
+void ProjectStore::save_temp(std::vector<uint8_t> bytes, uint32_t serial) {
+    auto* request = new Request {Request::Kind::SaveTemp, {}, std::move(bytes)};
+    request->serial = serial;
+    push(request);
+}
+
 void ProjectStore::write_settings(std::error_code& error) {
+    if (app_profile().stock_projects) { // the stock app's settings file, its own entries only (shell/stock_settings.h)
+        write_stock_settings(settings);
+        std::lock_guard<std::mutex> guard(lock);
+        known.settings = settings;
+        return;
+    }
     fs::create_directories(fs::path(root).parent_path(), error);
     std::ofstream file(fs::path(root).parent_path() / "settings", std::ios::trunc);
     if (!start.empty()) file << "start=" << start << '\n';
@@ -584,7 +1126,7 @@ void ProjectStore::scan() {
             if (item.is_directory(error)) {
                 if (is_hidden_folder(item.path(), extension)) continue; // a project's loops or samples
                 if (on_card_top(folder) && skip_on_card(item.path())) continue;
-                if (melodee_own_folder(item.path())) continue; // Melodee/Cache, Melodee/Crashes
+                if (melodee_own_folder(item.path(), app_profile().card_folder)) continue; // Melodee/Cache, Melodee/Crashes
                 e.kind = ProjectEntry::Kind::Folder;
                 e.projects = projects_in(item.path(), extension);
             } else if (item.path().extension() == extension) {
@@ -653,5 +1195,8 @@ void ProjectStore::scan() {
     known.saves = saved.load();
     changes.fetch_add(1, std::memory_order_release);
 }
+
+const char* stock_temp_data() { return temp_data; }
+std::string mpc_data_folder(const std::string& project) { return data_folder_of(project); }
 
 } // namespace melodee

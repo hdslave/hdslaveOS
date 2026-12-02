@@ -7,6 +7,7 @@
 // undone; B1 CANCEL, B3 the verb in REC.
 #include "melodee/pages/common.h"
 #include "melodee/engine/engine_info.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/delete_jobs.h"
@@ -112,7 +113,7 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         else if (s.ui.ask_target == 3) sheet.lines = {name + " stays as last saved.", "Its changes are lost."}; // Autosave Off
         else sheet.lines = {name + " has nothing unsaved.", ""};
         verb = "NEW"; verb_glyph = Icon::Check;
-        middle = "KIT"; // B3: no tracks, the track types on track 1; B2: the MPC's factory kit on track 1
+        if (!app_profile().stock_projects) middle = "KIT"; // B3: no tracks, the track types on track 1; B2: the MPC's factory kit on track 1
         break;
     }
     case Ask::TakeCardBack:
@@ -180,6 +181,29 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         sheet.chip_colour = colour_of(s);
         sheet.undo = true;
         verb = "RECHOP"; verb_glyph = Icon::Scissors;
+        break;
+    }
+    case Ask::MissingSamples: { // stock_projects: a Load's samples not found, as the stock app asks (ProjectStore::settle_missing)
+        const unsigned count = unsigned(std::max(0, int(s.ui.ask_target)));
+        sheet.icon = Icon::Card;
+        sheet.title = count == 1 ? juce::String("Sample not found") : juce::String(count) + " samples not found.";
+        sheet.lines = {juce::String::fromUTF8(s.ui.ask_name.data()), count == 1 ? juce::String() : juce::String("Resolving the issue will remove them from your project.")};
+        verb = "RESOLVE"; verb_glyph = Icon::Check; cancel = "ABORT";
+        break;
+    }
+    case Ask::OverwriteMixdown: // app_profile stock_song: Export > Mixdown onto a file of that name, as the stock app asks
+        sheet.icon = Icon::Card;
+        sheet.title = "Sample Already Exists";
+        sheet.lines = {"Would you like to overwrite it?"};
+        verb = "YES"; verb_glyph = Icon::Check; cancel = "NO";
+        break;
+    case Ask::Flatten: { // app_profile stock_sample_mode: the stock app's Resample Pad, its tail on the wheel
+        char label[4];
+        pad_label(t.last_pad, label);
+        sheet.icon = Icon::Layers;
+        sheet.title = "Flatten Pad " + juce::String(label);
+        sheet.lines = {"Tail: " + juce::String(s.ui.ask_target) + "s"};
+        verb = "DO IT"; verb_glyph = Icon::Check; accent = colour_of(s);
         break;
     }
     case Ask::Unfreeze: { // freeze plan F2c: an edit of a frozen track

@@ -7,6 +7,7 @@
 #include "melodee/model/scales.h"
 #include "melodee/shell/sample_library.h"
 #include "melodee/shell/stage_map.h"
+#include "melodee/shell/stock_chop.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -33,7 +34,8 @@ void sample_button(Context& c, bool pressed) {
     if (pressed) {
         if (ui.shift) { // as printed; again closes it (T-a)
             ui.shift_used = true; ui.sample_held = false;
-            if (ui.page == PageId::InputConfig) c.back(); else c.open(PageId::InputConfig);
+            if (ui.page == PageId::InputConfig) { if (!stock_record()) c.back(); } // the stock app's stays
+            else c.open(PageId::InputConfig);
             return;
         }
         ui.sample_held = true; ui.sample_used = false; ui.sample_down = c.now;
@@ -54,7 +56,7 @@ bool sample_key(Context& c, unsigned key) {
     const auto& t = c.track();
     if (!t.used()) { c.open(PageId::Stage); return true; } // an empty track: what it becomes
     if (stage_opens_edit(t, key)) { c.open(PageId::Edit); return true; } // a MIDI track's B3 EDIT
-    if (!stage_has(stage_groups(t.engine), key)) return true;
+    if (!stage_has(stage_table(t.engine), key)) return true;
     if (ui.page != PageId::Stage) {
         c.open(PageId::Stage);
         if (stage_at(ui, t, stage_skip(c.project, ui, t)).group != key % 3) stage_go(ui, key % 3, 0); // the section's first page; its own, kept, when it was the one open
@@ -83,14 +85,32 @@ void loop_button(Context& c) {
 // Chop: the last pad's region cut into slices (between its start and end, as
 // the MPC chops); the slices stay while the same region comes back. Chop again
 // goes back to Trim, as on the MPC.
+// The stock app's Chop opening on a pad of an MPC project (stock_sample_mode; PadSound::stock_chop, its chopProperties):
+// slices in the sample's file are shown as they are, the type the pad gives (Regions with its count, Threshold with its
+// threshold, Manual); with none, it cuts by the pad's type, Manual (the blank's) and none as Threshold at its threshold
+// (1.4.0.8, the stock run of sample-purist's reference/session-1/FINDINGS.md). A pad with no chopProperties read: as
+// Melodee has it.
+static void stock_chop_of_pad(Context& c, bool sliced) {
+    if (!stock_sample_mode()) return;
+    const auto& pad = c.pad();
+    if (pad.stock_chop == PadSound::no_stock_chop) return;
+    auto& ui = c.ui;
+    const unsigned mode = pad.stock_chop;
+    if (mode == 2) { ui.chop_mode = ChopMode::Regions; ui.chop_amount[size_t(ChopMode::Regions)] = pad.stock_regions; }
+    else if (mode == 1 || !sliced) { ui.chop_mode = ChopMode::Threshold; ui.chop_amount[size_t(ChopMode::Threshold)] = pad.stock_threshold; }
+    else ui.chop_mode = ChopMode::Manual;
+}
+
 void chop_button(Context& c) {
     auto& ui = c.ui;
     if (ui.shift) { c.toggle_note_on(); return; } // Note On, as printed
     if (ui.page == PageId::Chop) { // Erase + Chop: every cut out (one undo step); else back to Trim
         if (ui.erase && ui.slices.count > 1) c.chop_change(0, [&c] { c.chop_clear(); }); // slice hits on any slice: asked first (issue 24)
-        else c.open(PageId::Trim);
+        else { ui.chop_held = false; c.open(PageId::Trim); }
         return;
     }
+    // The stock app's Chop mode (stock_sample_mode), on another Sample mode page: Chop ends it, the page stays.
+    if (ui.chop_held && ui.page == PageId::Stage) { ui.chop_held = false; return; }
     if (c.track().engine != EngineKind::Sampler || !c.pad().used()) return;
     if (c.refuse_instrument("Chop")) return;
     const auto& pad = c.pad();
@@ -101,14 +121,71 @@ void chop_button(Context& c) {
         ui.chop_hand.clear(); ui.slices.reverse = {}; // another region: none of the last one's hand cuts or reversed slices
         if (!c.restore_chop()) { // as it was left, else cut afresh by the type picked last
             ui.chop_mode = ChopMode(ui.settings.chop_mode % unsigned(ChopMode::Count));
+            if (stock_sample_mode()) ui.chop_mode = stock_chop_mode(stock_chop_type(ui.chop_mode, ui.chop_amount[size_t(ChopMode::Regions)]));
+            stock_chop_of_pad(c, false);
             c.rechop();
-        }
+        } else stock_chop_of_pad(c, true);
     }
     ui.chop_rechop_ok = false; // a new visit: a change under slice hits asks again (issue 24)
+    ui.chop_held = stock_sample_mode(); // the stock app's Chop mode: on until Chop again or another mode
     c.open(PageId::Chop);
 }
 
+// The stock app's 16 Levels on the kit (app_profile stock_levels): its type, the settings' scale and origin pad.
+void stock_levels_apply(Context& c) {
+    auto& t = c.track();
+    t.levels_kind = c.ui.stock_levels_kind;
+    t.levels_scale = uint8_t(c.ui.settings.stock_levels_scale % stock_scales().size());
+    t.levels_origin = uint8_t(c.ui.settings.stock_levels_origin % 16);
+}
+
+namespace {
+// "Velocity", "Filter", "Tune: Major": what the stock app's pop-up says of the type.
+std::string stock_levels_name(const Context& c) {
+    const auto kind = LevelsKind(c.ui.stock_levels_kind);
+    if (kind != LevelsKind::Tune) return levels_kind_name(kind);
+    return std::string("Tune: ") + stock_scales()[c.ui.settings.stock_levels_scale % stock_scales().size()].name;
+}
+
+void stock_levels_button(Context& c) {
+    auto& t = c.track();
+    auto& ui = c.ui;
+    if (t.engine != EngineKind::Sampler) return;
+    if (ui.shift) { // the type: Velocity, Filter, Tune, round again; 16 Levels stays on or off
+        const auto kind = LevelsKind(ui.stock_levels_kind);
+        ui.stock_levels_kind = uint8_t(kind == LevelsKind::Velocity ? LevelsKind::Filter : kind == LevelsKind::Filter ? LevelsKind::Tune : LevelsKind::Velocity);
+        if (t.levels) stock_levels_apply(c);
+        ui.levels_hit = -1;
+        c.notice("16 Levels: " + stock_levels_name(c));
+        return;
+    }
+    ui.levels_hit = -1;
+    if (t.levels) { t.levels = false; return; } // a tap: off, the page as it is, no pop-up
+    t.levels = true;
+    t.levels_pad = t.last_pad;
+    stock_levels_apply(c);
+}
+} // namespace
+
+void stock_levels_held_end(Context& c) {
+    auto& t = c.track();
+    if (t.engine != EngineKind::Sampler) return;
+    c.ui.stock_levels_kind = uint8_t(LevelsKind::Tune); // held: the scale's, so Tune
+    if (!t.levels) { t.levels = true; t.levels_pad = t.last_pad; }
+    stock_levels_apply(c);
+}
+
+void stock_levels_scale_step(Context& c, int way) {
+    auto& s = c.ui.settings;
+    const int count = int(stock_scales().size());
+    s.stock_levels_scale = uint8_t(((int(s.stock_levels_scale) + (way < 0 ? -1 : 1)) % count + count) % count);
+    c.settings_save_at = std::max<uint32_t>(c.now, 1) + 1000; // into the stock app's settings file, in place
+    c.ui.stock_levels_kind = uint8_t(LevelsKind::Tune);
+    if (c.track().levels) stock_levels_apply(c);
+}
+
 void levels_button(Context& c) {
+    if (stock_levels()) { stock_levels_button(c); return; }
     auto& t = c.track();
     auto& ui = c.ui;
     bool kit = t.engine == EngineKind::Sampler;
@@ -237,6 +314,7 @@ void Context::layer_clear() {
 // The region's loudest sample to 0 dB: a gain on the pad (the file is not
 // touched), one undo.
 void Context::normalize() {
+    if (stock_sample_mode()) { stock_normalize(); return; } // the stock app's: a new file, "<name>-Normalized" (shell/flatten_jobs.cpp)
     auto* pad = kit_pad(*this, "Normalize");
     if (!pad || refuse_instrument("Normalize")) return;
     float peak = library ? library->peak(pad->sample, pad->start, pad->end) : -1.0f;

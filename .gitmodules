@@ -6,3 +6,7 @@
 	path = core
 	url = ../ellic-core.git
 	branch = hdslave
+[submodule "sdk/sample-plugin-sdk"]
+	path = sdk/sample-plugin-sdk
+	url = https://github.com/keremimo/sample-plugin-sdk.git
+	branch = main

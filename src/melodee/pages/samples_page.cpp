@@ -9,7 +9,10 @@
 // banks go into which of the track's banks (LOAD), or all of it as the
 // track's kit, as Load Kit does (WHOLE KIT); or installs an MPC
 // expansion (.xpn, INSTALL) onto the card and opens its folder; Shift +
-// Sample Select here saves that bank as a bank file (Save Bank). B1
+// Sample Select here saves banks of the kit as a bank file (Save Bank): the
+// SAVE BANK sheet picks which of its filled banks (SAVE), or all of them
+// (WHOLE KIT), then the Name sheet names it. A bank file of several banks
+// opens the LOAD KIT sheet, each of its banks into its own bank at first. B1
 // goes back out, B2 picks the drive (the card, or the internal one: the
 // factory categories and the stock app's samples, read only), B3 hears each
 // file as the cursor lands on it. Shift + pad loads the file onto the
@@ -35,7 +38,9 @@
 #include "melodee/shell/project_kits.h"
 #include "melodee/shell/browse_trim.h"
 #include "melodee/shell/find_moved.h"
+#include "melodee/shell/packs.h"
 #include "melodee/pages/sampler_common.h"
+#include "melodee/ui/covers.h"
 #include "melodee/ui/waveform.h"
 #include "melodee/ui/widgets.h"
 #include <cstdio>
@@ -68,6 +73,108 @@ float sheet_rise(const Snapshot& s) {
     return 1 - (1 - t) * (1 - t) * (1 - t);
 }
 
+// The format a program or instrument file names: XPM, XTY, SFZ...
+juce::String format_of(const juce::String& path) {
+    return path.endsWithIgnoreCase(".xpm") ? "XPM" : path.endsWithIgnoreCase(".xty") ? "XTY" : path.endsWithIgnoreCase(".xtd") ? "XTD" : path.endsWithIgnoreCase(".exs") ? "EXS"
+         : path.endsWithIgnoreCase(".xpn") ? "XPN" : path.endsWithIgnoreCase(".sf2") || path.contains(".sf2#") || path.contains(".SF2#") ? "SF2"
+         : path.endsWithIgnoreCase(".dspreset") ? "DS" : "SFZ";
+}
+// A pack's title as it calls itself, else its folder's or file's own name (not the list's capitals, which stop at 26).
+juce::String title_of(const SampleFile& file, const std::optional<packs::Pack>& pack) {
+    if (pack && !pack->title.empty()) return juce::String::fromUTF8(pack->title.c_str());
+    const juce::File f(juce::String::fromUTF8(file.path.c_str()));
+    return file.folder ? f.getFileName() : f.getFileNameWithoutExtension();
+}
+juce::String size_text(uint64_t bytes) {
+    char text[24];
+    if (bytes >= 1000000) std::snprintf(text, sizeof(text), "%.1f MB", double(bytes) / 1e6);
+    else std::snprintf(text, sizeof(text), "%u KB", unsigned((bytes + 999) / 1000));
+    return text;
+}
+// A pack's programs by kind: the pads glyph and its kits, the keys glyph and its keygroups. Returns the x after them.
+float draw_kinds(Paint& p, const packs::Pack& pack, float x, float y, juce::Colour ink) {
+    auto one = [&](Icon glyph, unsigned n) {
+        const auto style = plain(ink, type::body, Weight::Medium);
+        const juce::String number(n);
+        icon(p, glyph, x, y + 1, 12, ink, 1.4f);
+        p.text(number, x + 16, y, p.width(number, style) + 1, 14, style);
+        x += 16 + p.width(number, style) + 10;
+    };
+    if (pack.kits) one(Icon::Pads, pack.kits);
+    if (pack.keygroups) one(Icon::Keyboard, pack.keygroups);
+    return x;
+}
+// A pack's maker in capitals, on two lines if it needs them ("PAD PIMPS & MPC-SAMPLES"). Returns the y under it.
+float draw_maker(Paint& p, const std::optional<packs::Pack>& pack, float x, float y, float w) {
+    if (!pack || pack->maker.empty()) return y - 4;
+    auto style = caps_text(colour::mid);
+    for (const auto& line : p.wrap(juce::String::fromUTF8(pack->maker.c_str()).toUpperCase(), style, w, 2)) {
+        p.text(line, x, y, w, 14, style);
+        y += 15;
+    }
+    return y;
+}
+// A cover, else what stands for it: a pack's monogram once it is known to have no picture, a plain panel while it is
+// read, a glyph for a file that is no pack.
+void draw_tile(Paint& p, const SampleFile& file, const std::optional<packs::Pack>& pack, const juce::String& title, float x, float y, float size) {
+    if (draw_cover(p, file.path, x, y, size, size, 4)) return;
+    if (pack && pack->art.empty()) { draw_monogram(p, title, x, y, size, 4); return; }
+    p.fill(x, y, size, size, colour::panel, 4);
+    if (!pack) icon(p, file.folder ? Icon::Folder : file.expansion ? Icon::ArrowDown : file.kit ? Icon::Pads : file.instrument ? Icon::Keyboard : Icon::Wav,
+                    x + size / 2 - 16, y + size / 2 - 16, 32, colour::dim, 1.4f);
+}
+
+// The Expansions folder (mock 1C): a cover at a time, the one under the cursor large on the left with its title,
+// maker and programs by kind beside it, dots for where it is among them. A pack without a picture shows its monogram,
+// an .xpn its own cover with the install arrow, anything else its glyph.
+void draw_shelf(Paint& p, const Snapshot& s, juce::Colour c, unsigned cursor) {
+    const auto& file = s.files[cursor];
+    const auto pack = packs::known(file.path);
+    const juce::String title = title_of(file, pack);
+    constexpr float size = 136, x = zone::pad, y = zone::picture_y + 4;
+    draw_tile(p, file, pack, title, x, y, size);
+    const float tx = x + size + 12, tw = zone::width - zone::pad - tx;
+    auto style = plain(colour::text, type::list, Weight::Medium);
+    const auto lines = p.wrap(title, style, tw, 3);
+    float ty = y - 1;
+    for (const auto& line : lines) { p.text(line, tx, ty, tw, 20, style); ty += 20; }
+    ty += 4;
+    ty = draw_maker(p, pack, tx, ty, tw) + 6;
+    float fx = tx;
+    if (file.expansion) { // not installed yet: Push installs it
+        icon(p, Icon::ArrowDown, fx, ty + 1, 12, c, 1.6f);
+        p.text("XPN", fx + 16, ty, 40, 14, caps_text(colour::sec));
+        fx += 54;
+    }
+    if (pack) draw_kinds(p, *pack, fx, ty, colour::sec);
+    if (s.files.size() <= 16) page_dots(p, tx, y + size - 3, int(s.files.size()), int(cursor), c);
+}
+
+// An .xpn under the cursor (mock 3A): what Push installs, on a sheet under its row: its cover, title, maker, programs
+// by kind and size, read from inside the zip.
+void draw_xpn_sheet(Paint& p, const SampleFile& file) {
+    const float top = zone::picture_y + 0.5f + list_row_h + list_row_gap + 2, bottom = float(zone::knobs_y);
+    p.g.saveState();
+    p.g.reduceClipRegion(0, zone::picture_y, zone::width, int(bottom) - zone::picture_y);
+    p.fill(0, top, float(zone::width), bottom - top + 10, colour::panel, 8);
+    p.fill(8, top, float(zone::width) - 16, 1, colour::line);
+    const auto pack = packs::known(file.path);
+    const juce::String title = title_of(file, pack);
+    constexpr float size = 106;
+    const float x = zone::pad + 6, y = top + 6;
+    draw_tile(p, file, pack, title, x, y, size);
+    const float tx = x + size + 10, tw = zone::width - zone::pad - 2 - tx;
+    auto style = plain(colour::text, type::list, Weight::Medium);
+    const auto lines = p.wrap(title, style, tw, 3);
+    float ty = y - 2;
+    for (const auto& line : lines) { p.text(line, tx, ty, tw, 20, style); ty += 20; }
+    ty += 3;
+    ty = draw_maker(p, pack, tx, ty, tw) + 5;
+    if (pack) { draw_kinds(p, *pack, tx, ty, colour::sec); ty += 21; }
+    p.text(size_text(file.bytes), tx, ty, tw, 14, plain(colour::sec, type::body, Weight::Medium));
+    p.g.restoreState();
+}
+
 void draw_list(Paint& p, const Snapshot& s) {
     const auto& track = s.track();
     auto c = colour_of(s);
@@ -76,11 +183,15 @@ void draw_list(Paint& p, const Snapshot& s) {
     auto drive_chip = chip(drive_name(drive), c);
     drive_chip.spare = true; // a long folder name keeps its room: B2 names the other drive
     h.left.push_back(drive_chip);
-    h.left.push_back(pill(folder_title(s) + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(s.files.size()), c));
+    auto place = pill(folder_title(s) + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(s.files.size()), c);
+    place.shorter = folder_title(s); // a long name keeps its room: JUMP counts the rows too
+    h.left.push_back(place);
     if (track.engine == EngineKind::Sampler) { // a kit: the pad Push loads onto, the last one hit
         char label[8];
         pad_label(track.last_pad % sampler_pads, label);
-        h.right.push_back(pill(Icon::ArrowRight, juce::String(label), c)); // an arrow: the rows' pad glyph marks files already on a pad
+        auto target = pill(Icon::ArrowRight, juce::String(label), c); // an arrow: the rows' pad glyph marks files already on a pad
+        target.spare = true; // a long folder name keeps its room (an expansion's): the pad shows again in a shorter one
+        h.right.push_back(target);
     }
     // hdslaveOS: find moved files (shell/find_moved.h): the project's samples not found (the last pad's among them:
     // that it is), or a search put away with HIDE; Shift shows FIND MISSING and FORGET, or CANCEL.
@@ -114,20 +225,33 @@ void draw_list(Paint& p, const Snapshot& s) {
     }
     const bool in_list = list_folder(s.files_folder);
     unsigned count = unsigned(s.files.size()), cursor = std::min<unsigned>(s.ui.files_cursor, count - 1);
-    unsigned first = cursor < 2 ? 0 : std::min(cursor - 2, count > visible ? count - visible : 0);
+    if (!in_list && packs::expansions_folder(s.files_folder)) { draw_shelf(p, s, c, cursor); return; }
+    // An .xpn under the cursor: its sheet under its row, the list up so that row is the top one (as the trim sheet).
+    const bool xpn = s.files[cursor].expansion && !s.ui.sheet_open && !s.ui.browse.up();
+    // A folder with a cover (an expansion, a folder in one, a library's own picture; mock 2B): a band of it over the
+    // list, two rows' room; it goes up out of view as the trim sheet rises.
+    const auto here = in_list || xpn ? std::nullopt : packs::known(s.files_folder);
+    const bool band = here && !here->art.empty();
+    constexpr float band_h = 44, band_gap = 3;
+    const unsigned shown = band ? visible - 2 : visible;
+    unsigned first = cursor < 2 ? 0 : std::min(cursor - 2, count > shown ? count - shown : 0);
     // The trim sheet rising: the list goes up with it until the file's row is the top one.
-    const float lift = sheet_rise(s) * float(cursor - first) * (list_row_h + list_row_gap);
+    const float rise = sheet_rise(s), pitch = list_row_h + list_row_gap;
+    const float lift = (xpn ? 1.0f : rise) * float(cursor - first) * pitch;
+    const float top = zone::picture_y + 0.5f + (band ? (band_h + band_gap) * (1 - rise) : 0);
     p.g.saveState();
     p.g.reduceClipRegion(0, zone::picture_y, zone::width, zone::picture_h);
-    for (unsigned row = 0; row < visible + 6 && first + row < count; ++row) {
-        if (row >= visible && lift <= 0) break;
+    if (band) {
+        const float by = zone::picture_y + 0.5f - (band_h + band_gap) * rise;
+        if (!draw_cover(p, s.files_folder, zone::pad, by, zone::width - 2 * zone::pad, band_h, 4)) p.fill(zone::pad, by, zone::width - 2 * zone::pad, band_h, colour::panel, 4);
+    }
+    for (unsigned row = 0; row < shown + 6 && first + row < count; ++row) {
+        if (row >= shown && lift <= 0) break;
         const auto& file = s.files[first + row];
         ListRow r;
         r.name = name_case(juce::String(file.name)); r.accent = c; r.current = first + row == cursor;
         const juce::String path(file.path);
-        juce::String format = path.endsWithIgnoreCase(".xpm") ? "XPM" : path.endsWithIgnoreCase(".xty") ? "XTY" : path.endsWithIgnoreCase(".xtd") ? "XTD" : path.endsWithIgnoreCase(".exs") ? "EXS"
-                            : path.endsWithIgnoreCase(".xpn") ? "XPN" : path.endsWithIgnoreCase(".sf2") || path.contains(".sf2#") || path.contains(".SF2#") ? "SF2"
-                            : path.endsWithIgnoreCase(".dspreset") ? "DS" : "SFZ";
+        const juce::String format = format_of(path);
         r.starred = file.starred && s.files_folder != starred_list; // on STARRED every row is
         if (file.list) { r.icon = file.list == 1 ? Icon::Star : Icon::Clock; r.fact = juce::String(file.where); }
         else if (file.folder) { r.icon = Icon::Folder; r.chevron = true; }
@@ -150,7 +274,17 @@ void draw_list(Paint& p, const Snapshot& s) {
                     break;
                 }
         }
-        if (in_list && !file.where.empty()) r.fact = name_case(juce::String(file.where)); // the folder it is in
+        // On STARRED and RECENT the folder it is in; or its cover (mock 5C), which says where it is from, and then
+        // what it is: KIT, a format, the sample's own.
+        // (A folder's name over 14 characters is left out: an expansion's always is, its cover is not.)
+        if (in_list) {
+            const auto art = packs::known_art(file.path);
+            if (art && !art->empty()) {
+                r.picture = file.path;
+                if (file.kit) r.fact = "KIT";
+                else if (r.fact.isEmpty() && !file.folder) r.fact = file.instrument ? format : juce::String("WAV");
+            } else if (!file.where.empty()) r.fact = name_case(juce::String(file.where));
+        }
         if (r.current && heard.shown && !file.folder && !file.bank) { // the time heard of its length
             char now[16], of[24];
             std::snprintf(now, sizeof(now), "%.1f", heard.heard);
@@ -159,10 +293,11 @@ void draw_list(Paint& p, const Snapshot& s) {
             r.played = heard.through; r.played_wake = heard.wake; r.played_head = heard.strength;
         }
         p.g.saveState();
-        list_row(p, zone::pad, zone::picture_y + 0.5f + row * (list_row_h + list_row_gap) - lift, zone::width - 2 * zone::pad, r);
+        list_row(p, zone::pad, top + row * pitch - lift, zone::width - 2 * zone::pad, r);
         p.g.restoreState();
     }
     p.g.restoreState();
+    if (xpn) draw_xpn_sheet(p, s.files[cursor]);
 }
 
 // The trim sheet (shell/browse_trim.h), under the file's row: the whole file with the part kept tinted and a box on
@@ -244,18 +379,50 @@ void draw_sheet(Paint& p, const Snapshot& s) {
 }
 
 // LOAD KIT's cards: LOAD (the banks picked), WHOLE KIT, then the track's banks A-H, each with the kit's bank going in.
+// SAVE BANK's: SAVE (the banks picked), WHOLE KIT (every filled bank), then the track's banks A-H, picked or not.
 constexpr unsigned kit_cards = 2 + sampler_banks;
 
 juce::String pads_text(unsigned n) { return juce::String(n) + (n == 1 ? " pad" : " pads"); }
 
+void draw_save_sheet(Paint& p, const Snapshot& s) {
+    const auto& sheet = s.ui.kit_sheet;
+    auto c = colour_of(s);
+    CardSheet m;
+    m.chip = "SAVE BANK"; m.chip_colour = c; m.accent = c;
+    m.title = sheet.name[0] ? name_case(juce::String(sheet.name)) : juce::String("Kit");
+    unsigned picked = 0, pads = 0, filled = 0;
+    juce::String banks;
+    for (unsigned b = 0; b < sampler_banks; ++b) {
+        filled += sheet.pads[b] > 0;
+        if (sheet.into[b] < 0) continue;
+        ++picked; pads += sheet.pads[b];
+        banks += juce::String::fromUTF8(" \xc2\xb7 ") + juce::String::charToString(juce::juce_wchar('A' + b));
+    }
+    m.detail = pads_text(pads) + banks;
+    m.items[0] = card_item(Icon::Save, "SAVE", picked == 1 ? "1 bank" : juce::String(picked) + " banks", false, false, !picked);
+    m.items[1] = card_item(Icon::Pads, "WHOLE KIT", juce::String(filled) + (filled == 1 ? " bank" : " banks"));
+    for (unsigned b = 0; b < sampler_banks; ++b) {
+        const juce::String bank = juce::String::charToString(juce::juce_wchar('A' + b));
+        m.items[2 + b] = card_item(Icon::Pads, "BANK " + bank, sheet.pads[b] ? pads_text(sheet.pads[b]) : juce::String("empty"),
+                                   sheet.into[b] >= 0, false, !sheet.pads[b]);
+    }
+    m.count = kit_cards; m.current = s.ui.sheet_row % kit_cards;
+    card_sheet(p, m);
+}
+
 void draw_kit_sheet(Paint& p, const Snapshot& s) {
     const auto& sheet = s.ui.kit_sheet;
+    if (sheet.save) { draw_save_sheet(p, s); return; }
     const auto& track = s.track();
     auto c = colour_of(s);
     const auto have = kit_bank_pads(track);
     CardSheet m;
     m.chip = "LOAD KIT"; m.chip_colour = c; m.accent = c;
     m.title = name_case(juce::String(sheet.name));
+    if (!s.files.empty()) { // the kit's cover (mock 5A), the file under the cursor
+        const auto& file = s.files[std::min<size_t>(s.ui.files_cursor, s.files.size() - 1)];
+        if (file.kit || file.bank) m.picture = file.path;
+    }
     unsigned kit_pads = 0;
     juce::String banks;
     for (unsigned b = 0; b < sampler_banks; ++b) {
@@ -308,10 +475,17 @@ void wheel(Context& c, int delta) {
 }
 
 void push(Context& c) {
+    if (c.ui.sheet_open && c.ui.kit_sheet.save) { // SAVE BANK's cards
+        unsigned card = c.ui.sheet_row % kit_cards;
+        if (card < 2) c.save_bank_name(card == 1);
+        else c.save_bank_pick(card - 2);
+        return;
+    }
     if (c.ui.sheet_open) { // LOAD KIT's cards
         unsigned card = c.ui.sheet_row % kit_cards;
         if (card == 0) c.load_kit_banks();
         else if (card == 1) {
+            if (c.banks_held) { c.load_kit_banks(true); return; } // a bank file's banks, each into its own
             c.ui.sheet_open = false;
             if (auto from = std::move(c.kit_held)) c.load_kit(*from, c.ui.kit_sheet.name);
         } else c.kit_sheet_step(card - 2);
@@ -347,7 +521,7 @@ void soft_preview(Context& c) {
 
 void soft(Context& c, int key) {
     auto& ui = c.ui;
-    if (ui.sheet_open) { if (key == 0) { c.kit_held.reset(); c.back(); } return; } // LOAD KIT's cards: B1 BACK
+    if (ui.sheet_open) { if (key == 0) { c.kit_held.reset(); c.banks_held.reset(); c.back(); } return; } // LOAD KIT's or SAVE BANK's cards: B1 BACK
     if (!c.library) return;
     // hdslaveOS: find moved files: Shift + B1 FIND MISSING (or CANCEL), B2 FORGET, as drawn, the trim sheet up or not.
     if (ui.shift && key < 2 && c.moved && (c.moved->searching() || c.moved->missing_count())) {

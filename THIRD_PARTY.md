@@ -52,6 +52,15 @@ https://github.com/hdslave/ellic-core: ellic-core with this fork's engine
 changes (the speed passes, resting effect chains, the empty-track solo fix and
 the plug-in key port), under the core's MIT licence.
 
+## Sample Plugin SDK
+
+The formats for a plug-in's own screen, companion screens and page files, and
+the host library built into the binary (`host/src`), come from
+sample-plugin-sdk (https://github.com/keremimo/sample-plugin-sdk), the
+`sdk/sample-plugin-sdk` submodule, used unchanged: Copyright (c) 2026 Kerem
+Kilic (Ellic Studio), MIT. Its licence is in release zips as
+`licenses/sample-plugin-sdk-LICENSE.txt`.
+
 ## JUCE
 
 JUCE 9.0.5, Raw Material Software Limited, pinned commit

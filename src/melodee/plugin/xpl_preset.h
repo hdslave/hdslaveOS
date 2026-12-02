@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // MPC plug-in presets (.xpl files, as an MPC plug-in folder ships them in Presets/): an XML <pluginstate> with the
-// plug-in it is for (<PLUGIN ... uid="4f785a79"/>, the VST2 unique id in hex), the preset's name (<preset>) and the
+// plug-in it is for (<PLUGIN ... uid="4f785a79"/>, the VST2 unique id: hex as MPC OS and Open MPC write it, decimal
+// as the MPC plug-in SDK's docs do; xpl_detail::read_uid()), the preset's name (<preset>) and the
 // plug-in's state, either <state> in JUCE's base64 ("731.CMlaKA...": the byte count, a dot, six bits a character,
 // lowest first) as MPC OS writes it, or <state64> in standard base64 (the MPC plug-in SDK's docs). The state is
 // what JUCE's VST2 host saves: a VST2 bank or program file (fxb / fxp, "CcnK"), holding the plug-in's chunk or its
@@ -82,6 +83,44 @@ inline std::string_view plugin_attribute(std::string_view xml, std::string_view 
         if (to != std::string_view::npos) return inside.substr(from, to - from);
     }
     return {};
+}
+
+// A <PLUGIN uid="...">, the VST2 unique id. MPC OS writes it as JUCE's PluginDescription does, in hex without "0x"
+// or leading zeros, and Open MPC's files the same, so it is often digits only ("41333033" is 'A303'); the MPC
+// plug-in SDK's docs write it in decimal ("1094796898"). Hex when it has a letter a-f or "0x"; decimal, a negative
+// id, after '-'. Digits only can be either: `uid` the hex reading where it fits 32 bits (eight digits or fewer,
+// which no four-character code in decimal is), else the decimal one; `decimal` the decimal reading beside a hex one
+// (0 none). Spaces around it passed over; "" is 0, not said. False, both 0, when it is none of these.
+inline bool read_uid(std::string_view text, uint32_t& uid, uint32_t& decimal) {
+    uid = decimal = 0;
+    size_t first = text.find_first_not_of(" \t\r\n"), last = text.find_last_not_of(" \t\r\n");
+    if (first == std::string_view::npos) return true;
+    text = text.substr(first, last - first + 1);
+    bool prefixed = text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
+    bool negative = text[0] == '-';
+    auto digits = text.substr(prefixed ? 2 : negative ? 1 : 0);
+    if (digits.empty()) return false;
+    uint64_t hex = 0, dec = 0; // each stops growing once past 32 bits
+    bool letters = false;
+    for (char c : digits) {
+        int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (digit < 0) return false;
+        letters |= digit > 9;
+        if (hex <= 0xffffffffu) hex = hex << 4 | uint64_t(digit);
+        if (dec <= 0xffffffffu) dec = dec * 10 + uint64_t(digit);
+    }
+    if (negative) {
+        if (letters || dec > 0x80000000u) return false;
+        uid = 0u - uint32_t(dec);
+    } else if (hex <= 0xffffffffu) {
+        uid = uint32_t(hex);
+        if (!prefixed && !letters) decimal = uint32_t(dec); // no larger than the hex reading
+    } else if (prefixed || letters || dec > 0xffffffffu) {
+        return false;
+    } else {
+        uid = uint32_t(dec);
+    }
+    return true;
 }
 } // namespace xpl_detail
 
@@ -204,10 +243,17 @@ inline bool same_preset_name(std::string_view program, std::string_view name) {
 struct XplPreset {
     std::string name;            // <preset>, "" none (the file's name stands in)
     uint32_t uid = 0;            // <PLUGIN uid="...">, 0 not said
+    uint32_t uid_decimal = 0;    // a uid of digits only also read as decimal (xpl_detail::read_uid()), 0 none
+    bool uid_unread = false;     // a uid it cannot read
     uint32_t fx_id = 0;          // the plug-in id inside its state, 0 not said
     std::vector<uint8_t> state;  // Melodee's VST2 state; empty when not asked for, or none it can read
-    // Whether it is for a plug-in of unique id `id`: neither id it names differs.
-    bool for_plugin(int32_t id) const { return (uid == 0 || uid == uint32_t(id)) && (fx_id == 0 || fx_id == uint32_t(id)); }
+    // Whether it is for a plug-in of unique id `id`: neither id it names differs. A uid it cannot read names no
+    // plug-in, so then only the state's id can say it is this one's.
+    bool for_plugin(int32_t id) const {
+        auto is = [&](uint32_t named) { return named == uint32_t(id); };
+        bool by_uid = uid_unread ? fx_id != 0 : uid == 0 || is(uid) || (uid_decimal != 0 && is(uid_decimal));
+        return by_uid && (fx_id == 0 || is(fx_id));
+    }
 };
 // `with_state` false: its name and ids only (listing many).
 inline XplPreset xpl_preset_in(std::string_view xml, bool with_state = true) {
@@ -216,12 +262,7 @@ inline XplPreset xpl_preset_in(std::string_view xml, bool with_state = true) {
     auto name = unescape(element(xml, "preset"));
     size_t first = name.find_first_not_of(" \t\r\n"), last = name.find_last_not_of(" \t\r\n");
     if (first != std::string::npos) out.name = name.substr(first, last - first + 1);
-    auto uid = plugin_attribute(xml, "uid");
-    for (char c : uid) {
-        int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-        if (digit < 0 || out.uid > 0x0fffffffu) { out.uid = 0; break; }
-        out.uid = out.uid << 4 | uint32_t(digit);
-    }
+    out.uid_unread = !read_uid(plugin_attribute(xml, "uid"), out.uid, out.uid_decimal);
     // The state's plug-in id (it may be the only id): from its first 20 bytes when the rest is not asked for.
     auto juce_text = element(xml, "state");
     size_t most = with_state ? SIZE_MAX : 20;

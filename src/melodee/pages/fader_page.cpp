@@ -9,11 +9,14 @@
 // Volume, Mod Wheel; a synth has the mod wheel alone), Pitch Bend on a
 // plug-in or MIDI track, then the track's Level, Pan and Sends A-D on every
 // track (model/fader.h fader_order), and a pot turned after takes over
-// again. B1 back, B2 PIN, B3 the fader off and on for the track (pages with
-// a job of their own keep it). The pads play, so a hit picks the pad.
+// again. B1 LOCK (Settings::fader_lock, for every track): the last pad's
+// volume on every page but the mixer, a track with no pads its level; PIN and
+// FADER go while it holds. B2 PIN, B3 the fader off and on for the track
+// (pages with a job of their own keep it). The pads play, so a hit picks the pad.
 // Picture: the pot it follows in that pot's shade (a stock target: its
-// glyph), its name and value, a dashed arrow (the pin on it while PIN holds)
-// to the fader, hollow where the hand still has to reach the value.
+// glyph), its name and value, a dashed arrow (the pin on it while PIN holds,
+// the lock while LOCK does) to the fader, hollow where the hand still has to
+// reach the value.
 #include "melodee/model/fader.h"
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
@@ -35,13 +38,14 @@ Icon target_icon(FaderTarget t) { // the stock targets' glyphs
 void draw(Paint& p, const Snapshot& s) {
     const auto& t = s.track();
     auto c = colour_of(s);
-    bool on = t.fader_on && t.used();
+    bool lock = s.ui.settings.fader_lock;
+    bool on = (t.fader_on || lock) && t.used();
     Header h = header_of(s);
     h.left.push_back(pill(Icon::Fader, "FADER"));
     h.right.push_back(tag_of(s, s.ui.track));
-    SoftKeys keys {{"", "PIN", "FADER"}, -1, c}; // B1 nothing: Shift + Pad 9 again closes (docs/HUBS_PLAN.md T-a)
-    keys.toggles = 2 | 4;
-    keys.lit = uint8_t((t.fader_pin ? 2 : 0) | (on ? 4 : 0));
+    SoftKeys keys {{"LOCK", lock ? "" : "PIN", lock ? "" : "FADER"}, -1, c}; // Shift + Pad 9 again closes (docs/HUBS_PLAN.md T-a)
+    keys.toggles = lock ? 1 : 1 | 2 | 4;
+    keys.lit = uint8_t(lock ? 1 : ((t.fader_pin ? 2 : 0) | (on ? 4 : 0)));
     frame(p, s, keys, h);
 
     auto job = fader_job(s.project, s.ui);
@@ -52,7 +56,8 @@ void draw(Paint& p, const Snapshot& s) {
 
     // What it follows: the pot's knob in its shade, or the stock target's glyph; its name and value under it.
     constexpr float gx = 72, gy = 74, gs = 44, cx = gx + gs / 2;
-    icon(p, learned ? Icon::Knob : target_icon(fader_target(t)), gx, gy, gs, ink, 1.5f);
+    auto target = job.locked ? (job.pad ? FaderTarget::PadVolume : FaderTarget::TrackLevel) : fader_target(t);
+    icon(p, learned ? Icon::Knob : target_icon(target), gx, gy, gs, ink, 1.5f);
     juce::String name = shown.off ? juce::String("Off") : name_case(shown.what);
     auto title = plain(on ? colour::text : colour::mid, type::list, Weight::SemiBold);
     p.text(name, cx - 70, gy + gs + 6, 140, 18, p.fit(name, title, 140, type::floor), juce::Justification::centred);
@@ -60,7 +65,7 @@ void draw(Paint& p, const Snapshot& s) {
         juce::String value = shown.card.value + (shown.card.unit.isNotEmpty() ? " " + shown.card.unit : juce::String());
         p.text(value, cx - 70, gy + gs + 24, 140, 15, plain(shown.waiting ? colour::mid : colour::sec, type::body), juce::Justification::centred);
     }
-    if (!learned && on) { // the targets the wheel walks on this track, in its order, the one it has lit
+    if (!learned && on && !lock) { // the targets the wheel walks on this track, in its order, the one it has lit
         unsigned count = 0;
         for (auto target : fader_order) count += fader_takes(t.engine, target);
         constexpr float dot = 4, gap = 5;
@@ -72,11 +77,12 @@ void draw(Paint& p, const Snapshot& s) {
         }
     }
 
-    // The dashed arrow to the fader; PIN sits on it while it holds.
+    // The dashed arrow to the fader; PIN or LOCK sits on it while it holds.
     constexpr float ax0 = 132, ax1 = 222, ay = gy + gs / 2;
+    bool held = lock || t.fader_pin;
     if (on) {
         juce::Path line;
-        if (t.fader_pin) { line.startNewSubPath(ax0, ay); line.lineTo(166, ay); line.startNewSubPath(188, ay); line.lineTo(ax1, ay); }
+        if (held) { line.startNewSubPath(ax0, ay); line.lineTo(166, ay); line.startNewSubPath(188, ay); line.lineTo(ax1, ay); }
         else { line.startNewSubPath(ax0, ay); line.lineTo(ax1, ay); }
         juce::Path dashed;
         const float dashes[] {2, 4};
@@ -86,7 +92,7 @@ void draw(Paint& p, const Snapshot& s) {
         juce::Path head;
         head.startNewSubPath(ax1 - 6, ay - 6); head.lineTo(ax1, ay); head.lineTo(ax1 - 6, ay + 6);
         p.g.strokePath(head, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        if (t.fader_pin) icon(p, Icon::Pin, 170, ay - 7, 14, colour::text, 1.5f);
+        if (held) icon(p, lock ? Icon::Lock : Icon::Pin, 170, ay - 7, 14, colour::text, 1.5f);
     }
 
     // The fader: its slot, the value filled up to a cap in the shade; while it waits to pick the value up
@@ -114,7 +120,9 @@ void draw(Paint& p, const Snapshot& s) {
 
 void step(Context& c, int delta) { step_fader_target(c, delta); }
 void soft(Context& c, int key) {
-    if (key == 1) toggle_fader_pin(c);
+    if (key == 0) toggle_fader_lock(c);
+    else if (c.ui.settings.fader_lock) return; // PIN and FADER are not shown while LOCK holds
+    else if (key == 1) toggle_fader_pin(c);
     else if (key == 2) toggle_fader(c);
 }
 } // namespace

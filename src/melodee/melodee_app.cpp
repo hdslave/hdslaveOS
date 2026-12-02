@@ -9,6 +9,8 @@
 #include "surface/pads.h"
 #include "drivers/power_button.h"
 #include "drivers/sd_update.h"
+#include "melodee/shell/app_profile.h"
+#include "melodee/shell/stock_song.h"
 #include "melodee/shell/track_colours.h"
 #include "melodee/shell/update.h"
 #include "melodee/pages/page.h"
@@ -68,13 +70,25 @@ MelodeeApp::MelodeeApp()
     printer.set_pager(&host.streams()); // freeze plan F2b: prints are read through the instruments' pager
     shell.set_store(&store);
     shell.set_input(&input_route);
+    if (melodee::stock_flex_beat()) host.use_stock_flex(); // before the first block: it makes the shapes' history
+    if (melodee::stock_pad_sound()) host.use_stock_pads(); // before the first block: its filters' tables
+    if (melodee::stock_comp()) host.use_stock_comp(); // before the first block: its makeup's ring
+    if (melodee::stock_sequencer()) { // the stock app's Note Repeat, metronome and RT Swing (shell/stock_seq.h), before the first block
+        host.use_stock_repeat();
+        host.use_stock_click();
+        host.use_stock_sync();
+        host.use_stock_launch();
+        melodee::set_feel_grid(melodee::sixteenth_ticks);
+    }
+    if (melodee::stock_song()) host.use_stock_song_tail(melodee::stock_mixdown_tail); // the song's mixdown as the stock app's (shell/stock_song.h)
     // MIDI played by hand goes out as the audio thread emits it, not at the MIDI loop's next pass.
     host.set_hand_waker([](void* app) { static_cast<MelodeeApp*>(app)->session().wake_midi(); }, this);
     // The card's settings now, not first on the service thread: the runtime opens the audio device with
     // audio_format() as it starts, and Settings' rate from that first open spares a reopen moments later
     // (the codec powered down and up again, its mute shut a second, and the USB-C gadget rebound twice).
     const std::string projects = melodee::ProjectStore::projects_root(Platform().storage());
-    if (!projects.empty()) melodee::crash_log::set_folder(std::filesystem::path(projects).parent_path().string() + "/Crashes");
+    const std::string own = melodee::ProjectStore::own_root(Platform().storage());
+    if (!own.empty()) melodee::crash_log::set_folder(own + "/Crashes");
     shell.start_settings(melodee::ProjectStore::read_settings_file(projects).settings);
     shell.load_engine();
     // The tracks render on several cores (roadmap P2). Floating: a worker for each core beside the audio thread, every
@@ -486,7 +500,17 @@ void MelodeeApp::draw(juce::Graphics& g) {
         saver_shows.store(shows, std::memory_order_relaxed); // the service thread dims the backlight
         if (shows) {
             ui::use_palette(frame->ui.settings.palette);
-            saver.draw(g, now);
+            // Screensaver art on Cover: the selected track's cover, found from its first sample or instrument.
+            std::string cover;
+            if (frame->ui.settings.saver_cover) {
+                const auto& track = frame->project.tracks[frame->ui.track % track_count];
+                for (unsigned k = 0; k < sampler_pads && cover.empty() && (track.engine == EngineKind::Sampler || track.engine == EngineKind::Keygroup); ++k)
+                    for (unsigned l = 0; l < pad_layers && cover.empty(); ++l) {
+                        const PadLayer layer = track.pads[k].layer(l);
+                        if (layer.used() && layer.sample < frame->project.samples.size()) cover = frame->project.samples[layer.sample].path;
+                    }
+            }
+            saver.draw(g, now, cover);
             return;
         }
     }
@@ -498,6 +522,7 @@ void MelodeeApp::draw(juce::Graphics& g) {
     frame->mirror_height = session().mirror.height.load(std::memory_order_relaxed);
     frame->mirror_fallback = session().mirror.fallback.load(std::memory_order_relaxed);
     frame->mirror_held = session().mirror.held.load(std::memory_order_relaxed);
+    frame->mirror_network = session().mirror.network.load(std::memory_order_relaxed);
     { // About: how the machine is doing
         auto& m = frame->machine;
         m.cores = machine.cores.load(std::memory_order_relaxed);
@@ -598,7 +623,7 @@ void MelodeeApp::service(Hardware& hardware) {
     input_route.service(hardware, session().plugged(Jack::Headphones) == 1 || session().plugged(Jack::LineOut) == 1);
     host.looper().service(); // the Looper's memory in and out, its fits (docs/LOOPER.md)
     card_access(hardware);
-    card_update(hardware);
+    if (melodee::app_profile().card_updates) card_update(hardware);
     web_service(hardware);
     // The card is Melodee's only while the base has it home: nothing reads or writes it meanwhile.
     if (hardware.card.status().state == CardShareState::Home && !warm_card(hardware)) {
@@ -876,6 +901,9 @@ void MelodeeApp::web_service(Hardware& hardware) {
     facts.card_free = machine.card_free.load(std::memory_order_relaxed);
     facts.card_total = machine.card_total.load(std::memory_order_relaxed);
     facts.file_sharing = FileShareState(session().file_share.load()) == FileShareState::Serving;
+    auto mirror_state = MirrorState(session().mirror.state.load());
+    if (session().mirror.network.load() && (mirror_state == MirrorState::Waiting || mirror_state == MirrorState::Streaming))
+        facts.mirror_port = session().mirror.port.load();
     web.publish(facts);
     std::string note;
     if (web.take_note(note)) link.note(note);

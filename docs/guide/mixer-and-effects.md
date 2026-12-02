@@ -45,7 +45,8 @@ mixer. It is also pad 9 (**MIXER**) on the Menu's **GO**.
 
 The mixer opens on the strips: every channel of the row side by side, each
 with its number, a stereo meter, its fader and **M** or **S** when on. The
-selected channel's strip is lit.
+selected channel's strip is lit. Its name shows in its colour next to
+**SELECT**.
 
 Hold **+** to open the selected channel's card. Hold **−** to go back to the
 strips. The mixer stays on the view you left it on until Melodee restarts.
@@ -71,9 +72,9 @@ when you pick another channel.
 
 | Control | Does |
 | --- | --- |
-| Pads | Select a channel. No sound. An empty track opens its [new track cards](tracks.md#make-a-new-track). |
+| Pads | Select a channel. No sound. An empty track is only selected: push the encoder for its [new track cards](tracks.md#make-a-new-track). **B1** (**CANCEL**) there comes back to the mixer. |
 | Encoder | Turn: select the next channel. |
-| Encoder push | EQ or COMP: on or off. FX: edit the lit effect on its FX page; on the **+**, the effect picker. |
+| Encoder push | EQ or COMP: on or off. FX: edit the lit effect on its FX page; on the **+**, the effect picker. An empty track: its new track cards. |
 | **SHIFT** + encoder push | Name the selected track (see [Naming](projects-and-files.md#naming)). |
 | **−** / **+** | Move through the lit block: SENDS and COMP their first and second row, EQ its three groups, FX its effects and the **+**. Acts when you let go. |
 | Hold **+** | The card. |
@@ -437,6 +438,11 @@ to close it.
 - **K1**–**K3** are the track's favourite values. Turn one and the fader
   takes it. Any knob on any page does the same while the fader is not
   pinned.
+- **B1** (**LOCK**) locks the fader to the volume of the last pad you
+  played, on every page except the mixer, where it still controls the
+  selected channel's level. Knobs and fader targets do not change it. On a
+  track without pads it controls the track level. The lock applies to all
+  tracks and is also in Settings, **KNOBS**, Fader lock.
 - **B2** (**PIN**) keeps the fader on its current target.
 - **B3** (**FADER**) turns the fader on or off.
 - Turn the encoder to choose a fader target. The target you choose is

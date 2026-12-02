@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-"""Companion screens (sdk/melodee-screen/melodee_companion.h) against a released VST2 and a package for it.
+"""Companion screens (sdk/sample-plugin-sdk/include/sample_companion.h) against a released VST2 and a package for it.
 
     python3 tests/test_companions.py PLUGIN.so PACKAGE_FOLDER
 
@@ -52,7 +52,8 @@ def helpers_running():
     for pid in os.listdir('/proc'):
         if pid.isdigit():
             try:
-                if b'--melodee-companion-helper' in Path(f'/proc/{pid}/cmdline').read_bytes():
+                line = Path(f'/proc/{pid}/cmdline').read_bytes()
+                if b'--sample-companion-helper' in line or b'--melodee-companion-helper' in line:
                     found.append(pid)
             except OSError:
                 pass
@@ -132,7 +133,7 @@ def main():
 
     fixture = WORK / 'fixture'
     fixture.mkdir()
-    subprocess.run(['g++', '-std=c++17', '-O2', '-fPIC', '-shared', '-Wall', '-Wextra', '-Werror', '-Isrc', '-Isdk/melodee-screen',
+    subprocess.run(['g++', '-std=c++17', '-O2', '-fPIC', '-shared', '-Wall', '-Wextra', '-Werror', '-Isrc', '-Isdk/melodee-screen', '-Isdk/sample-plugin-sdk/include', '-Isdk/sample-plugin-sdk/host/include',
                     'tests/companion_fixture.cpp', '-o', str(fixture / 'fixture.so')], check=True, cwd=ROOT)
     m = json.loads(json.dumps(manifest))
     m.update(name='Fixture', library='fixture.so')

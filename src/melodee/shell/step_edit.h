@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "melodee/model/project.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/model/scales.h"
 #include "melodee/shell/ui_state.h"
 #include "melodee/shell/spare_bar.h"
@@ -22,7 +23,7 @@ class Context;
 // The selected event's index in pattern.events, or -1 when the step holds none (or the caret is past the end).
 inline int selected_event(const Pattern& pattern, const UiState& ui) {
     if (in_spare(ui, pattern)) return -1;
-    auto in = step_events(pattern, unsigned(std::max<int>(ui.step_cursor, 0)) % pattern.steps());
+    auto in = step_events(pattern, unsigned(std::max<int>(ui.step_cursor, 0)) % pattern.steps(), stock_sequencer()); // the stock app's: the notes nearest the step
     if (!in.count) return -1;
     return int(in.first + std::min<unsigned>(ui.step_event, in.count - 1));
 }

@@ -20,6 +20,9 @@
 // twice in memory (sixteen engines, their chains and delay lines, the
 // samples) and no second core is pinned while the live engine runs. The
 // render takes as long as the music; Stop drops it.
+#include "melodee/shell/app_profile.h"
+#include "melodee/shell/ask.h"
+#include "melodee/shell/stock_song.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/sample_library.h"
@@ -124,6 +127,11 @@ void Context::mixdown(const std::string& name) {
         return;
     }
     if (ui.rendering) { notice("Rendering already"); return; }
+    if (stock_song()) { // the stock app's Export > Mixdown: its steps, into Samples/User/Export inside or on the card
+        if (!project.stock_song.count) return;
+        if (!mixdown_internal && library->card().empty()) { notice("Mixdown: no card"); return; }
+        stock_song_send(*this);
+    }
     if (!project.song.length()) { notice("Mixdown: the song is empty"); return; }
     if (library->card().empty()) { notice("Mixdown: no card"); return; }
     if (host_recording()) { notice("Mixdown: a take runs"); return; }
@@ -178,6 +186,21 @@ void Context::mixdown(const std::string& name) {
         job.pass = 1; job.passes = uint8_t(std::min(stem_passes, 255u));
         host.set_stems(ring);
     } else stem_pass = stem_passes = 0;
+    if (stock_song()) { // 24-bit, the stock app's 89 silent frames first; its tail is the engine host's (use_stock_song_tail)
+        const std::string place = mixdown_internal ? std::string("/data/UserContent/Samples/User/Export/")
+                                                   : library->card() + "/MPC-Sample/Samples/User/Export/";
+        std::snprintf(job.path, sizeof(job.path), "%s%s.wav", place.c_str(), name.c_str());
+        std::error_code error;
+        const bool there = std::filesystem::exists(job.path, error);
+        if (there && !mixdown_overwrite) { // the stock app asks first: "Sample Already Exists", No / Yes
+            ask(*this, UiState::Ask::OverwriteMixdown, 0);
+            std::snprintf(ui.ask_name.data(), ui.ask_name.size(), "%s", name.c_str());
+            return;
+        }
+        mixdown_overwrite = false;
+        job.bits = 24;
+        job.lead = stock_mixdown_lead;
+    }
     if (!library->render(job)) { host.set_stems(nullptr); stem_pass = stem_passes = 0; notice("Mixdown: busy"); return; }
     if (ui.recording) set_recording(false);
     ui.rec_armed = false;

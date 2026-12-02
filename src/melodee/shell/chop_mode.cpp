@@ -11,16 +11,19 @@
 // (open_take / end_take). Each cut is pulled onto the strongest hit just before it,
 // since a tap comes a little after the sound it means; it then lands on a zero
 // crossing (Zero Snap is always on).
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/context.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/project_store.h"
+#include "melodee/shell/stock_chop.h"
 #include "melodee/shell/sample_library.h"
 #include "melodee/shell/mpc_wav_slices.h"
 #include "melodee/model/slice_banks.h"
 #include "melodee/model/slice_hits.h"
 #include "melodee/shell/zoom_view.h"
 #include <algorithm>
+#include <filesystem>
 #include <thread>
 
 namespace melodee {
@@ -48,13 +51,16 @@ void Context::chop_tap(unsigned pad, uint8_t velocity) {
     if (chop_take_playing(project, ui, now)) { // Manual's take
         const unsigned slice = pad_slice(chop_bank_slice(project, ui, now), pad);
         if (slice < sl.count) { play_on_from(slice); return; } // a lit pad: again from its slice, the cuts after it gone
-        if (!red_slice(slice, sl.count, max_slices)) return;    // past the red: nothing while it plays
+        // The stock app's Manual: any dark pad cuts, up to 16 slices, where the sound is when it is tapped. Melodee's: the
+        // red pad, pulled onto the hit before it.
+        const bool stock = stock_sample_mode();
+        if (stock ? sl.count >= stock_manual_slices : !red_slice(slice, sl.count, max_slices)) return; // past the red: nothing while it plays
         uint32_t at = take_frame(ui.chop_take_from, ui.chop_take_at, now); // the red pad: a cut where the region is now
-        if (library) {
+        if (library && !stock) {
             auto loaded = library->slot(ui.chop_sample);
             at = zero_cut(snap_to_hit(at, loaded.hits, loaded.hit_count));
         }
-        if (sl.add(at, frames, max_slices)) {
+        if (sl.add(at, frames, stock ? stock_manual_slices : max_slices)) {
             ui.chop_hand.pin(at); // a cut by hand: it stays when the type changes
             for (unsigned n = 0; n < sl.count; ++n) if (sl.start[n] == at) ui.chop_slice = uint8_t(n);
         }
@@ -189,11 +195,12 @@ void Context::end_take(uint32_t ms) {
 // MIDI thread, from the lights' pass. A take that has played out (or whose page was left) ends: one undo step (the
 // red kept on the next pad only when it stopped short of the end). A cut moved by the wheel or K1 / K2 is heard once it has been still for chop_heard_ms,
 // with what leads into it: its start from 300 ms before, into the slice to its end; its end, the slice's last second.
-// Once (each move puts it off again; nothing repeats).
+// Once (each move puts it off again; nothing repeats). B2 PREVIEW off: nothing heard.
 void Context::chop_tick(uint32_t ms) {
     if (ui.chop_take_at && (ui.page != PageId::Chop || !chop_take_playing(project, ui, ms))) end_take(ms);
     if (!ui.chop_heard_at || int32_t(ms - ui.chop_heard_at) < 0) return;
     ui.chop_heard_at = 0;
+    if (!ui.settings.chop_preview) return;
     const auto& sl = ui.slices;
     const uint32_t frames = chop_frames(project, ui);
     if (ui.page != PageId::Chop || !frames || ui.chop_slice >= sl.count) return;
@@ -213,6 +220,7 @@ void Context::chop_erase(unsigned slice) {
     auto& sl = ui.slices;
     if (slice >= sl.count || sl.count <= 1) return;
     const unsigned cut = slice ? slice : 1; // the cut that goes: slice 1's own, or for slice 1, the one after it
+    if (stock_sample_mode()) ui.chop_mode = ChopMode::Manual; // the stock app's: a slice edited makes the type Manual
     ui.chop_hand.take_out(sl.start[cut]);
     sl.remove(cut);
     if (ui.chop_slice >= cut) ui.chop_slice = uint8_t(ui.chop_slice - 1);
@@ -260,6 +268,19 @@ void Context::chop_jump(int delta) {
 // The slices Chop holds as its sample's chop, written into the sample's WAV file when they changed (as the MPC
 // keeps them): before the region changes, and at a save.
 void Context::keep_chop() {
+    if (stock_sample_mode() && ui.chop_sample < sample_slots && ui.slices.count) {
+        // The stock app's chopProperties of the pad chopped (PadSound::stock_chop): its type, threshold and the last
+        // Regions count, written into the project with its next write, as the stock app writes them.
+        auto& t = track();
+        auto& pad = t.pads[t.last_pad % sampler_pads];
+        const int mode = ui.chop_mode == ChopMode::Regions ? 2 : ui.chop_mode == ChopMode::Threshold ? 1 : ui.chop_mode == ChopMode::Manual ? 0 : -1;
+        if (t.engine == EngineKind::Sampler && pad.sample == ui.chop_sample && mode >= 0) {
+            pad.stock_chop = uint8_t(mode);
+            const int amount = ui.chop_amount[size_t(ui.chop_mode) % ui.chop_amount.size()];
+            if (mode == 2) pad.stock_regions = uint8_t(stock_chop_regions(stock_chop_type(ChopMode::Regions, amount)));
+            if (mode == 1) pad.stock_threshold = uint8_t(std::clamp(amount, 0, 100));
+        }
+    }
     if (ui.chop_sample < sample_slots && ui.slices.count) {
         const auto& kept = project.chops[ui.chop_sample];
         SampleChop now;
@@ -267,9 +288,12 @@ void Context::keep_chop() {
         now.amount = int16_t(ui.chop_amount[size_t(ui.chop_mode) % ui.chop_amount.size()]);
         now.slices = ui.slices;
         now.hand = ui.chop_hand;
-        const bool same = kept.from == now.from && kept.to == now.to && kept.mode == now.mode && kept.amount == now.amount
+        // The stock app's: the type is the pad's (its chopProperties), so a WAV whose slices stay as they were is not
+        // written again (1.4.0.8 left a chopped sample's file alone when Chop opened on it with another type shown).
+        const bool stock = stock_sample_mode() && kept.used();
+        const bool same = kept.from == now.from && kept.to == now.to && (stock || (kept.mode == now.mode && kept.amount == now.amount))
                        && kept.slices.same(now.slices);
-        if (!same || !kept.hand.same(now.hand)) {
+        if (!same || (!stock && !kept.hand.same(now.hand))) {
             now.unwritten = true; // the slices, or the type, amount or hand cuts (Melodee's own chunk of the WAV)
             project.chops.edit(ui.chop_sample) = now;
         }
@@ -285,11 +309,28 @@ void Context::write_chops() {
         const auto& c = project.chops[n];
         const auto& ref = project.samples[n];
         if (!c.unwritten || !ref.used() || ref.instrument() || ref.path[0] != '/') continue;
+        const std::string file = chop_file(ref.path);
+        if (file.empty()) continue; // kept here until it has a file of its own to go into
         project.chops.edit(n).unwritten = false;
-        due.emplace_back(ref.path, c);
+        due.emplace_back(file, c);
     }
     if (due.empty()) return;
     std::thread([due = std::move(due)] { for (const auto& [path, chop] : due) write_mpc_slices(path, chop); }).detach();
+}
+
+// The file a sample's chop is written into: its own. Under the stock app's projects (app_profile stock_projects) its copy
+// in the temp project's folder, as the stock app writes slices only there: a sample of the temp project itself, or of
+// the project open (its copy there has its name); none for a file put on a pad from elsewhere until it has a copy there
+// under a name of the project's (the store gives it one), nor for a file the temp project's folder does not have.
+std::string Context::chop_file(const std::string& path) const {
+    if (!app_profile().stock_projects) return path;
+    namespace fs = std::filesystem;
+    const fs::path file(path), temp(stock_temp_data());
+    if (file.parent_path() == temp) return path;
+    std::error_code error;
+    if (!project_path.empty() && file.parent_path() == fs::path(mpc_data_folder(project_path)) && fs::is_regular_file(temp / file.filename(), error))
+        return (temp / file.filename()).string();
+    return {};
 }
 
 // The sample's chop, as the MPC shows a sample's slices: whatever region the pad plays, Chop opens the slices the
@@ -313,7 +354,8 @@ bool Context::restore_chop() {
 }
 
 uint32_t Context::zero_cut(uint32_t frame) const {
-    if (!ui.settings.zero_snap || !library || ui.chop_sample >= sample_slots) return frame;
+    // The stock app's Chop puts a cut where it is asked: no Zero Snap.
+    if (!ui.settings.zero_snap || !library || ui.chop_sample >= sample_slots || stock_sample_mode()) return frame;
     return library->zero_crossing(ui.chop_sample, frame);
 }
 
@@ -324,7 +366,7 @@ uint32_t Context::zero_cut(uint32_t frame) const {
 void Context::snap_slices() {
     auto& sl = ui.slices;
     uint32_t frames = ui.chop_sample < sample_slots ? project.samples[ui.chop_sample].frames : 0;
-    if (!ui.settings.zero_snap || !frames || !sl.count) return;
+    if (!ui.settings.zero_snap || !frames || !sl.count || stock_sample_mode()) return; // the stock app's: no Zero Snap
     for (unsigned n = 0; n < sl.count; ++n)
         if (sl.start[n]) sl.move_start(n, zero_cut(sl.start[n]), frames);
     uint32_t last = sl.end(sl.count - 1, frames);

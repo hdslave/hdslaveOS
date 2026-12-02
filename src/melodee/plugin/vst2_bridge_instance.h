@@ -99,8 +99,8 @@ public:
     // Its own screen (plugin/screen_source.h), over the screen's block: the bridge found one when it opened the
     // plug-in. Calls come back false while the bridge is in another of the plug-in's calls, or does not answer.
     bool hasScreen() const override;
-    bool screenDraw (const melodee_screen_frame& frame, bool& changed) override;
-    bool screenInput (const melodee_screen_input& input, bool& used) override;
+    bool screenDraw (const sample_screen_frame& frame, bool& changed) override;
+    bool screenInput (const sample_screen_input& input, bool& used) override;
     bool screenControls (std::array<int, 3>& indices) override;
     bool takeRedraw() override;
     bool wantsProcess() const override;

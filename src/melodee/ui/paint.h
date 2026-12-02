@@ -22,6 +22,12 @@ juce::Font font(float size, Weight weight = Weight::Regular, bool caps = false);
 void use_face(unsigned face);
 unsigned face_count();
 const char* face_name(unsigned face);
+// An app built from Melodee's code with a typeface of its own (sample-purist's Purist), drawn in place of Settings'
+// Font from then on: one variable font, whose wght axis gives the four weights, or four files, Regular, Medium,
+// SemiBold and Bold. `scale`: its size against the size asked for; `tracking`: letter spacing added to every string,
+// in em. Set once, before anything is drawn; Melodee sets none.
+struct FaceFile { const unsigned char* data; size_t size; };
+void use_app_face(std::vector<FaceFile> files, float scale = 1, float tracking = 0);
 
 class Paint {
 public:

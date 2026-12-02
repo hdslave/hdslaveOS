@@ -5,6 +5,7 @@
 // it does to sound, from its own values (pages/common.h).
 #include "melodee/pages/common.h"
 #include "melodee/plugin/plugin_skin.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/ui/widgets.h"
 #include <algorithm>
 #include <cmath>
@@ -277,7 +278,7 @@ void fx_in_hand(Paint& p, const Snapshot& s, const Chain& chain, unsigned cursor
         draw_screen_picture(p, *s.plugin_picture, 0, float(zone::height) - float(s.plugin_picture->height));
         return;
     }
-    if (plugin && !slot.bypass && plugin_strip_shown(s, unsigned(slot.params[0]))) { draw_plugin_strip(p, s, 0, float(zone::height - skin_strip_rows)); return; } // the maker's skin strip, to the bottom
+    if (plugin && !slot.bypass && plugin_strip_shown(s, unsigned(slot.params[0]))) { draw_plugin_strip(p, s, 0, float(zone::height - app_profile().plugin_strip_rows)); return; } // the maker's skin strip, to the bottom
     juce::String name = plugin ? plugin_name(s, unsigned(slot.params[0])) : juce::String(info.name);
     juce::String family = plugin ? juce::String("PLUG-IN") : juce::String(family_name(info.family)).toUpperCase();
     auto fam = caps_text(colour::mid);

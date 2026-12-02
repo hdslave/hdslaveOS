@@ -137,6 +137,8 @@ def collect(binary, version, commit, stems=ROOT / "build/stems"):
     files[f"{licenses}/NOTICE.txt"] = (ROOT / "NOTICE").read_bytes() # the additional terms under section 7
     files[f"{licenses}/THIRD_PARTY.md"] = (ROOT / "THIRD_PARTY.md").read_bytes()
     files[f"{licenses}/ellic-core-LICENSE.txt"] = (ROOT / "core/LICENSE").read_bytes() # the core/ submodule, MIT
+    # The plug-in SDK's host library (sdk/sample-plugin-sdk/host/src) is built into the binary: its MIT notice too.
+    files[f"{licenses}/sample-plugin-sdk-LICENSE.txt"] = (ROOT / "sdk/sample-plugin-sdk/LICENSE").read_bytes()
     for name, data in dependency_licenses().items():
         files[f"{licenses}/{name}"] = data
     # Stems (src/melodee/shell/stems.h): the separating program and its model stay on the card, in a folder of

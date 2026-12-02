@@ -67,6 +67,17 @@ struct PrintJob {
     bool flatten = false;
     uint8_t pad = 0;
     std::string flatten_path;
+    // The stock app's Resample Pad (app_profile stock_sample_mode): the pad with its own volume and pan, through Knob FX
+    // when it plays through it now, kept exactly this many seconds after its sound ends; -1: Melodee's Flatten.
+    int stock_tail = -1;
+    // The stock app's Normalize: the WAV `normalize_from` written to `flatten_path` (32-bit float, its channels and
+    // rate) with its frames from `normalize_start` to `normalize_end` (44.1 kHz frames; end 0: the file's end) brought
+    // up so their loudest is 0 dB, the rest as it was. Not a render.
+    bool normalize = false;
+    std::string normalize_from;
+    uint32_t normalize_start = 0, normalize_end = 0;
+    // With `normalize`: the stock app's Extract instead, those frames alone written as they are (32-bit float).
+    bool extract = false;
 };
 
 // Flatten: the pad's render written, or why not. `loop_start`: where its loop goes round from, 44.1 kHz frames (a
@@ -78,6 +89,8 @@ struct FlattenResult {
     bool loop = false;
     uint32_t loop_start = 0, frames = 0;
     double seconds = 0;
+    bool normalize = false; // a Normalize's file (PrintJob::normalize), not a render
+    bool extract = false;   // an Extract's (PrintJob::extract)
     std::string error; // empty: made
 };
 
@@ -189,6 +202,7 @@ private:
                                 std::unique_ptr<NoteSource>* keep = nullptr);
     FreezeReady freeze_pack(const PrintJob& job, const PrintTable& known);
     FlattenResult flatten_one(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples);
+    FlattenResult normalize_one(const PrintJob& job); // the stock app's Normalize (PrintJob::normalize)
     void empty_trash(); // print thread: the packs discarded, freed
     struct MappedPrint {
         PrintRecord record;

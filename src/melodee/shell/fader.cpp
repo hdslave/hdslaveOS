@@ -5,6 +5,7 @@
 #include "melodee/shell/ask.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/fader_job.h"
+#include "melodee/shell/stock_seq.h"
 #include "melodee/shell/takeover.h"
 #include <algorithm>
 #include <cstdlib>
@@ -71,6 +72,7 @@ void fader_move(Context& c, int value, bool syncing) {
     int before = ui.fader.position;
     ui.fader.position = int16_t(value);
     auto job = fader_job(c.project, ui);
+    bool live = !c.show_drawn(job.binding); // its value as the page shows it, for takeover; drawing on Motion: a bend point set, the track's bend left alone
     before = fader_reach(job, before); // a bend's wide middle: where the fader reaches, not where it sits
     int reach = fader_reach(job, value);
     check_takeover(c, job, before);
@@ -78,17 +80,19 @@ void fader_move(Context& c, int value, bool syncing) {
     ui.fader_moved_at = c.now;
     if (ui.erase) ui.erase_used = true; // Erase + fader: its release deletes nothing
     if (ui.ask != UiState::Ask::None) return; // a question open: the fader waits, as the pots do
+    if (stock_sequencer() && ui.page == PageId::StepEdit && !ui.erase) { stock_step_fader(c, value); return; } // the stock app's: the note in hand's place in its step
     if (!job.binding.bound()) return;
     if (ui.erase) { erase_lane(c, job); return; }
     int to = 0;
     if (takeover_move(takeover_of(c, job), ui.fader, before, reach, job.binding, to)) {
         c.apply(job.binding, to);
-        if (job.bend) c.fader_bent = uint16_t(c.fader_bent | 1u << (ui.track % track_count));
+        if (job.bend && live) c.fader_bent = uint16_t(c.fader_bent | 1u << (ui.track % track_count));
     }
 }
 
 void fader_check(Context& c) {
     auto job = fader_job(c.project, c.ui);
+    c.show_drawn(job.binding);
     check_takeover(c, job, fader_reach(job, c.ui.fader.position));
 }
 
@@ -121,9 +125,11 @@ void set_fader_target(Context& c, unsigned target) {
     c.notice("Fader: " + std::string(fader_target_name(FaderTarget(target))) + ", pinned");
 }
 
-void learn_fader(Context& c, const Binding& b, unsigned pot) {
+void learn_fader(Context& c, const Binding& card, unsigned pot) {
     auto& t = c.track();
-    if (!t.used()) return;
+    if (!t.used() || c.ui.settings.fader_lock) return; // Fader lock: a pot turned leaves the fader where it is
+    // Motion's card (Binding::Kind::MotionLane): the lane's own card, the one its turn turns (Context::apply)
+    const Binding b = card.kind == Binding::Kind::MotionLane ? lane_binding(t, c.ui.track % track_count, int(card.id), &c.project, true) : card;
     auto learned = fader_follow(t, c.ui.track, b, c.ui.page == PageId::FaderPage);
     if (!learned.learned()) return; // not one of the track's values (a tempo, a pattern's length, a bus's effect): it keeps what it has
     learned.pot = uint8_t(pot % 3);
@@ -133,11 +139,17 @@ void learn_fader(Context& c, const Binding& b, unsigned pot) {
 void step_fader_target(Context& c, int delta) { // over the targets the track can take, in fader_order, from the one it has
     auto& t = c.track();
     if (!t.used() || delta == 0) return;
+    if (c.ui.settings.fader_lock) { c.notice("Fader lock on"); return; }
     int at = int(fader_place(fader_target(t))), step = delta > 0 ? 1 : -1;
     for (int left = std::abs(delta); left > 0; --left)
         for (int n = at + step; n >= 0 && n < int(fader_targets); n += step)
             if (fader_takes(t.engine, fader_order[n])) { at = n; break; }
     set_fader_target(c, unsigned(fader_order[at]));
+}
+
+void toggle_fader_lock(Context& c) {
+    c.change_setting(Settings::FaderLock, 1); // kept on the card with Melodee's settings
+    c.notice(c.ui.settings.fader_lock ? "Fader lock on" : "Fader lock off");
 }
 
 void toggle_fader_pin(Context& c) {

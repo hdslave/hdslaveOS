@@ -80,9 +80,9 @@ playing pattern's cell.
 
 A new project has no tracks: it opens on track 1 with the track types.
 
-Select an empty track with **PAD BANK** + pad, or press **SAMPLE** on an
-empty track. Stage shows the track types as on the MPC: **Drum**,
-**Keygroup**, **Plugin**, **MIDI** and **Audio**. Turn the encoder to move along the
+Select an empty track with **PAD BANK** + pad (on the mixer, then push the
+encoder), or press **SAMPLE** on an empty track. Stage shows the track types
+as on the MPC: **Drum**, **Keygroup**, **Plugin**, **MIDI** and **Audio**. Turn the encoder to move along the
 cards and push it to pick the card in the middle. Making a track is one undo
 step.
 

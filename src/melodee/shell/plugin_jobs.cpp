@@ -15,6 +15,7 @@
 // of the rest, so undo, a project switch or a removed effect need nothing more.
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/context.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/delete_jobs.h"
 #include "melodee/shell/find_moved.h" // hdslaveOS: find moved files
@@ -632,7 +633,7 @@ bool Context::plugin_screen_input(ScreenKey key, int value) {
 }
 
 // MUTE or ERASE tapped on a plug-in's own page (not an effect's strip, where the chain's own jobs act): handed to it
-// when its page takes that button (melodee_screen.h keys()), asked now rather than from the panel's last refresh.
+// when its page takes that button (sample_screen.h keys()), asked now rather than from the panel's last refresh.
 bool Context::plugin_screen_key(ScreenKey key) {
     const auto at = plugin_screen_place(project, ui, prints.freeze);
     if (at.entry < 0 || at.area != 0 || !plugins) return false;
@@ -742,6 +743,7 @@ void Context::tell_screen_view() {
     if (const auto at = plugin_screen_place(project, ui, prints.freeze); at.entry >= 0) {
         view.entry = uint8_t(at.entry);
         view.area = at.area;
+        view.rows = at.area ? app_profile().plugin_strip_rows : app_profile().plugin_page_rows; // the screen's area at the app's size
         view.shift = ui.shift;
         view.playing = host.playing();
         view.colour = ui::track_colour(ui.track).getARGB() & 0xffffffu;

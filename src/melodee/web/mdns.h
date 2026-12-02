@@ -27,7 +27,9 @@ constexpr const char* mdns_smb_name = "Melodee._smb._tcp.local";
 class Mdns {
 public:
     ~Mdns() { stop(); }
-    bool start(std::string& error); // its own thread; announces the name twice, a second apart
+    // Its own thread; announces the name twice, a second apart. While the MPC has no address yet (networkd still
+    // configuring usb0) it looks again each second and answers from then on.
+    bool start(std::string& error);
     void stop();
     // Any thread: offer the SMB server or not. On announces it twice; off says goodbye (TTL 0).
     void share_files(bool on) { smb.store(on); }

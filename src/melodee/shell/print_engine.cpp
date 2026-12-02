@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/print_engine.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/engine/auto_probe.h"
 #include "melodee/engine/effects.h"
 #include "melodee/engine/external_notes.h"
@@ -135,6 +136,7 @@ PrintHost open_print_host(const Project& project, const PatternBank& bank, const
     PrintHost h;
     h.host = std::make_unique<EngineHost>(EngineHost::Lean {delay_blocks_for(track)});
     auto& host = h.host;
+    if (stock_pad_sound()) host->use_stock_pads(); // the stock app's Resample Pad renders the pad as it plays it
     host->set_audio_format(dsp::sample_rate(), EngineHost::block);
     host->load(project, bank); // a fresh host: the first pad hit gets clean, ready delay lines
     // An instrument streamed from the card: its pager runs, and the print goes no faster than real time, as the
@@ -347,12 +349,12 @@ void PrintEngine::run() {
             shown.count = uint16_t(job->patterns.size());
         }
         auto samples = library ? library->hold_samples() : std::array<const SampleData*, sample_slots> {};
-        if (job->flatten) { // a kit pad baked into a sample of its own, not patterns
-            FlattenResult made = flatten_one(*job, samples);
+        if (job->flatten || job->normalize) { // a kit pad baked into a sample of its own (or a Normalize's file), not patterns
+            FlattenResult made = job->normalize ? normalize_one(*job) : flatten_one(*job, samples);
             if (library) library->release_samples();
             std::lock_guard<std::mutex> held(lock);
             char line[200];
-            std::snprintf(line, sizeof(line), "flatten track=%u pad=%u %s seconds=%.2f", made.track + 1u, made.pad + 1u,
+            std::snprintf(line, sizeof(line), "%s track=%u pad=%u %s seconds=%.2f", made.extract ? "extract" : made.normalize ? "normalize" : "flatten", made.track + 1u, made.pad + 1u,
                           made.error.empty() ? ("frames=" + std::to_string(made.frames) + (made.loop ? " loop=" + std::to_string(made.loop_start) : std::string())).c_str()
                                              : ("error=" + made.error).c_str(),
                           made.seconds);
@@ -1198,7 +1200,8 @@ FlattenResult PrintEngine::flatten_one(const PrintJob& job, const std::array<con
     auto bank = std::make_unique<PatternBank>(*job.bank);
     const PadSound sound = project->tracks[t].pads[k];
     const auto& ref = project->samples[sound.sample % sample_slots];
-    flatten_project(*project, *bank, t, k);
+    const bool stock = job.stock_tail >= 0; // the stock app's Resample Pad: its volume, pan and Knob FX in it, the tail asked
+    flatten_project(*project, *bank, t, k, stock);
     PrintHost opened = open_print_host(*project, *bank, project->tracks[t], samples, job.states, job.card_top, cancelled);
     if (!opened.error.empty()) { r.error = opened.error; return r; }
     bool streamed = false; // a long sample read from the card: its pager runs too
@@ -1220,9 +1223,22 @@ FlattenResult PrintEngine::flatten_one(const PrintJob& job, const std::array<con
         ++blocks;
         if (opened.rack && (blocks & 63) == 1) idle_new_threads(opened.threads_before, opened.threads_idle);
         return !cancelled.load();
-    });
+    }, stock ? 1.0f : flatten_gain, stock ? int64_t(std::llround(double(job.stock_tail) * rate)) : -1);
     if (!made.error.empty()) { r.error = made.error; return r; }
     if (opened.streams && opened.host->streams().underruns()) { r.error = "the card's reads came late"; return r; }
+    // The stock app's: Knob FX over it, tail and all, while the pad plays through it (Knob FX on, the pad picked).
+    const auto& knob = job.project->knob_fx;
+    if (stock && knob.active() && knob.pad_on(t, k) && EffectKind(knob.kind) != EffectKind::None) {
+        DelayPool pool(1);
+        Effect fx;
+        fx.set_kind(EffectKind(knob.kind), pool);
+        fx.set_params(knob.params);
+        fx.finish_clearing();
+        for (size_t at = 0; at < made.left.size(); at += EngineHost::block) {
+            const unsigned n = unsigned(std::min<size_t>(EngineHost::block, made.left.size() - at));
+            fx.process(made.left.data() + at, made.right.data() + at, n);
+        }
+    }
     float peak = 0;
     for (size_t f = 0; f < made.left.size(); ++f) peak = std::max({peak, std::fabs(made.left[f]), std::fabs(made.right[f])});
     if (peak < 0.000316f) { r.error = "silent"; return r; }
@@ -1238,9 +1254,66 @@ FlattenResult PrintEngine::flatten_one(const PrintJob& job, const std::array<con
     }
     written = wav.close() && written;
     if (!written) { fs::remove(job.flatten_path, e); r.error = "cannot write " + fs::path(job.flatten_path).filename().string(); return r; }
+    if (stock) fs::permissions(job.flatten_path, fs::perms(0644), e); // as the stock app leaves its samples
     r.loop = made.loop_at >= 0;
     r.loop_start = r.loop ? model_frames_of(uint64_t(made.loop_at), rate) : 0;
     r.frames = model_frames_of(made.left.size(), rate);
+    r.seconds = since(t0);
+    return r;
+}
+
+// The stock app's Normalize (shell/flatten_jobs.cpp): the file read whole, the region's loudest brought to 0 dB and
+// the rest left as it was, written as 32-bit float with the file's channels and rate. Its Extract (PrintJob::extract):
+// the region's frames alone, as they are, so.
+FlattenResult PrintEngine::normalize_one(const PrintJob& job) {
+    FlattenResult r;
+    r.project_path = job.project_path;
+    r.track = uint8_t(job.track % track_count);
+    r.pad = uint8_t(job.pad % sampler_pads);
+    r.path = job.flatten_path;
+    r.normalize = true;
+    r.extract = job.extract;
+    const auto t0 = Clock::now();
+    {
+        std::lock_guard<std::mutex> held(lock);
+        doing = "track=" + std::to_string(r.track + 1) + (job.extract ? " extract pad=" : " normalize pad=") + std::to_string(r.pad + 1);
+    }
+    WavReader reader;
+    if (const std::string error = reader.open(job.normalize_from, 6 * 3600); !error.empty()) { r.error = error; return r; }
+    const uint32_t frames = reader.frames();
+    const unsigned channels = std::clamp(reader.layout().channels, 1u, 2u);
+    std::vector<float> left(frames), right(frames);
+    if (reader.read(left.data(), right.data(), frames) != frames) { r.error = "cannot read " + fs::path(job.normalize_from).filename().string(); return r; }
+    const double scale = double(reader.rate()) / dsp::model_rate; // the region's 44.1 kHz frames in the file's
+    const uint32_t from = std::min<uint32_t>(frames, uint32_t(std::llround(job.normalize_start * scale)));
+    uint32_t to = job.normalize_end ? std::min<uint32_t>(frames, uint32_t(std::llround(job.normalize_end * scale)) + 1) : frames;
+    to = std::max(to, from);
+    if (!job.extract) { // Extract: the frames as they are
+        float peak = 0;
+        for (uint32_t f = from; f < to; ++f) peak = std::max({peak, std::fabs(left[f]), channels > 1 ? std::fabs(right[f]) : 0.0f});
+        if (peak < 1e-5f) { r.error = "silent"; return r; }
+        const float gain = 1.0f / peak;
+        for (uint32_t f = from; f < to; ++f) { left[f] *= gain; right[f] *= gain; }
+    }
+    const uint32_t first = job.extract ? from : 0, last = job.extract ? to : frames;
+    if (last <= first) { r.error = "empty"; return r; }
+    std::error_code e;
+    fs::create_directories(fs::path(job.flatten_path).parent_path(), e);
+    WavStream wav;
+    bool written = wav.open(job.flatten_path, reader.rate(), 32, 0, channels);
+    std::vector<float> interleaved(2 * EngineHost::block);
+    for (uint32_t at = first; written && at < last; at += EngineHost::block) {
+        const unsigned n = std::min<unsigned>(EngineHost::block, last - at);
+        for (unsigned f = 0; f < n; ++f) {
+            if (channels > 1) { interleaved[2 * f] = left[at + f]; interleaved[2 * f + 1] = right[at + f]; }
+            else interleaved[f] = left[at + f];
+        }
+        written = wav.add(interleaved.data(), n);
+    }
+    written = wav.close() && written;
+    if (!written) { fs::remove(job.flatten_path, e); r.error = "cannot write " + fs::path(job.flatten_path).filename().string(); return r; }
+    fs::permissions(job.flatten_path, fs::perms(0644), e); // as the stock app leaves its samples
+    r.frames = uint32_t(std::llround((last - first) / scale));
     r.seconds = since(t0);
     return r;
 }

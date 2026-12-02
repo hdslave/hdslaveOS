@@ -3,7 +3,7 @@
 > **Work in progress.**
 
 <p align="center"><strong>A techno OS for the Akai MPC Sample</strong><br>
-Drum machines, acid bass and kick synths with their own screens, on a 16-track groovebox OS built on <a href="https://github.com/keremimo/melodee-sample">Melodee</a> by Kerem Kiliç (Ellic Studio). Currently on Melodee v0.10.4.</p>
+Drum machines, acid bass and kick synths with their own screens, on a 16-track groovebox OS built on <a href="https://github.com/keremimo/melodee-sample">Melodee</a> by Kerem Kiliç (Ellic Studio). Currently on Melodee v0.11.0.</p>
 
 <p align="center">
   <a href="https://github.com/hdslave/hdslaveOS/releases/latest"><b>Download</b></a> ·
@@ -290,9 +290,10 @@ Melodee 0.9 does. Projects from earlier versions load with their timing
 kept, but a project saved in 0.9.1 plays ten times too slow in hdslaveOS
 0.8.3 and earlier. Back up `Melodee/Projects` before you update.
 
-On firmware 1.4, Screen Mirror is not available and hdslaveOS runs at
-44.1 kHz only: the firmware no longer lets apps load their own kernel
-drivers, and its audio driver takes 44.1 kHz alone.
+On firmware 1.4, hdslaveOS runs at 44.1 kHz only, and Screen Mirror sends
+the screen over the USB-C network instead of as a camera (open
+melodee.local/mirror in a browser): the firmware no longer lets apps load
+their own kernel drivers, and its audio driver takes 44.1 kHz alone.
 
 The [quickstart](docs/QUICKSTART.md) has the full steps, with screenshots.
 
@@ -355,8 +356,8 @@ and package (`release.sh` itself makes Melodee's
 signed releases and needs its author's key):
 
 ```sh
-MELODEE_VERSION=v0.10.0-hdslave.1 ./build.sh
-python3 tools/package_unsigned.py v0.10.0-hdslave.1
+MELODEE_VERSION=v0.11.0-hdslave.1 ./build.sh
+python3 tools/package_unsigned.py v0.11.0-hdslave.1
 ```
 
 This writes `dist/hdslaveOS-MPC-Sample-<version>-unsigned.zip`.

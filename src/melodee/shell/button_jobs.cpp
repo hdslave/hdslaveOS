@@ -15,13 +15,14 @@ bool button_has_job(const Project& project, const UiState& ui, SurfaceButton but
         if (ui.ask != UiState::Ask::None) return button == B::TopLeft || button == B::TopRight || button == B::Play || button == B::Stop;
         return button == B::Play || button == B::Stop || (button == B::TopLeft && (ui.card.state == 0 || ui.card.state == 2));
     }
-    if (ui.ask != UiState::Ask::None) // a question: B1 Cancel, B3 Do it, and the transport
-        return button == B::TopLeft || button == B::TopRight || button == B::Play || button == B::Stop;
+    if (ui.ask != UiState::Ask::None) // a question: B1 Cancel, B3 Do it, and the transport (and Flatten's tail on Minus / Plus)
+        return button == B::TopLeft || button == B::TopRight || button == B::Play || button == B::Stop
+            || (ui.ask == UiState::Ask::Flatten && (button == B::Minus || button == B::Plus));
     const auto& track = project.tracks[ui.track % track_count];
     bool kit = track.engine == EngineKind::Sampler;
     if (ui.page == PageId::Song && ui.jam_sheet && (button == B::Chop || button == B::Erase || button == B::NoteRepeat || button == B::Loop))
         return button == B::Erase && ui.jam_count; // JAMS: Erase deletes the picked jam
-    if (ui.page == PageId::Song && !ui.song_export && (button == B::Chop || button == B::Erase || button == B::NoteRepeat)) { // the clip under the cursor
+    if (ui.page == PageId::Song && !ui.song_export && !stock_song() && (button == B::Chop || button == B::Erase || button == B::NoteRepeat)) { // the clip under the cursor
         int at = project.song.clip_at(ui.track % track_count, ui.song_cursor);
         if (at < 0) return button == B::Erase && ui.copying != UiState::Copying::Off;
         const auto& clip = project.song.clips[size_t(at)];
@@ -78,7 +79,7 @@ bool button_has_shift_job(const Project& project, const UiState& ui, SurfaceButt
             if (stage_page_now(ui, tr, stage_skip(project, ui, tr)).kind == StageKind::Trim && !stage_instrument(project, tr)
                 && tr.pads[tr.last_pad % sampler_pads].used()) return true;
         }
-        return (ui.page == PageId::Chop && kit) || ui.page == PageId::Punch || ui.page == PageId::Patterns || ui.page == PageId::Scenes || ui.page == PageId::StepEdit || ui.page == PageId::ModPage; // Merge; QUANTIZE on Pad FX; VARY on Patterns; ALL on Scenes; INSERT on Step Edit; ADD on MOD and MACRO
+        return (ui.page == PageId::Chop && kit) || ui.page == PageId::Punch || ui.page == PageId::Patterns || ui.page == PageId::Scenes || ui.page == PageId::StepEdit || ui.page == PageId::ModPage || ui.page == PageId::Motion; // Merge; QUANTIZE on Pad FX; VARY on Patterns; ALL on Scenes; INSERT on Step Edit; ADD on MOD and MACRO; DRAW on Motion
     case B::SampleRecord: return kit;                                            // Audio Recall
     case B::Erase: // Copy: what the page holds (shell/erase_copy.h), or off
         return ui.copying != UiState::Copying::Off || copy_here(project, ui, kit_pads, key_pads) != CopyHere::None;

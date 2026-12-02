@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def source():
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
-        for checkout in (ROOT, ROOT / "base", ROOT / "core"):
+        for checkout in (ROOT, ROOT / "base", ROOT / "core", ROOT / "sdk" / "sample-plugin-sdk"):
             names = subprocess.check_output(
                 ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=checkout
             )

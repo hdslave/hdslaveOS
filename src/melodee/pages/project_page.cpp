@@ -21,6 +21,7 @@
 // Push or B3 moves, B1 backs out). K1 jumps, K2 sorts. B2 picks the drive:
 // the card, or the internal one (the stock app's projects, its Autosave and
 // the factory Demos and Kits, read only: Load and Load kit).
+#include "melodee/shell/app_profile.h"
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
 #include "melodee/shell/key_pick.h"
@@ -99,14 +100,14 @@ void draw_tiles(Paint& p, const Snapshot& s, const ProjectStore::View& v) {
     unsigned pick = s.ui.project_pick % 3; // the wheel's tile, raised; Push presses its key
     // The project saves itself: B1 saves it under a new name. Autosave Off (issue 18): B1 saves it to its file
     // (SAVE AS while it has none), Shift + B1 SAVE AS (issue 63: B1 SAVE alone left no way to a new name here).
-    bool by_hand = !s.ui.settings.autosave && !s.project_path.empty() && !s.ui.shift;
+    bool by_hand = saves_by_hand(s.ui.settings.autosave, s.project_path) && !s.project_path.empty() && !s.ui.shift;
     SoftKeys keys {{by_hand ? "SAVE" : "SAVE AS", "OPEN", "NEW"}, int(pick), colour::text};
     keys.glyphs = {Icon::Save, Icon::Folder, Icon::Plus};
     frame(p, s, keys, h);
     unsigned projects = 0;
     for (const auto& e : v.entries) projects += e.kind == ProjectEntry::Kind::Project;
     juce::String fresh = !s.dirty ? juce::String() : s.project_path.empty() ? juce::String("CHANGES LOST")
-                       : !s.ui.settings.autosave ? juce::String("DISCARDS") : juce::String("SAVES FIRST");
+                       : saves_by_hand(s.ui.settings.autosave, s.project_path) ? juce::String("DISCARDS") : juce::String("SAVES FIRST");
     key_tiles(p, {by_hand ? word_sub_tile(Icon::Save, "SAVE", s.dirty ? "UNSAVED" : "SAVED", pick == 0)
                           : word_sub_tile(Icon::Save, "SAVE AS", "NEW NAME", pick == 0),
                   word_sub_tile(Icon::Folder, "OPEN", v.root.empty() ? juce::String("NO CARD") : count_text(projects, "PROJECT", "PROJECTS"), pick == 1),
@@ -227,12 +228,12 @@ void draw(Paint& p, const Snapshot& s) {
         CardSheet m;
         m.chip = open_one ? "OPEN" : "PROJECT"; m.title = e->name;
         if (open_one && s.dirty) { m.detail = "UNSAVED"; m.detail_colour = amber; }
-        else if (mpc) { m.detail = "OPENS AS A COPY"; m.detail_colour = colour::mid; }
+        else if (mpc && !app_profile().stock_projects) { m.detail = "OPENS AS A COPY"; m.detail_colour = colour::mid; } // an .xpj as itself: no copy
         for (unsigned k = 0; k < n; ++k) {
             bool start = v.start == e->path;
             switch (list[k]) {
             case Load: // Autosave Off (issue 18): the open project's changes are left behind, so it asks once more
-                m.items[k] = card_item(Icon::Folder, "LOAD", !s.ui.settings.autosave && s.dirty
+                m.items[k] = card_item(Icon::Folder, "LOAD", saves_by_hand(s.ui.settings.autosave, s.project_path) && s.dirty
                                        ? (s.ui.delete_armed && k == s.ui.sheet_row ? "PRESS AGAIN" : "CHANGES LOST") : "");
                 break;
             case Revert: m.items[k] = card_item(Icon::Undo, "REVERT", s.ui.delete_armed && k == s.ui.sheet_row ? "PRESS AGAIN" : "TO SAVED"); break;
@@ -268,7 +269,7 @@ void act(Context& c, Action action) {
     if (!e || e->kind != ProjectEntry::Kind::Project || !c.store) return;
     bool open = e->path == c.project_path;
     // Delete, REVERT and (Autosave Off, with changes) Load ask once more: the second press does it
-    bool twice = action == Delete || action == Revert || (action == Load && !c.ui.settings.autosave && c.dirty);
+    bool twice = action == Delete || action == Revert || (action == Load && saves_by_hand(c.ui.settings.autosave, c.project_path) && c.dirty);
     if (!twice) c.ui.delete_armed = false;
     else if (!c.ui.delete_armed) { c.ui.delete_armed = true; return; }
     switch (action) {
@@ -381,7 +382,7 @@ void push(Context& c) {
 
 void soft(Context& c, int key) {
     if (!c.ui.project_list) { // SAVE, OPEN, NEW
-        if (key == 0 && !c.ui.settings.autosave && !c.project_path.empty() && !c.ui.shift) { c.save_project(); c.notice("Saved"); } // Autosave Off: SAVE
+        if (key == 0 && saves_by_hand(c.ui.settings.autosave, c.project_path) && !c.project_path.empty() && !c.ui.shift) { c.save_project(); c.notice("Saved"); } // Autosave Off, an .xpj as itself: SAVE
         else if (key == 0) c.name_project(true); // SAVE AS: the Name sheet, then a file of its own (the project saves itself otherwise)
         if (key == 1) open_list(c);
         if (key == 2) c.ask_new_project(); // asks first, as the MPC does; the open one is saved first if it has a file

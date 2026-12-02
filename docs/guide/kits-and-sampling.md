@@ -291,14 +291,83 @@ A project saved before keygroup tracks opens each kit's instrument pad as a
 keygroup track of its own, with its notes. A pad of an MPC drum program stays
 on its kit.
 
+## Expansions and covers
+
+The browser shows the cover art of MPC expansions, and of other sound
+libraries that have a picture.
+
+In `Melodee/Samples/Expansions` it shows one expansion at a time: its cover,
+its name, its maker, and how many kits (pads icon) and keygroups (keyboard
+icon) it holds. The dots show where you are in the folder. Turn the **Data**
+wheel to go through them, and press **Push** to open one. An expansion
+without a picture shows its initials. An `.xpn` that is not installed yet
+shows its cover with a down arrow: **Push** installs it.
+
+![The Expansions folder](../images/screens/samplesexpansions.png)
+
+On a keygroup track, expansions with keygroups come first, and in a folder
+keygroup programs come before kits. On any other track, kits come first.
+Melodee reads each program to tell a kit from a keygroup, so it does not
+matter what the expansion calls itself.
+
+Inside an expansion, a band of its cover runs over the list. Folders inside
+it show the same band.
+
+![Inside an expansion](../images/screens/samplesexpansion.png)
+
+With the cursor on an `.xpn` in any other folder, a sheet under its row shows
+its cover, name, maker, programs and size before you install it.
+
+![An expansion before it is installed](../images/screens/samplesxpn.png)
+
+The cover also shows on **LOAD KIT**, beside a keygroup's facts on
+**ZONES**, and on the rows of **STARRED** and **RECENT**, where it takes the
+place of the folder's name. Settings' **Screensaver art** can bounce it
+around the screen (see [Settings](settings.md#screensaver)).
+
+Where a cover comes from:
+
+| What | Its cover |
+| --- | --- |
+| An expansion | The picture its `Expansion.xml` names, else any JPEG, PNG or GIF in its top folder |
+| Any other folder | A picture named `cover`, `folder` or `artwork` (`.jpg`, `.png` or `.gif`) |
+| A DecentSampler preset | Its background picture; a folder of presets takes the first one's |
+| A file | Its folder's cover, or that of a folder above it inside `Melodee/Samples` |
+
 ## Banks
 
-A bank file saves one bank of 16 pads, with their settings and effects.
+A bank file saves banks of your kit, with their pads' settings and effects:
+one bank of 16 pads, several banks, or every filled bank. Bank files are
+saved in `Melodee/Samples/Banks`.
 
-- To save the bank in view: open the sample browser and press **SHIFT** +
-  **SAMPLE SELECT**. Name the bank. It is saved in `Melodee/Samples/Banks`.
-- To load a bank: select the bank with **PAD BANK**, then push the encoder
-  on a bank file (the stacked-layers icon) in the browser.
+### Saving banks
+
+1. Open the sample browser and press **SHIFT** + **SAMPLE SELECT**.
+   **SAVE BANK** opens with the bank in view picked.
+2. To add a bank, turn to its card and push. Push again to leave it out.
+3. Turn to **SAVE** and push. Name the file and press **B3** (**SAVE**).
+
+| Card | What it does |
+| --- | --- |
+| **SAVE** | Saves the banks picked below in one file. |
+| **WHOLE KIT** | Saves every filled bank of the kit in one file. |
+| **BANK A** to **BANK H** | Your kit's banks. Push picks a bank or leaves it out. An empty bank cannot be picked. |
+
+A kit with one filled bank goes straight to the name. **B1** (**BACK**)
+closes the sheet without saving.
+
+### Loading banks
+
+- A file of one bank: select the bank with **PAD BANK**, then push the
+  encoder on the bank file (the stacked-layers icon) in the browser. It
+  replaces the bank in view.
+- A file of several banks: push the encoder on it. **LOAD KIT** opens, each
+  bank of the file going into the bank it was saved from (`from A`, `from B`).
+  Change the cards as for an MPC kit (below), then turn to **LOAD** and push.
+  **WHOLE KIT** puts each bank of the file into its own bank and empties the
+  other banks of your kit.
+
+A bank from a file replaces all 16 pads of the bank it goes into.
 
 ![Bank files in the browser](../images/screens/banks.png)
 
@@ -348,8 +417,9 @@ to go back to **TRIM**. Chop does not work on a sampled instrument.
 | **SHIFT** + encoder | Move that cut to the next or previous hit. |
 | **−** / **+** | The slice before / after. |
 | **SHIFT** + **K1** / **K2** | Zoom in at the slice's start / end. |
-| **PAD BANK** | The next 16 slices on the pads (A: 1–16, B: 17–32, up to D). **SHIFT** + **PAD BANK**: the 16 before. |
+| **PAD BANK** | The next 16 slices on the pads (A: 1–16, B: 17–32, up to H). **SHIFT** + **PAD BANK**: the 16 before. On the **TO PADS** sheet: the bank the slices start in. |
 | **B1** (**CANCEL**) | Leave without changing the pads. |
+| **B2** (**PREVIEW**) | Turn on or off hearing a cut after you move it. The LED shows on. Not on Auto, where **B2** is **CLEAN**. |
 | **B3** (**TO PADS**) | Put the slices on pads, as Poly, Mono, Thru or Kit, with a pattern of them. |
 | **SHIFT** + **B1** (**EXTRACT**) | Save the slice as a new file in `Melodee/Samples/Edits` and put it on the next empty pad. **SHIFT** + **ERASE** does the same. |
 | **SHIFT** + **B2** (**SPLIT**) | Split the slice in two. |
@@ -371,7 +441,8 @@ bank lights and the header (**BANK B**) show which. Selecting a slice with
 1. Tap the slice's pad. It plays once and its start is selected: the wider
    line, with **START** at the bottom left.
 2. Turn the encoder to move the start. The screen zooms in on the cut. When
-   you stop, you hear the cut once, from just before it into the slice.
+   you stop, you hear the cut once, from just before it into the slice
+   (with **B2** **PREVIEW** on).
 3. To jump the cut from hit to hit, hold **SHIFT** and turn the encoder. The
    hits are the small marks along the bottom of the waveform.
 
@@ -475,7 +546,10 @@ land just next to a hand cut, the hand cut wins and no sliver is left.
 1. Press **B3** (**TO PADS**). The sheet shows the number of slices and the
    first empty pad they go on, such as **from A05**. It starts on your last
    choice.
-2. Turn the encoder to **POLY**, **MONO**, **THRU** or **KIT**:
+2. To start in another bank, press **PAD BANK** (**SHIFT** + **PAD BANK**
+   for the bank before). The sheet shows the first empty pad from that
+   bank's pad 1, such as **from C01**.
+3. Turn the encoder to **POLY**, **MONO**, **THRU** or **KIT**:
    - **POLY**: slices play over each other.
    - **MONO**: one slice at a time. The slices share a mute group.
    - **THRU**: one slice at a time, and each plays on to the end of the
@@ -484,8 +558,11 @@ land just next to a hand cut, the hand cut wins and no sliver is left.
      of a break, say) share one pad, which gets the longest of them. Kicks
      come first, then snares, hats and the rest. The hats share a mute group.
      The card shows how many sounds there are.
-3. Push the encoder. The slices go on the empty pads from that pad on, and
+4. Push the encoder. The slices go on the empty pads from that pad on, and
    Stage opens.
+
+Filled pads are skipped: the slices go around them. With no empty pad from
+the bank on, the sheet shows **no empty pad from C01** and stays open.
 
 **B1** (**BACK**) closes the sheet. MONO, THRU and KIT's hats use the chopped
 pad's mute group, or the first free one. Slices put on pads keep the chopped pad's
@@ -512,7 +589,7 @@ Sample. The kit's pads stay as they are: no pad is taken for a slice.
 2. Press **SEQ RECORD**, then **PLAY**.
 3. Tap the slice pads. Each slice plays with the pad's own sound (tune,
    envelope, filter, effects) and is recorded as a note of that pad. A note is
-   as long as you hold its pad. **PAD BANK** reaches slices 17–64.
+   as long as you hold its pad. **PAD BANK** reaches slices 17–128.
 4. Press **SEQ RECORD** again to stop recording.
 
 While Seq Record is off or the transport is stopped, the pads only play the
@@ -601,8 +678,17 @@ the pads play that track.
 ## Audio Recall and Resample
 
 - **Audio Recall** (**SHIFT** + **SAMPLE RECORD**): the input is always
-  recorded into a 25-second buffer. Audio Recall puts the last phrase onto
-  the next empty pad.
+  recorded into a buffer. Audio Recall puts the last phrase onto the next
+  empty pad. The buffer is 25 seconds long; set **Recall length** in
+  Settings (**SAMPLING**) to 1, 2 or 4 minutes for more. A longer buffer
+  takes more memory (4 minutes at 48 kHz: about 92 MB), and a new length
+  starts the buffer empty.
+- With **Resample** as the Input Config source, the buffer records the mix
+  before **MAIN VOLUME**: the patterns playing, effect and sample changes as
+  you make them, and an input you monitor through an audio track, a loop or
+  a MIDI track's **AUDIO** input. A computer's sound over USB-C is in it
+  only with **USB-C in** set to **Tracks** (Settings, **AUDIO**): **Direct**
+  plays it straight to the jacks.
 - **Resample** (**SHIFT** + **Pad 11**, then a pad): records the selected
   pattern with every track playing onto the pad you press. On the Song page,
   it records the song. On a plug-in or MIDI track, **SHIFT** + **Pad 11**

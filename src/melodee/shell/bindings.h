@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // What K1-K3 hold on the page in view. Every page states its three cards as
 // Bindings; the shell turns pot moves into values through them and the
@@ -141,6 +142,18 @@ struct Binding {
         // yet, the card shows no value), Shift + K2 / K3 its zoom 0..100 (id 0 at START, 1 at END).
         BrowseStart, BrowseEnd, BrowseZoom,
         PreviewLevel, // the browser's preview level (Settings::preview_level), the fader's job on Samples
+        // Motion's cards (K1-K3 on its three lanes, motion_lanes()): lane `id`, shown and turned as the lane's own card
+        // (lane_binding(); a kit pad's lane selects that pad first); a lane with no card of its own (an emptied effect
+        // slot, a CC) 0..127, turning nothing.
+        MotionLane,
+        NamePlace, // the Name sheet saving a project under stock_projects, K3: where it goes, 0 Internal, 1 the card (External)
+        // Sample mode under app_profile stock_steps: a value of the last pad at the stock app's step (id a StockValue,
+        // core model/sampler.h), its Fine Tune in tens of cents (-9..9), the kit's volume in hundredths (Track::kit_step).
+        PadStep, PadFineStep, KitStep,
+        // The sequencer under app_profile stock_sequencer (shell/stock_seq.h): the sequence's length 1-128 bars as a
+        // power of two (0..7), and in bars (Shift); Q, one of the stock app's six (0..5: 1/8 .. 1/32T); the project's
+        // time signature, one of the stock app's thirteen (model/project.h stock_signatures); RT Swing 0-100 %.
+        StockLength, StockBars, StockDivision, StockSignature, RtSwing,
     };
     Kind kind = Kind::None;
     int32_t id = 0;      // Param: the parameter
@@ -175,10 +188,26 @@ std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui,
 constexpr int motion_lane(unsigned param, unsigned pad = 0) { return int(param | pad << 8); }
 constexpr unsigned lane_param(int lane) { return unsigned(lane) & 0xff; }
 constexpr unsigned lane_pad(int lane) { return unsigned(lane) >> 8; }
-// The three lanes the Motion page shows: those holding motion on the
-// track's playing pattern first (a kit's pad lanes of the last pad hit),
-// then on a kit the last pad's tune, level and pan, else the favourites.
+// Motion (layout B, 2026-11-29): every lane holding points on `pattern`, in one fixed order so the list never jumps:
+// the track's own lanes (engine, effects, mix, strip, CC, bend, wheel) by parameter, then the kit pads' lanes pad by
+// pad. A lane whose parameter is gone (an emptied effect slot) is listed too.
+std::vector<int> motion_lane_list(const Pattern& pattern);
+// The list Motion shows: motion_lane_list(), and in draw mode (UiState::motion_draw) the lane a point can begin on
+// as well (motion_draw_lane()), in its place in the order, while it holds no points yet.
+std::vector<int> motion_lane_list(const Project& project, const UiState& ui, const Pattern& pattern);
+// Draw mode's lane for a first point: the parameter turned last on the track on any page (MOD's learned lane), else
+// on a pattern without motion the first lock lane (a kit's last pad's tune, else the first favourite); -1 none.
+int motion_draw_lane(const Project& project, const UiState& ui, const Pattern& pattern);
+// The lane in hand's place in that list: UiState::motion_hand where it is still listed, else its last place
+// (UiState::motion_hand_at) held inside the list.
+unsigned motion_hand_at(const UiState& ui, const std::vector<int>& lanes);
+int motion_hand_lane(const Project& project, const UiState& ui, const Pattern& pattern); // -1: no lane listed
+void motion_take(UiState& ui, const std::vector<int>& lanes, unsigned at); // puts lanes[at] in hand
+// K1-K3 on Motion: the row of three the lane in hand is in (lanes 1-3, 4-6, ...); -1 past the list's end.
 std::array<int, 3> motion_lanes(const Project& project, const UiState& ui, const Pattern& pattern);
+// The lock cards' lanes (Steps' held step, Roll's held note): the lanes holding motion first (a kit's: the last pad
+// hit's), then on a kit the last pad's tune, level and pan, else the favourites, so an empty pattern can be locked.
+std::array<int, 3> lock_lanes(const Project& project, const UiState& ui, const Pattern& pattern);
 // What a lane is: its description and the track's own value; info is
 // nullptr when there is no such parameter (or a pad value phase 4 brings).
 struct MotionParam { const struct ParamInfo* info = nullptr; int value = 0; };
@@ -188,9 +217,13 @@ unsigned effect_rows(const EffectSlot& s, unsigned chain);
 // Roadmap P4: the mix's lanes (model/limits.h motion_mix_base on) need `project` for the master's chain and the
 // returns; without it they are none.
 MotionParam motion_param(const Track& track, int lane, const Project* project = nullptr);
-std::string lane_name(const Track& track, int lane, const Project* project = nullptr); // "CUTOFF", "A03 LEVEL", "SEND B"
-// The card for a lane on the Motion page.
-Binding lane_binding(const Track& track, unsigned track_index, int lane, const Project* project = nullptr);
+// "CUTOFF", "A03 LEVEL", "SEND B"; a lane whose parameter is gone by its place: "FX 2 PARAM 1".
+std::string lane_name(const Track& track, int lane, const Project* project = nullptr);
+// The card that turns a lane: an engine parameter's, an effect's, a mix value's, a kit pad's. A pad's lane has one
+// only for the last pad hit, unless `any_pad` (the card then edits the last pad: Motion selects the lane's pad first).
+Binding lane_binding(const Track& track, unsigned track_index, int lane, const Project* project = nullptr, bool any_pad = false);
+// Motion's card for a lane (Binding::Kind::MotionLane): lane_binding()'s range and value, else 0..127.
+Binding motion_card(const Track& track, unsigned track_index, int lane, const Project* project);
 // Roadmap P1: the cards while a step (Steps) or a note (Roll, its pad held) is held: the Motion page's three lanes,
 // each showing its lock at `tick` (else the track's own value); a turn writes the lock (Context::write_lock).
 std::array<Binding, 3> lock_cards(const Project& project, const UiState& ui, const Pattern& pattern, uint32_t tick);
@@ -244,6 +277,10 @@ std::array<Binding, 3> favourite_bindings(const Track& track);
 // (an engine parameter, a kit pad's own value on the last pad, the mod
 // wheel), -1 where it lands in none.
 int binding_lane(const Track& track, const Binding& b);
+// The Motion lane a card turns on track `t`: binding_lane()'s, or the strip's level, pan and sends, a return, the
+// master's chain, a kit pad's MUTE (MOD's learned lane, Motion's draw mode); -1 none. lane_binding()'s card for a
+// lane turns that lane.
+int turned_lane(const Project& project, unsigned t, const Binding& b);
 // Erase + pot on a kit pad's own value (Tune, Mix, Play's offset, the envelopes, the filter, its sends, cloud and loop
 // crossfade): the card's value on a new pad, false for Trim's handles, a toggle or a choice.
 bool pad_reset_value(const Binding& b, int& value);

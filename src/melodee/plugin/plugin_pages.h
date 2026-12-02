@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include <sample_host/page_file.h>
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -13,9 +14,9 @@
 // (a cutoff with a resonance); or named by a page file (plugin/page_file.h), those two and large values (up to
 // three), an EQ (bands of frequency, gain, Q) or the plug-in's sound (scope). Its parts in the kind's order:
 // `params[n]` the parameter (-1 none), `slots[n]` where it is in the layout's rows (-1 not on the page).
-enum class PagePicture : uint8_t { None, Envelope, Filter, Value, Eq, Scope };
+using PagePicture = sample_host::PagePicture; // None, Envelope, Filter, Value, Eq, Scope
 struct PagePictureSlots {
-    static constexpr unsigned most = 12; // an EQ's four bands of three
+    static constexpr unsigned most = sample_host::page_picture_parts_most; // an EQ's four bands of three
     PagePicture kind = PagePicture::None;
     int slots[most] {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     int params[most] {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};

@@ -135,6 +135,19 @@ uint32_t own_address() {
     freeifaddrs(all);
     return found;
 }
+
+// Joins the group on the MPC's address and sends from it: the MPC has no default route, so the kernel picks no
+// interface by itself (ENODEV). False while the MPC has no address.
+bool join_group(int fd) {
+    in_addr here {};
+    here.s_addr = own_address();
+    if (!here.s_addr) return false;
+    ip_mreq group {};
+    inet_pton(AF_INET, mdns_group, &group.imr_multiaddr);
+    group.imr_interface = here;
+    return (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &group, sizeof(group)) == 0 || errno == EADDRINUSE)
+        && setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &here, sizeof(here)) == 0;
+}
 } // namespace
 
 std::vector<uint8_t> mdns_answer(const uint8_t* p, size_t size, const std::string& name, uint32_t address, bool legacy, bool smb) {
@@ -226,18 +239,8 @@ bool Mdns::start(std::string& error) {
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = htonl(INADDR_ANY);
     local.sin_port = htons(mdns_port);
-    // The group joined, and sent to, on usb0 by its address: the MPC has no default route, so the kernel picks no
-    // interface by itself (ENODEV).
-    in_addr here {};
-    here.s_addr = own_address();
-    if (!here.s_addr) { error = "no network"; ::close(socket_fd); socket_fd = -1; return false; }
-    ip_mreq group {};
-    inet_pton(AF_INET, mdns_group, &group.imr_multiaddr);
-    group.imr_interface = here;
     int ttl = 255;
     if (::bind(socket_fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) != 0
-        || setsockopt(socket_fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &group, sizeof(group)) != 0
-        || setsockopt(socket_fd, IPPROTO_IP, IP_MULTICAST_IF, &here, sizeof(here)) != 0
         || setsockopt(socket_fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl)) != 0) {
         error = std::strerror(errno);
         ::close(socket_fd);
@@ -264,20 +267,26 @@ void Mdns::run() {
     auto send_to = [&](const std::vector<uint8_t>& packet, const sockaddr_in& to) {
         if (!packet.empty()) ::sendto(socket_fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
     };
-    // Two announcements a second apart (RFC 6762 8.3), so a computer that cached nothing yet sees the name at once;
-    // again when the SMB server comes, and a goodbye when it goes.
-    auto next_announce = std::chrono::steady_clock::now();
+    // Two announcements a second apart (RFC 6762 8.3) once the group is joined, so a computer that cached nothing
+    // yet sees the name at once; again when the SMB server comes, and a goodbye when it goes.
+    using clock = std::chrono::steady_clock;
+    auto next_announce = clock::now(), next_join = clock::now();
     int announcements = 2;
-    bool offered = false;
+    bool offered = false, joined = false;
     uint8_t packet[1500];
     while (!stopping.load()) {
+        if (!joined && clock::now() >= next_join) {
+            joined = join_group(socket_fd);
+            next_announce = clock::now();
+            next_join = next_announce + std::chrono::seconds(1);
+        }
         bool sharing = smb.load();
-        if (sharing != offered) {
+        if (joined && sharing != offered) {
             offered = sharing;
-            if (sharing) { announcements = 2; next_announce = std::chrono::steady_clock::now(); }
+            if (sharing) { announcements = 2; next_announce = clock::now(); }
             else send_to(mdns_announce(mdns_name, own_address(), false, true), group);
         }
-        if (announcements && std::chrono::steady_clock::now() >= next_announce) {
+        if (joined && announcements && clock::now() >= next_announce) {
             send_to(mdns_announce(mdns_name, own_address(), offered), group);
             --announcements;
             next_announce += std::chrono::seconds(1);
@@ -287,7 +296,7 @@ void Mdns::run() {
         sockaddr_in from {};
         socklen_t from_size = sizeof(from);
         ssize_t got = ::recvfrom(socket_fd, packet, sizeof(packet), 0, reinterpret_cast<sockaddr*>(&from), &from_size);
-        if (got <= 0) continue;
+        if (got <= 0 || !joined) continue;
         const bool legacy = ntohs(from.sin_port) != mdns_port;
         auto reply = mdns_answer(packet, size_t(got), mdns_name, own_address(), legacy, offered);
         send_to(reply, legacy ? from : group);

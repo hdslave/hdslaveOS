@@ -6,7 +6,7 @@
 #include "melodee/plugin/preset_rows.h"
 
 #include <clap/clap.h>
-#include <melodee_screen.h>
+#include "melodee/plugin/screen_ids.h"
 
 #include <algorithm>
 #include <array>
@@ -114,9 +114,9 @@ struct ClapInstance::Host
     std::atomic<bool> tailChanged { false };
     std::atomic<bool> remoteChanged { false }; // remote-controls changed(): its pages to be read again
     std::atomic<bool> process { false }; // request_process or request_flush: run the next block even if it sleeps
-    std::atomic<bool> redraw { false };  // its screen asked to be drawn (sdk/melodee-screen/melodee_screen.h)
+    std::atomic<bool> redraw { false };  // its screen asked to be drawn (sdk/sample-plugin-sdk/include/sample_screen.h)
     std::atomic<bool> restart { false }; // request_restart(): the rack opens it again, with its state (takeRestart())
-    std::atomic<uint32_t> keys { 0 };    // the printed buttons its screen's page takes (MELODEE_SCREEN_KEY_ bits)
+    std::atomic<uint32_t> keys { 0 };    // the printed buttons its screen's page takes (SAMPLE_SCREEN_KEY_ bits)
 
     Host()
     {
@@ -190,19 +190,22 @@ struct ClapInstance::Host
         if (std::strcmp (id, CLAP_EXT_PRESET_LOAD) == 0 || std::strcmp (id, CLAP_EXT_PRESET_LOAD_COMPAT) == 0) return &presetLoad;
         if (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0) return &remote;
         // Its own screen: a draw asked for (any thread), and maybe a block run for an input its audio side takes; the
-        // printed buttons its page takes (version 2, which begins as version 1 does).
-        static const melodee_screen_host_2 screenHost {
+        // printed buttons its page takes. One table for the SDK's ID and Melodee's earlier two (plugin/screen_ids.h):
+        // version 2 of those is this table, version 1 its first call.
+        static const sample_screen_host screenHost {
             [] (const void* h, uint32_t flags) {
                 if (h == nullptr) return;
                 auto& self = of (static_cast<const clap_host*> (h));
                 self.redraw.store (true, std::memory_order_release);
-                if ((flags & MELODEE_SCREEN_RUN) != 0) self.process.store (true, std::memory_order_release);
+                if ((flags & SAMPLE_SCREEN_RUN) != 0) self.process.store (true, std::memory_order_release);
             },
             [] (const void* h, uint32_t keys) {
                 if (h != nullptr) of (static_cast<const clap_host*> (h)).keys.store (keys, std::memory_order_release);
             },
         };
-        if (std::strcmp (id, MELODEE_SCREEN_CLAP_HOST) == 0 || std::strcmp (id, MELODEE_SCREEN_CLAP_HOST_2) == 0) return &screenHost;
+        if (sample_host::clap_screen_host_id (id) || std::strcmp (id, legacy_screen::clap_host) == 0
+            || std::strcmp (id, legacy_screen::clap_host_2) == 0)
+            return &screenHost;
         return nullptr;
     }
 };
@@ -412,9 +415,13 @@ ClapInstance::ClapInstance (std::unique_ptr<Host> h, Library* l, const clap_plug
     presetLoad = static_cast<const clap_plugin_preset_load*> (plugin->get_extension (plugin, CLAP_EXT_PRESET_LOAD));
     if (presetLoad == nullptr)
         presetLoad = static_cast<const clap_plugin_preset_load*> (plugin->get_extension (plugin, CLAP_EXT_PRESET_LOAD_COMPAT));
-    screen = static_cast<const melodee_screen*> (plugin->get_extension (plugin, MELODEE_SCREEN_CLAP));
-    if (screen != nullptr && (screen->draw == nullptr || screen->input == nullptr || screen->controls == nullptr))
-        screen = nullptr; // a table missing a call: no screen
+    // Its own screen, by the SDK's ID, else Melodee's earlier one; a table missing a call is no screen.
+    screen = sample_host::clap_screen (plugin);
+    if (screen == nullptr)
+    {
+        auto* legacy = static_cast<const sample_screen*> (plugin->get_extension (plugin, legacy_screen::clap));
+        screen = sample_host::screen_complete (legacy) ? legacy : nullptr;
+    }
     events.resize (maxEvents);
     std::lock_guard<std::recursive_mutex> held (mainLock);
     readParameters();
@@ -521,7 +528,7 @@ bool ClapInstance::remotePagesChanged() const { return host->remoteChanged.load(
 
 bool ClapInstance::takeTailChanged() { return host->tailChanged.exchange (false); }
 
-bool ClapInstance::screenDraw (const melodee_screen_frame& frame, bool& changed)
+bool ClapInstance::screenDraw (const sample_screen_frame& frame, bool& changed)
 {
     std::unique_lock<std::recursive_mutex> held (mainLock, std::try_to_lock);
     if (! held.owns_lock() || screen == nullptr) return false;
@@ -529,7 +536,7 @@ bool ClapInstance::screenDraw (const melodee_screen_frame& frame, bool& changed)
     return true;
 }
 
-bool ClapInstance::screenInput (const melodee_screen_input& input, bool& used)
+bool ClapInstance::screenInput (const sample_screen_input& input, bool& used)
 {
     std::unique_lock<std::recursive_mutex> held (mainLock, std::try_to_lock);
     if (! held.owns_lock() || screen == nullptr) return false;
@@ -541,12 +548,12 @@ bool ClapInstance::screenControls (std::array<int, 3>& indices)
 {
     std::unique_lock<std::recursive_mutex> held (mainLock, std::try_to_lock);
     if (! held.owns_lock() || screen == nullptr) return false;
-    uint32_t ids[3] { MELODEE_SCREEN_NO_CONTROL, MELODEE_SCREEN_NO_CONTROL, MELODEE_SCREEN_NO_CONTROL };
+    uint32_t ids[3] { SAMPLE_SCREEN_NO_CONTROL, SAMPLE_SCREEN_NO_CONTROL, SAMPLE_SCREEN_NO_CONTROL };
     screen->controls (plugin, ids);
     for (size_t k = 0; k < 3; ++k)
     {
         indices[k] = -1;
-        if (ids[k] == MELODEE_SCREEN_NO_CONTROL) continue;
+        if (ids[k] == SAMPLE_SCREEN_NO_CONTROL) continue;
         auto it = std::lower_bound (byId.begin(), byId.end(), std::make_pair ((clap_id) ids[k], INT_MIN));
         if (it != byId.end() && it->first == ids[k]) indices[k] = it->second;
     }

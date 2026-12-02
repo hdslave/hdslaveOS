@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/shift_pads.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/shift_pad_jobs.h"
 
@@ -50,6 +51,7 @@ void shift_pad(Context& c, unsigned pad) {
     case 9: // Rec Quantize: on or off in one press, as the MPC; recorded notes land on the pattern's Q
         settings.rec_quantize = !settings.rec_quantize;
         toggled(c, job.name, settings.rec_quantize);
+        if (stock_sequencer()) { c.project.stock_seq.on = true; c.project.stock_seq.rec_quantize = settings.rec_quantize; c.dirty = true; } // the project's in the stock app
         return;
     case 14: // Warp: Time stretch or Pitch for the kit (its Follow how)
         c.toggle_warp_mode();
@@ -61,6 +63,7 @@ void shift_pad(Context& c, unsigned pad) {
         open_tool(PageId::Compressor);
         break;
     case 7: // Settings, as doors (MIDI Config one of them; Kerem's choice over the printed MIDI Config)
+        if (stock_controls()) { open_tool(PageId::MidiConfig); return; } // the stock app: MIDI Config, as printed
         if (c.ui.page == PageId::SettingsPage || c.ui.page == PageId::MidiConfig || c.ui.page == PageId::About) { c.back(); return; }
         c.ui.settings_in = false; c.ui.settings_look = false;
         c.open(PageId::SettingsPage);

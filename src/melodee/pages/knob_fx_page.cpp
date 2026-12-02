@@ -12,6 +12,7 @@
 // BYPASS. Knob FX again turns the mode off. Picture: the effect turned to,
 // then for each pot its A, its B, the way between them and where it is now.
 #include "melodee/engine/effect_info.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
 #include "melodee/ui/widgets.h"
@@ -80,6 +81,12 @@ void push(Context& c) {
     c.notice(std::string("Knob FX: ") + knob_fx_entry(c.ui.knob_cursor).name);
 }
 void soft(Context& c, int key) {
+    if (stock_controls()) { // the stock app: B1 names the effect, B2 All Pads, B3 Bypass
+        if (c.ui.shift) c.ui.shift_used = true;
+        if (key == 1) c.knob_fx_all();
+        else if (key == 2) c.knob_fx_bypass();
+        return;
+    }
     if (key == 1 && c.ui.shift) { c.ui.shift_used = true; c.knob_fx_all(); return; } // Shift + B2: every pad or track
     if (key < 2) c.knob_fx_edit(unsigned(key));
     else c.knob_fx_bypass();

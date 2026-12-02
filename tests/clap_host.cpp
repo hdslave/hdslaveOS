@@ -8,7 +8,7 @@
 // Built and run by tests/test_plugin_hosts.py on aarch64 Linux, with Melodee's objects.
 #include "melodee/plugin/clap_instance.h"
 #include "melodee/plugin/plugin_files.h"
-#include <melodee_screen.h>
+#include "melodee/plugin/screen_ids.h"
 
 #include <array>
 #include <cmath>
@@ -229,10 +229,10 @@ int main(int argc, char** argv) {
         run(*sine);
         CHECK(!sine->wantsProcess());
 
-        // Its own screen (sdk/melodee-screen/melodee_screen.h): the fixture's bar is as wide as Level.
+        // Its own screen (sdk/melodee-screen/melodee_screen.h, answered through the SDK host): the fixture's bar is as wide as Level.
         CHECK(sine->hasScreen());
         std::vector<uint32_t> pixels(320 * 218, 0x123456u);
-        melodee_screen_frame_t frame {};
+        sample_screen_frame_t frame {};
         frame.pixels = pixels.data();
         frame.width = 320; frame.height = 218; frame.stride = 320;
         frame.redraw_all = 1;
@@ -243,19 +243,19 @@ int main(int argc, char** argv) {
         frame.redraw_all = 0;
         CHECK(sine->screenDraw(frame, changed) && !changed); // nothing new to draw
         CHECK(!sine->takeRedraw());
-        melodee_screen_input_t wheel {MELODEE_SCREEN_WHEEL, 10, 0};
+        sample_screen_input_t wheel {SAMPLE_SCREEN_WHEEL, 10, 0};
         CHECK(sine->screenInput(wheel, used) && used);
         CHECK(sine->takeRedraw() && !sine->takeRedraw()); // it asked once
         CHECK(sine->wantsProcess());                      // and to be run: its audio side takes the new Level
         sine->idle();                                     // its values moved: read again
         CHECK(std::abs(level->getValue() - (64.0f / 127.0f + 0.1f)) < 1e-3f);
         CHECK(sine->screenDraw(frame, changed) && changed && pixels[190] == 0xff8000u);
-        melodee_screen_input_t step {MELODEE_SCREEN_STEP, 1, 0};
-        CHECK(sine->screenInput(step, used) && !used); // Plus is not its
+        sample_screen_input_t step {SAMPLE_SCREEN_STEP, 1, 0};
+        CHECK(sine->screenInput(step, used) && !used); // Minus / Plus are not its
         // The printed buttons its page takes: none until it says (melodee.screen-host/2), then Erase, then none again.
         CHECK(sine->screenKeys() == 0);
-        melodee_screen_input_t push {MELODEE_SCREEN_PUSH, 1, 0}, erase {MELODEE_SCREEN_ERASE, 1, 0};
-        CHECK(sine->screenInput(push, used) && used && sine->screenKeys() == MELODEE_SCREEN_KEY_ERASE);
+        sample_screen_input_t push {SAMPLE_SCREEN_PUSH, 1, 0}, erase {SAMPLE_SCREEN_ERASE, 1, 0};
+        CHECK(sine->screenInput(push, used) && used && sine->screenKeys() == SAMPLE_SCREEN_KEY_ERASE);
         CHECK(sine->screenInput(erase, used) && used && sine->screenKeys() == 0);
         std::array<int, 3> controls {};
         CHECK(sine->screenControls(controls) && controls[0] == 0 && controls[1] == 1 && controls[2] == -1); // Level, Wave
@@ -274,7 +274,7 @@ int main(int argc, char** argv) {
                 p.resume.get_future().wait();
             }, &pause);
             const float nextWave = std::fmod(wave->getValue() * 2.0f + 1.0f, 3.0f) * 0.5f;
-            melodee_screen_input_t push {MELODEE_SCREEN_PUSH, 0, 0};
+            sample_screen_input_t push {SAMPLE_SCREEN_PUSH, 0, 0};
             CHECK(sine->screenInput(push, used) && used); // changes Wave and requests a value rescan
             level->setValue(0.25f);
             auto blockDone = std::async(std::launch::async, [&] { run(*sine); });
@@ -299,10 +299,10 @@ int main(int argc, char** argv) {
         CHECK(gain->module(0) == "Out" && gain->remotePages().empty()); // no remote-controls
         CHECK(gain->hasScreen()); // its strip: a frame of the strip's height, its bar half Gain's width
         std::vector<uint32_t> strip(320 * 144, 0u);
-        melodee_screen_frame_t frame {};
+        sample_screen_frame_t frame {};
         frame.pixels = strip.data();
         frame.width = 320; frame.height = 144; frame.stride = 320;
-        frame.area = MELODEE_SCREEN_STRIP;
+        frame.area = SAMPLE_SCREEN_STRIP;
         frame.redraw_all = 1;
         frame.colour = 0x00ff00u;
         bool drew = false;

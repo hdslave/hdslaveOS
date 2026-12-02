@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // Melodee's VST2 host (plugin/vst2_instance.h) against tests/vst2_fixture.cpp: opening it, its parameters and output,
-// and its own screen (sdk/melodee-screen/melodee_screen.h): the two-step handshake, drawing, inputs, redraws, the
+// and its own screen (sdk/melodee-screen/melodee_screen.h, answered through the SDK host): the two-step handshake, drawing, inputs, redraws, the
 // block it asks for, and K1-K3. Built and run by tests/test_plugin_hosts.py on aarch64 Linux, with Melodee's objects.
 // With a bridge folder (vst2_bridge32 and armhf/, as the support pack has them) and an armv7 build of the fixture,
 // the same through the 32-bit bridge (plugin/vst2_bridge_instance.h); that needs a machine that runs armv7 (the MPC).
 #include "melodee/plugin/vst2_bridge_instance.h"
 #include "melodee/plugin/vst2_instance.h"
-#include <melodee_screen.h>
+#include "melodee/plugin/screen_ids.h"
 
 #include <array>
 #include <cmath>
@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
 
         CHECK(screen->hasScreen());
         std::vector<uint32_t> pixels(320 * 218, 0x123456u);
-        melodee_screen_frame_t frame {};
+        sample_screen_frame_t frame {};
         frame.pixels = pixels.data();
         frame.width = 320; frame.height = 218; frame.stride = 320;
         frame.redraw_all = 1;
@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
         frame.redraw_all = 0;
         CHECK(screen->screenDraw(frame, changed) && !changed);
         CHECK(!screen->takeRedraw() && !screen->wantsProcess());
-        melodee_screen_input_t wheel {MELODEE_SCREEN_WHEEL, 10, 0};
+        sample_screen_input_t wheel {SAMPLE_SCREEN_WHEEL, 10, 0};
         CHECK(screen->screenInput(wheel, used) && used);
         CHECK(screen->takeRedraw() && !screen->takeRedraw()); // asked once
         CHECK(screen->wantsProcess());                      // and for a block, though silent
@@ -84,13 +84,13 @@ int main(int argc, char** argv) {
         CHECK(!screen->wantsProcess());
         CHECK(std::abs(tone->getParameters()[0]->getValue() - 0.6f) < 1e-5f);
         CHECK(screen->screenDraw(frame, changed) && changed && pixels[190] == 0x40c0ffu);
-        melodee_screen_input_t step {MELODEE_SCREEN_STEP, -1, 0};
+        sample_screen_input_t step {SAMPLE_SCREEN_STEP, -1, 0};
         CHECK(screen->screenInput(step, used) && !used);
         // The printed buttons its page takes (MELODEE_SCREEN_VST2_KEYS): Mute after Push, none after Mute. The 32-bit
         // bridge does not pass them on yet: none there.
         CHECK(screen->screenKeys() == 0);
-        melodee_screen_input_t push {MELODEE_SCREEN_PUSH, 1, 0}, mute {MELODEE_SCREEN_MUTE, 1, 0};
-        CHECK(screen->screenInput(push, used) && used && screen->screenKeys() == (bridged ? 0u : uint32_t(MELODEE_SCREEN_KEY_MUTE)));
+        sample_screen_input_t push {SAMPLE_SCREEN_PUSH, 1, 0}, mute {SAMPLE_SCREEN_MUTE, 1, 0};
+        CHECK(screen->screenInput(push, used) && used && screen->screenKeys() == (bridged ? 0u : uint32_t(SAMPLE_SCREEN_KEY_MUTE)));
         CHECK(screen->screenInput(mute, used) && used && screen->screenKeys() == 0);
         std::array<int, 3> controls {};
         CHECK(screen->screenControls(controls) && controls[0] == 0 && controls[1] == 1 && controls[2] == -1);
@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
         auto* screen = dynamic_cast<ScreenSource*>(plugin.get());
         CHECK(plugin != nullptr && screen && !screen->hasScreen());
         bool changed = true;
-        melodee_screen_frame_t frame {};
+        sample_screen_frame_t frame {};
         CHECK(screen && !screen->screenDraw(frame, changed));
         unsetenv("FIXTURE_NO_SCREEN");
     }

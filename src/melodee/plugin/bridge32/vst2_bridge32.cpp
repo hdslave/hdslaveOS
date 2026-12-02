@@ -9,7 +9,7 @@
 // libc, so the 32-bit side stays small.
 #include "melodee/plugin/vst2_abi.h"
 #include "melodee/plugin/vst2_bridge_protocol.h"
-#include <melodee_screen.h>
+#include "melodee/plugin/screen_ids.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -41,7 +41,7 @@ float* outputs[bridge::maxChannels];
 // Its own screen: the second block, the plug-in's table, and the lock that keeps the screen thread's calls apart from
 // the command thread's other non-audio ones (priority inheriting: the command thread runs at the audio priority).
 bridge::ScreenShared* screen = nullptr;
-const melodee_screen* screenTable = nullptr;
+const sample_screen* screenTable = nullptr;
 pthread_mutex_t mainLock;
 
 void initMainLock()
@@ -101,14 +101,17 @@ intptr_t hostCallback (vst2::Effect* e, int32_t opcode, int32_t index, intptr_t 
             for (const char* yes : { "sendVstEvents", "sendVstMidiEvent", "sendVstTimeInfo", "receiveVstEvents", "receiveVstMidiEvent" })
                 if (ptr != nullptr && std::strcmp ((const char*) ptr, yes) == 0)
                     return 1;
-            if (ptr != nullptr && screen != nullptr && std::strcmp ((const char*) ptr, MELODEE_SCREEN_VST2_CANDO) == 0)
+            // Its screen, by the SDK's name or Melodee's earlier one; keys are not passed on yet.
+            if (screen != nullptr && (sample_host::vst2_host_can_do ((const char*) ptr, false) == 1
+                                      || (ptr != nullptr && std::strcmp ((const char*) ptr, melodee::legacy_screen::vst2_can_do) == 0)))
                 return 1;
             return 0;
         case vst2::host::vendorSpecific: // its own screen: a draw asked for, and maybe a block (any thread)
-            if (index != MELODEE_SCREEN_VST2 || screen == nullptr)
+            if ((sample_host::vst2_host_vendor (index) != sample_host::Vst2ScreenCall::Redraw && index != melodee::legacy_screen::vst2)
+                || screen == nullptr)
                 return 0;
             bridge::store (screen->redraw, 1);
-            if ((value & MELODEE_SCREEN_RUN) != 0)
+            if ((value & SAMPLE_SCREEN_RUN) != 0)
                 bridge::store (screen->run, 1);
             return 1;
         default: return 0;
@@ -162,10 +165,13 @@ bool open (const char* path)
     }
     // Its own screen: asked for only from a plug-in that says it has one (effCanDo), so a vendor call's answer is
     // never taken on trust.
-    if (screen != nullptr && dispatch (vst2::op::canDo, 0, 0, (void*) MELODEE_SCREEN_VST2_CANDO) == 1)
+    // The SDK's IDs first, then Melodee's earlier ones (plugin/screen_ids.h).
+    if (screen != nullptr)
+        screenTable = sample_host::vst2_screen ([] (int32_t op, int32_t index, intptr_t value, void* ptr) { return dispatch (op, index, value, ptr); });
+    if (screen != nullptr && screenTable == nullptr && dispatch (vst2::op::canDo, 0, 0, (void*) melodee::legacy_screen::vst2_can_do) == 1)
     {
-        auto* table = reinterpret_cast<const melodee_screen*> (dispatch (vst2::op::vendorSpecific, MELODEE_SCREEN_VST2));
-        if (table != nullptr && table->draw != nullptr && table->input != nullptr && table->controls != nullptr)
+        auto* table = reinterpret_cast<const sample_screen*> (dispatch (vst2::op::vendorSpecific, melodee::legacy_screen::vst2));
+        if (sample_host::screen_complete (table))
             screenTable = table;
     }
     if (screen != nullptr)
@@ -190,7 +196,7 @@ int32_t runScreen (bridge::ScreenCommand command)
     {
         case bridge::ScreenCommand::draw:
         {
-            melodee_screen_frame_t frame {};
+            sample_screen_frame_t frame {};
             frame.pixels = screen->pixels;
             frame.width = bridge::screenWidth;
             frame.height = screen->height <= bridge::screenRows ? screen->height : bridge::screenRows;
@@ -211,13 +217,13 @@ int32_t runScreen (bridge::ScreenCommand command)
         }
         case bridge::ScreenCommand::input:
         {
-            melodee_screen_input_t input { screen->inputKind, screen->inputValue, screen->inputShift };
+            sample_screen_input_t input { screen->inputKind, screen->inputValue, screen->inputShift };
             result = screenTable->input (effect, &input) ? 1 : 0;
             break;
         }
         case bridge::ScreenCommand::controls:
         {
-            uint32_t ids[3] { MELODEE_SCREEN_NO_CONTROL, MELODEE_SCREEN_NO_CONTROL, MELODEE_SCREEN_NO_CONTROL };
+            uint32_t ids[3] { SAMPLE_SCREEN_NO_CONTROL, SAMPLE_SCREEN_NO_CONTROL, SAMPLE_SCREEN_NO_CONTROL };
             screenTable->controls (effect, ids);
             for (int k = 0; k < 3; ++k)
                 screen->controls[k] = ids[k];

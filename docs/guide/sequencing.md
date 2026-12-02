@@ -459,18 +459,71 @@ an arrow show at the right edge. The pattern can grow.
 
 **Motion**
 
-Motion shows the pattern's recorded knob movements as lanes. To record
-Motion, turn a knob while **SEQ RECORD** is on. To clear a lane, hold
-**ERASE** and turn its knob (asks first).
+Motion lists every lane of the pattern that holds recorded knob
+movements, one row each: the lane's name on the left, its line across
+the pattern on the right. The header shows how many lanes the pattern
+holds. A lane whose effect slot has since been emptied is listed too,
+by its slot and parameter (**FX 2 PARAM 1**), so its points can be
+erased. To record Motion, turn a knob while **SEQ RECORD** is on, on any
+page. On a plug-in or MIDI track, pad pressure records too, one
+**PRESSURE** lane for each note (**PRESSURE C4**). A pattern with none
+shows **No motion**.
+
+The lane in hand has the tall row. **K1**–**K3** are its group of three
+lanes (lanes 1–3, 4–6 and so on), each marked in its knob's colour; the
+other rows are grey. Seven rows show at a time. With more, the list
+follows the lane in hand, and an arrow with a number shows how many
+lanes are below.
+
+| Control | What it does |
+|---|---|
+| **−** / **+** | The lane before or after. Past **K3** the next three lanes come onto the knobs. |
+| **K1**–**K3** | Turn: that lane in hand. With **SEQ RECORD** on, the move is recorded into it. A kit pad's lane selects that pad. |
+| Pad (kit) | Plays the pad and puts its first lane in hand. Pads with Motion are lit, the pad of the lane in hand white. |
+| Encoder | Walks through the points of the lane in hand. The header shows where the point under the cursor is and its value. |
+| **ERASE** (stopped) | Erases the point under the cursor. |
+| **ERASE** held (playing) | Erases the points of the lane in hand as the playhead passes them, shown in red. Let go to stop. One undo. |
+| **ERASE** + **K1**–**K3** | Erases that knob's lane at once. **SHIFT** + **−** brings it back. |
+
+To erase one point:
+
+1. Pick the lane with **−** / **+**, its knob or its pad.
+2. Turn the encoder to walk through the lane's points. The point under
+   the cursor is white.
+3. Press **ERASE**. The point goes, and the cursor moves to the next one.
 
 On a kit, pad mutes are recorded too. With **SEQ RECORD** on, hold **MUTE**
 and press a pad: the mute goes into the pattern on the pad's **MUTE** lane,
 on or off, with no steps between. Each pass of the pattern starts with the
 mutes as you set them, and **STOP** puts them back. The lane shows on
-Motion when its pad was hit last (**A05 MUTE**); turn its knob to mute or
-unmute the pad there.
+Motion as **A05 MUTE**; turn its knob to mute or unmute the pad there.
 
 ![Motion](../images/screens/motion.png)
+
+You can also draw Motion by hand, as points joined by straight lines,
+without **SEQ RECORD**. Hold **SHIFT** and press **B3** (**DRAW**) to turn
+draw mode on or off. While it is on, the header shows **DRAW** and where
+the cursor is.
+
+Points go on the lane in hand. To start a new lane, turn its parameter
+first, on any page: with draw mode on, Motion lists it as an empty row,
+and **SHIFT** + **B3** puts it in hand. On a pattern with no Motion yet,
+the first lane offered is the kit's last pad's tune, else the track's
+first favourite.
+
+| Control | What it does in draw mode |
+|---|---|
+| Encoder | Moves the cursor one step of Q at a time. It stops on each point of the lane on the way, and goes as far as the end of the pattern: a point there is the value the lane reaches as the pattern comes round. |
+| **PUSH** | Adds a point at the cursor, at the value the lane has there. The lane goes in a straight line from it to the next point. Before the first point the lane holds the first point's value, after the last point the last one's. |
+| **PUSH** on a point | Switches it between a line to the next point and a step that holds (recorded points hold). Points on a **MUTE** lane always hold. |
+| **K1**–**K3** | With **SEQ RECORD** off: sets the value of the point under the cursor. The card shows the point's value. The fader does the same when it follows that knob. |
+| **SHIFT** + encoder | Moves the point under the cursor along the pattern. |
+| **ERASE** | Erases the point under the cursor. |
+
+Filled dots are points with a line, ringed dots points that hold. Each edit
+is one undo step.
+
+![Motion points](../images/screens/motionpoints.png)
 
 **B3** has three pages: **MOTION**, **MOD** and **MACRO**. Press **B3** again
 to step through them. The dots under the key show which one is open. **B1**

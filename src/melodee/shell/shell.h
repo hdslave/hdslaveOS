@@ -227,6 +227,7 @@ private:
     // Background save (shell/autosave.h): when a control or a note last came in, and the last save that found no card.
     uint32_t last_input_ = 0, autosave_try_ = 0;
     bool autosave_failed_ = false;
+    uint32_t temp_for_ = 0; // stock_projects: the last input the stock app's temp project was saved after
     // The usage log (shell/usage_log.h, on in Settings): the state as a button went down, held until its release
     // to tell whether the press (or anything while it was down) changed something; one for the wheel's turns.
     struct UsageMark { UiState ui; uint32_t pushes = 0, sent = 0; bool dirty = false; };

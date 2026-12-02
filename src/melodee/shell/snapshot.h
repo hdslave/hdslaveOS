@@ -76,6 +76,9 @@ struct Snapshot {
     std::array<CompBarColumn, comp_bar_columns> comp_bar {}, comp_ghost {}; // compressor B: this bar, and the one before
     int comp_bar_at = -1;                                                   // the column the transport is at; -1 stopped
     unsigned flex_playing = 0;               // Flex Beat's pad playing, 0 Empty (parity phase 7b)
+    // The stock app's Compressor (AppProfile::stock_comp): its input's and output's peaks (left, right), then the gain
+    // it takes (1: none). EngineHost::stock_comp_meter().
+    std::array<float, 5> stock_comp_meter {0, 0, 0, 0, 1};
     std::array<std::array<PatternSketch, pattern_count>, track_count> sketches {};
     LoadedSample sample;               // the sample in hand: the last pad's, or Chop's
     Overview detail {};                // Trim and Chop zoomed in: the frames detail_from..detail_to as peaks (detail_to 0: none)
@@ -130,11 +133,13 @@ struct Snapshot {
     // The audio device as it runs now (the app fills these from the runtime's session): Settings shows them.
     unsigned audio_rate = 44100, audio_periods = 3, audio_xruns = 0;
     // Screen Mirror as it goes (the runtime's session().mirror): a MirrorState, the size offered, whether a larger
-    // size fell back to 640 x 480 (no encoder). Settings' SCREEN shows it under its rows.
+    // size fell back to 640 x 480 (no encoder), whether it goes over the USB-C network (firmware 1.4: no webcam).
+    // Settings' SCREEN shows it under its rows.
     uint8_t mirror_state = 0;
     unsigned mirror_width = 0, mirror_height = 0;
     bool mirror_fallback = false;
-    bool mirror_held = false; // a change asked for waits: a computer shows the camera
+    bool mirror_held = false;    // a change asked for waits: a computer shows the camera
+    bool mirror_network = false; // the stream at melodee.local/mirror (web/web_app.h) instead of a webcam
     // About (round 2, about C): how the machine is doing, filled by the app (melodee_app.cpp).
     struct Machine {
         std::array<uint8_t, 8> core_load {}; // each core busy, percent, over the last half second

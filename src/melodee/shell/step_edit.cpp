@@ -58,7 +58,7 @@ std::string key_label(const Track& t, int key) {
 
 bool select_key(Context& c, int key) {
     const auto& pattern = c.pattern();
-    auto in = step_events(pattern, cursor_step(pattern, c.ui));
+    auto in = step_events(pattern, cursor_step(pattern, c.ui), stock_sequencer());
     for (unsigned n = 0; n < in.count; ++n)
         if (pattern.events[in.first + n].key == key) { c.ui.step_event = uint8_t(std::min(n, 255u)); return true; }
     return false;
@@ -115,7 +115,7 @@ void step_move(Context& c, int way) {
 
 void event_move(Context& c, int way) {
     const auto& pattern = c.pattern();
-    auto in = step_events(pattern, cursor_step(pattern, c.ui));
+    auto in = step_events(pattern, cursor_step(pattern, c.ui), stock_sequencer());
     if (!in.count) return;
     c.ui.step_event = uint8_t(std::clamp<int>(int(std::min<unsigned>(c.ui.step_event, in.count - 1)) + way, 0, int(in.count) - 1));
 }

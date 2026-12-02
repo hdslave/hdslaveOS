@@ -108,6 +108,10 @@ inline Binding handle_card(Binding::Kind kind, int id, uint32_t value, uint32_t 
 
 // The wheel's step on a handle: a 1024th of the view, a frame at the closest zoom.
 inline uint32_t fine_step(const FrameView& view) { return std::max<uint32_t>(1, view.width() / 1024); }
+// The stock MPC Sample app's step on Trim's handles (app_profile.h stock_trim_wheel): a hundredth of the view, rounded
+// down, at least a frame; the same a detent however fast the wheel turns. Stock 1.4.0.8, unzoomed: 151 frames of a
+// 15128-frame sample, 3175 of 317519.
+inline uint32_t stock_trim_step(const FrameView& view) { return std::max<uint32_t>(1, view.width() / 100); }
 
 // The wheel turned fast goes further a detent, as the MPC's encoder does: its pace in detents a second, eased over
 // the last few, and up to 64 steps a detent from 12 a second up; slow turns stay a step each. A pause or a turn the

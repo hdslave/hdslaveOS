@@ -36,6 +36,8 @@ struct ListRow {
     // At the right edge, last: a track's number on its colour (`accent`), as the header's track tag; and before
     // the facts, a word on a light chip ("NOW").
     juce::String badge, chip;
+    // A cover (ui/covers.h) in the glyph's place, a little larger: the path it is for. The glyph shows until it is in.
+    std::string picture;
 };
 void list_row(Paint& p, float x, float y, float w, const ListRow& row);
 constexpr float list_row_h = 23, list_row_gap = 1;
@@ -85,6 +87,7 @@ inline CardItem card_item(Icon i, juce::String word, juce::String sub = {}, bool
 }
 struct CardSheet {
     juce::String chip, title, detail;
+    std::string picture; // a cover (ui/covers.h) before the title, the path it is for
     juce::Colour chip_colour = colour::text, accent = colour::text, detail_colour = colour::mid;
     std::array<CardItem, 12> items {};
     unsigned count = 0, current = 0;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/shift_pad_jobs.h"
+#include "melodee/shell/app_profile.h"
 
 namespace melodee {
 namespace {
@@ -12,9 +13,11 @@ constexpr ShiftPadJob jobs[16] {
     {"Fader", K::Open, 0},           {"Rec Quantize", K::Toggle, 2}, {"Resample", K::Action, 0},    {"Song", K::Open, 0},
     {"Trim Sample", K::Action, 0},   {"Time Correct", K::Open, 0}, {"Warp", K::Action, 0},         {"Project", K::Open, 0},
 };
+// The stock app's pad 8, as printed (shell/app_profile.h stock_controls).
+constexpr ShiftPadJob stock_midi_config {"MIDI Config", K::Open, 0};
 } // namespace
 
-const ShiftPadJob& shift_pad_job(unsigned pad) { return jobs[pad % 16]; }
+const ShiftPadJob& shift_pad_job(unsigned pad) { return pad % 16 == 7 && stock_controls() ? stock_midi_config : jobs[pad % 16]; }
 
 bool shift_pad_on(const UiState& ui, unsigned pad) {
     switch (pad % 16) {

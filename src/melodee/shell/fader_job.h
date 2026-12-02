@@ -14,7 +14,8 @@
 // browser its preview's level (Step Edit, step entry since round 2, has
 // none: Roll's Shift + K1 nudges a note).
 // Everywhere else the track's own target (the Fader page, Shift + Pad 9),
-// unless it is off.
+// unless it is off. Fader lock (Settings::fader_lock) goes over all of it but the mixer's: the last pad hit's volume
+// (a track with no pads, its level), whatever the page, the pots turned and the track's target.
 // Plain functions of the project and the interface, for the test.
 namespace melodee {
 
@@ -26,6 +27,7 @@ struct FaderJob {
     bool learned = false;         // Target: the pot it learned (fader C), not one of the eight
     bool pad = false;             // Target: the last pad hit's own value (its name carries the pad)
     bool bend = false;            // a pitch bend (a plug-in's, a MIDI track's BEND): a wide middle, Pickup, springs back
+    bool locked = false;          // Target: set by Fader lock, not by the track's target
 };
 
 // Pitch bend on the fader (Kerem): the middle `bend_snap` places either side of 64 are no bend, the rest of the

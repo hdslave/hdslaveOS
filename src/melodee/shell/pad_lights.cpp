@@ -6,6 +6,7 @@
 // for a loss or a recording; Faint, Dim, Mid and Full for how much; a blink
 // for a wait, a flare for a sound, a pulse for the count.
 #include "melodee/shell/pad_lights.h"
+#include "melodee/shell/bindings.h"
 #include "melodee/shell/pad_colour.h"
 #include "melodee/shell/features.h"
 #include "melodee/engine/engine_host.h"
@@ -606,12 +607,18 @@ std::array<bool, 192> pads_moving(const PadScene& s) {
         if (is_pad_lane(m.param)) out[m.pad % 192] = true;
     return out;
 }
-Look motion_look(const PadScene& s, const Heard& snd, const std::array<bool, 192>& moving, unsigned pad) {
+// Motion on a kit (pick Q2 2, 2026-11-29): the pads holding motion Full in their colour, the rest Dim, the lane in
+// hand's pad white (`hand`: that lane, -1 none); a muted pad red as on every page.
+Look motion_look(const PadScene& s, const Heard& snd, const std::array<bool, 192>& moving, int hand, unsigned pad) {
     const auto& t = selected(s);
     if (t.engine != EngineKind::Sampler || levels_on(t)) return play_look(s, snd, pad);
     unsigned kit = kit_of(t, pad);
-    Look base = kit_base(s, pad);
-    if (base.hue == Hue::Track && kit != t.last_pad && moving[kit % 192]) base = kit_hue(s, kit, mid);
+    bool used = t.pads[kit].used();
+    Look base;
+    if (hand >= 0 && is_pad_lane(lane_param(hand)) && lane_pad(hand) == kit) base = white(full);
+    else if (used && muted_now(s, kit)) base = red(faint);
+    else if (moving[kit % 192]) base = kit_hue(s, kit, full);
+    else if (used) base = kit_hue(s, kit, dim);
     return counting(s, playing(s, snd, base, pad));
 }
 
@@ -859,7 +866,8 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
     RollAt roll;
     if (ui.page == PageId::Roll) roll = roll_at(s);
     std::array<bool, 192> moving {};
-    if (ui.page == PageId::Motion) moving = pads_moving(s);
+    int hand = -1; // Motion: the lane in hand
+    if (ui.page == PageId::Motion) { moving = pads_moving(s); hand = motion_hand_lane(s.project, ui, shown(s)); }
     std::array<float, 16> slices {};
     if (ui.page == PageId::Chop) slices = slices_sounding(s);
     for (unsigned pad = 0; pad < 16; ++pad) {
@@ -868,7 +876,7 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
             out[pad] = lesson_lights_pad(ui, pad) && blink(s.now, flash_ms) ? white(full) : Look {};
             continue;
         }
-        switch (pad_context(ui, t, s.facts, pad)) {
+        switch (pad_context(ui, t, s.facts, pad, !stock_controls())) { // the stock app: no Shift look, the page's pads
         case PadContext::Sheet: look = sheet_look(s, pad); break;
         case PadContext::ColourPick: // TRACK COLOUR or a sequence's: the sixteen as the pads sit, the one it has bright
             look = colour_slot(pad, int(pad) == colour_sheet_slot(s.project, ui) ? full : dim);
@@ -914,7 +922,7 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
             case PageId::Scenes: look = scenes_look(s, pad); break; // roadmap P5
             case PageId::StepEdit: look = sounds_open(s.ui) ? sounds_look(s, pad) : s.ui.step_pads ? steps_look(s, pad) : step_edit_look(s, snd, pad); break; // the sounds, the bar's steps, or the keys
             case PageId::Roll: look = roll_look(s, snd, roll, keys, pad); break;
-            case PageId::Motion: look = motion_look(s, snd, moving, pad); break;
+            case PageId::Motion: look = motion_look(s, snd, moving, hand, pad); break;
             case PageId::Chop: look = chop_look(s, slices, pad); break;
             case PageId::Record: look = record_look(s, pad); break;
             case PageId::Print: look = print_look(s, pad); break; // freeze plan F2c

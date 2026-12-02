@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/pad_bank.h"
 #include "melodee/pages/pages.h"
 #include "melodee/model/scales.h"
@@ -10,6 +11,7 @@
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/step_sounds.h"
 #include "melodee/model/slice_banks.h"
+#include "melodee/shell/slices_to_pads.h"
 #include <algorithm>
 
 namespace melodee {
@@ -57,6 +59,18 @@ void step_slice_bank(Context& c, int way) {
     c.notice(std::string("Bank ") + char('A' + bank) + ": slices " + std::to_string(first) + "-" + std::to_string(last));
 }
 
+// Chop with TO PADS' cards open: the bank the slices start in, A-H round, and the pad they go on first (the filled
+// pads skipped; shell/slices_to_pads.h).
+void step_to_pads_bank(Context& c, int way) {
+    auto& ui = c.ui;
+    const int banks = int(sampler_banks);
+    ui.to_pads_bank = uint8_t((int(ui.to_pads_bank % banks) + way % banks + banks) % banks);
+    const unsigned first = slices_first_pad(c.track().pads, ui.to_pads_bank);
+    char label[4];
+    if (first < sampler_pads) { pad_label(first, label); c.notice(std::string("Slices from ") + label); }
+    else { pad_label(ui.to_pads_bank * (sampler_pads / sampler_banks), label); c.notice(std::string("No empty pad from ") + label); }
+}
+
 // Roll on a synth: the pads an octave up or down, and the notes they now play.
 void step_octave(Context& c, int way) {
     auto& t = c.track();
@@ -80,24 +94,30 @@ void pad_bank_button(Context& c, bool pressed) {
     if (!pad_bank_tap(ui, c.now)) return; // held (for a track, a jump, a copy, or just long): no step; only a tap steps
     if (ui.shift) ui.shift_used = true;
     if (ui.page == PageId::TimeCorrect && ui.tc_groove_held && !ui.seq_held) { step_groove_bank(c, ui.shift ? -1 : 1); return; } // B2 GROOVE held
-    if (ui.seq_held || ui.page == PageId::Patterns || ui.page == PageId::Scenes) { step_pattern_bank(c, ui.shift ? -1 : 1); return; } // the patterns' bank (Seq's layer)
+    if (ui.seq_held || ui.page == PageId::Patterns || ui.page == PageId::Scenes || (ui.page == PageId::Song && stock_song())) { step_pattern_bank(c, ui.shift ? -1 : 1); return; } // the patterns' bank (Seq's layer)
     if (ui.page == PageId::Punch) { c.step_punch_bank(ui.shift ? -1 : 1); return; } // the next bank of punches
     if (ui.page == PageId::Mixer) { ui.mixer_bank = ui.mixer_bank ? 0 : 1; return; } // the tracks, or the submixes, buses, input and master
     if (ui.page == PageId::Song && !ui.song_export && !ui.jam_sheet) { song_view_all(c); return; } // issue 60: every lane, or the track's
+    if (ui.page == PageId::Chop && ui.sheet_open) { step_to_pads_bank(c, ui.shift ? -1 : 1); return; } // where TO PADS starts
     if (ui.page == PageId::Chop) { step_slice_bank(c, ui.shift ? -1 : 1); return; } // the next sixteen slices
     if (sounds_open(ui)) { sounds_bank_step(c, ui.shift ? -1 : 1); return; } // Step Edit's sounds on the pads: their bank
-    if (c.track().engine == EngineKind::Sampler || drum_pads(c.track()) || prog_pads(c.track())) { step_bank(c, ui.shift ? -1 : 1); say_bank(c); return; }
+    if (c.track().engine == EngineKind::Sampler || drum_pads(c.track()) || prog_pads(c.track())) {
+        step_bank(c, ui.shift ? -1 : 1);
+        if (!stock_controls()) say_bank(c); // the stock app shows nothing but the bank lights
+        return;
+    }
     if (ui.page == PageId::Roll) step_octave(c, ui.shift ? -1 : 1); // Roll on a synth: −/+ are its pitch
 }
 
 bool pad_bank_move(Context& c, int way) {
     auto& ui = c.ui;
-    if (!ui.pad_bank || !way) return false;
+    if (!ui.pad_bank || !way || stock_controls()) return false; // the stock app: they keep the page's jobs
     ui.pad_bank_used = true;
     if (ui.page == PageId::TimeCorrect && ui.tc_groove_held && !ui.seq_held) step_groove_bank(c, way); // B2 GROOVE held
     else if (ui.seq_held || ui.page == PageId::Patterns || ui.page == PageId::Scenes) step_pattern_bank(c, way);
     else if (ui.page == PageId::Punch) c.step_punch_bank(way);
     else if (ui.page == PageId::Mixer) ui.mixer_bank = way > 0 ? 1 : 0;
+    else if (ui.page == PageId::Chop && ui.sheet_open) step_to_pads_bank(c, way);
     else if (ui.page == PageId::Chop) step_slice_bank(c, way);
     else if (c.track().engine == EngineKind::Sampler || drum_pads(c.track()) || prog_pads(c.track())) { step_bank(c, way); say_bank(c); }
     else c.notice("Banks: kit, Drums and Prog tracks");
@@ -107,6 +127,12 @@ bool pad_bank_move(Context& c, int way) {
 bool track_pad(Context& c, unsigned pad) {
     auto& ui = c.ui;
     if (!tracks_on_pads(ui)) return false;
+    if (stock_controls() && ui.copying != UiState::Copying::Tracks) { // the stock app: pads 1-8 are banks A-H, no tracks
+        ui.pad_bank_used = true;
+        auto& t = c.track();
+        if (pad % 16 < sampler_banks && t.engine == EngineKind::Sampler) t.bank = uint8_t(pad % 16);
+        return true;
+    }
     pad %= track_count;
     if (ui.pad_bank) ui.pad_bank_used = true;
     if (ui.page == PageId::Mixer) ui.mixer_bank = 0; // the mixer shows the track picked
@@ -117,7 +143,11 @@ bool track_pad(Context& c, unsigned pad) {
         else ask(c, UiState::Ask::ClearTrack, int(pad));
         return true;
     }
-    if (ui.copying != UiState::Copying::Tracks) { c.select_track(pad); offer_new_track(c); return true; }
+    if (ui.copying != UiState::Copying::Tracks) { // an empty one: its new track cards; on the mixer only selected (Push opens them)
+        c.select_track(pad);
+        if (ui.page != PageId::Mixer) offer_new_track(c);
+        return true;
+    }
     if (ui.copy_from < 0) { // the track to move or copy
         if (!track_clearable(c.project.tracks[pad], c.patterns.at[pad])) { c.notice("Track " + std::to_string(pad + 1) + " is empty"); return true; }
         ui.copy_from = int8_t(pad);
@@ -133,6 +163,7 @@ bool track_pad(Context& c, unsigned pad) {
 }
 
 bool track_soft(Context& c, int key) {
+    if (stock_controls()) return false; // the stock app: no track move or copy; the page's keys answer
     bool moving = c.ui.moving;
     auto did = track_key(c.ui, key);
     if (did == TrackKey::Ended) c.notice(moving ? "Move off" : "Copy off");

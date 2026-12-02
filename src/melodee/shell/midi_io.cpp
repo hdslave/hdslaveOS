@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/midi_io.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/model/print.h"
 #include "melodee/model/sampler.h"
@@ -158,7 +159,7 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
     uint16_t heard = 0;
     std::array<uint8_t, track_count> own {};
     for (unsigned t = 0; t < track_count; ++t) {
-        own[t] = c.project.tracks[t].midi_channel;
+        own[t] = stock_controls() ? 0 : c.project.tracks[t].midi_channel; // the stock app: no track channels
         if (own[t] && track_hears(c.project.tracks[t].midi_in, port.driver, port.surface)) heard = uint16_t(heard | 1u << t);
     }
     juce::MidiMessage m(packet.bytes.data(), int(packet.size));
@@ -324,12 +325,16 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
             // On a synth, the note a held key plays (Scale on white keys moves it); a kit's pads as they were.
             const bool kit = c.project.tracks[t].engine == EngineKind::Sampler;
             auto sounding = [&](int k) { return !kit && c.midi_held[t].test(size_t(k)) ? int(c.midi_played[t][size_t(k)]) : k; };
+            auto press = [&](int k) { // with Seq Record on, kept as the key's PRESSURE lane (as a pad's is)
+                c.send({Type::Pressure, uint8_t(t), 0, uint16_t(sounding(k)), int16_t(value)});
+                if (!kit && c.midi_held[t].test(size_t(k))) c.record_pressure(t, sounding(k), value);
+            };
             if (m.isAftertouch()) {
                 int key = note_key(c.project.tracks[t], m.getNoteNumber());
-                if (key >= 0) c.send({Type::Pressure, uint8_t(t), 0, uint16_t(sounding(key)), int16_t(value)});
+                if (key >= 0) press(key);
             } else {
                 for (int k = 0; k < 128; ++k)
-                    if (c.midi_held[t].test(size_t(k))) c.send({Type::Pressure, uint8_t(t), 0, uint16_t(sounding(k)), int16_t(value)});
+                    if (c.midi_held[t].test(size_t(k))) press(k);
             }
         }
         return;

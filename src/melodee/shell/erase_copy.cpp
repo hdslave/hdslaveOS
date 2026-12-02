@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/erase_copy.h"
+#include "melodee/shell/motion_points.h"
 #include "melodee/shell/delete_jobs.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/pages/pages.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/mod_jobs.h"
+#include "melodee/shell/motion_cursor.h"
 #include "melodee/shell/note_copy.h"
 #include "melodee/shell/pad_bank.h"
 #include "melodee/shell/record_place.h"
@@ -64,7 +66,7 @@ void ask_clear_track(Context& c) {
 bool erase_tap(Context& c) {
     auto& ui = c.ui;
     if (ui.ask != UiState::Ask::None || ui.name.open() || ui.exit_open || ui.seq_held || ui.pad_bank || ui.mute_mode()) return false;
-    if (c.plugin_screen_key(ScreenKey::Erase)) return true; // a plug-in's own page that takes Erase (melodee_screen.h)
+    if (c.plugin_screen_key(ScreenKey::Erase)) return true; // a plug-in's own page that takes Erase (sample_screen.h)
     unsigned t = ui.track % track_count;
     switch (ui.page) {
     case PageId::Roll: return !ui.sheet_open && roll_erase(c);
@@ -95,6 +97,7 @@ bool erase_tap(Context& c) {
     case PageId::Chop: return erase_slice(c);
     case PageId::LayersPage: c.layer_clear(); return true;
     case PageId::ModPage: mod_remove(c); return true;
+    case PageId::Motion: return motion_point_erase(c); // the point under the cursor (shell/motion_cursor.h), drawing or not
     case PageId::Project: return project_erase(c);
     case PageId::Samples: // the trim sheet up: both its ends back; else the file goes from the card
         if (c.ui.browse.up()) { c.browse_erase(-1); return true; }
@@ -204,9 +207,10 @@ bool erase_selected_pad(Context& c) {
 // little ahead of it (live_erase_tick) so a note the frame would reach is not heard. Let go of either, it stops.
 void Context::live_erase_press(unsigned pad, unsigned kit) {
     pad %= 16;
+    live_motion_erase_cancel(); // on Motion, Erase was held for this pad's notes, not for the lane in hand's points
     const unsigned t = ui.track % track_count, p = track().pattern % pattern_count;
-    if (live_erase.pads && (live_erase.track != t || live_erase.pattern != p)) live_erase_end();
-    if (!live_erase.pads) {
+    if ((live_erase.pads || live_erase.motion >= 0) && (live_erase.track != t || live_erase.pattern != p)) live_erase_end();
+    if (!live_erase.pads && live_erase.motion < 0) { // a pass going on (Motion's lane) keeps its edit: one undo for both
         live_erase = {};
         live_erase.track = uint8_t(t); live_erase.pattern = uint8_t(p);
         if (!in_take(t, p)) live_erase.edit = std::make_unique<Edit>(begin_edit("Erase notes", t, int(p), false));
@@ -221,22 +225,62 @@ void Context::live_erase_press(unsigned pad, unsigned kit) {
     live_erase_tick();
 }
 
+// Erase down on Motion while playing: the lane in hand's points go from where the press was heard on, as the playhead
+// passes them (Motion pick 2026-11-29, as held pads' notes go). Let go, it stops: one undo.
+bool Context::live_motion_erase_press() {
+    if (!host.playing()) return false;
+    const int lane = motion_hand_lane(project, ui, pattern());
+    if (lane < 0) return false;
+    const unsigned t = ui.track % track_count, p = track().pattern % pattern_count;
+    if (live_erase.pads || live_erase.motion >= 0) live_erase_end();
+    live_erase = {};
+    live_erase.track = uint8_t(t); live_erase.pattern = uint8_t(p);
+    live_erase.motion = lane;
+    if (!in_take(t, p)) live_erase.edit = std::make_unique<Edit>(begin_edit("Erase motion", t, int(p), false));
+    const int position = host.position_of(t);
+    live_erase.from = position < 0 ? -1 : int(wrap_tick(position, patterns.at[t][p].length));
+    ui.motion_erase_from = live_erase.from;
+    notice("Erase " + lane_name(track(), lane, &project));
+    live_erase_tick();
+    return true;
+}
+
+// Erase held for Erase + K, not for a pass: what the pass took of the lane in hand so far goes back (outside a take,
+// where the edit still holds the pattern as it was), and the pass ends with nothing kept of it.
+void Context::live_motion_erase_cancel() {
+    auto& le = live_erase;
+    if (le.motion < 0) return;
+    if (le.edit && le.edit->pattern_before) {
+        auto& p = patterns.at[le.track][le.pattern];
+        const unsigned param = lane_param(le.motion), pad = lane_pad(le.motion) % sampler_pads;
+        p.clear_lane(param, pad);
+        for (const auto& m : le.edit->pattern_before->motion)
+            if (m.on(param, pad)) p.write_motion(m);
+        sync_pattern(le.track, le.pattern);
+    }
+    le.motion = -1;
+    ui.motion_erase_from = -1;
+    if (!le.pads) le = {};
+}
+
 void Context::live_erase_release(unsigned pad) {
     if (!(live_erase.pads & 1u << (pad % 16))) return;
     live_erase.pads = uint16_t(live_erase.pads & ~(1u << (pad % 16)));
-    if (!live_erase.pads) live_erase_end();
+    if (!live_erase.pads && live_erase.motion < 0) live_erase_end();
 }
 
 void Context::live_erase_end() {
     auto edit = std::move(live_erase.edit);
     live_erase.pads = 0;
+    live_erase.motion = -1;
+    ui.motion_erase_from = -1;
     if (edit) commit_edit(std::move(*edit));
     else if (live_erase.found) dirty = true; // part of the take
 }
 
 void Context::live_erase_tick() {
     auto& le = live_erase;
-    if (!le.pads) return;
+    if (!le.pads && le.motion < 0) return;
     if (!ui.erase || !host.playing() || ui.track % track_count != le.track || track().pattern % pattern_count != le.pattern) {
         live_erase_end();
         return;
@@ -259,7 +303,14 @@ void Context::live_erase_tick() {
     };
     auto before = p.events.size();
     p.events.erase(std::remove_if(p.events.begin(), p.events.end(), [&](const Event& e) { return held(e.key) && passed(e.tick); }), p.events.end());
-    if (p.events.size() == before) return;
+    bool gone = p.events.size() != before;
+    if (le.motion >= 0) { // Motion's lane in hand: its points (locks too) where the playhead passed
+        const unsigned param = lane_param(le.motion), pad = lane_pad(le.motion) % sampler_pads;
+        const auto points = p.motion.size();
+        p.motion.erase(std::remove_if(p.motion.begin(), p.motion.end(), [&](const MotionPoint& m) { return m.on(param, pad) && passed(m.tick); }), p.motion.end());
+        gone = gone || p.motion.size() != points;
+    }
+    if (!gone) return;
     le.found = true;
     sync_pattern(le.track, le.pattern);
 }

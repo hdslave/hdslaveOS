@@ -166,7 +166,7 @@ void draw(Paint& p, const Snapshot& s) {
     }
     if (s.ui.fx_panel && plugin_screen_shown(s)) { // the plug-in's full page under the hub's keys
         frame_keys(p, s, keys);
-        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::header_y));
+        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::height) - float(s.plugin_picture->height));
         return;
     }
     frame(p, s, keys, h);

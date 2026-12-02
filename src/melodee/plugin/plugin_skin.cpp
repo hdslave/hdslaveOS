@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/plugin/plugin_skin.h"
+#include "melodee/shell/app_profile.h"
 #include <fstream>
 #include <map>
 
@@ -75,8 +76,20 @@ std::shared_ptr<const PluginSkin> load_skin(const SkinSpec& spec, const fs::path
         }
         return out;
     };
-    for (const auto& [name, from] : spec.pages) skin->pages.push_back({name, page(from)});
-    if (spec.has_strip) { skin->has_strip = true; skin->strip = page(spec.strip); }
+    // Only skin pages drawn for this app's areas (sample_host::skin_page_fits; shell/app_profile.h): another size is
+    // the plug-in's pages, and problems.txt says why.
+    const int page_rows = app_profile().plugin_page_rows, strip_rows = app_profile().plugin_strip_rows;
+    auto fits = [&](const SkinPageSpec& from, bool strip, const std::string& name) {
+        const int rows = strip ? strip_rows : page_rows;
+        if (sample_host::skin_page_fits(from, strip, 320, rows)) return true;
+        const int w = from.width ? from.width : 320, h = from.height ? from.height : strip ? sample_host::skin_strip_height : sample_host::skin_page_height;
+        problems.push_back("skin " + (strip ? std::string("strip") : "page \"" + name + "\"") + " is drawn for " + std::to_string(w)
+                           + " x " + std::to_string(h) + ", not 320 x " + std::to_string(rows));
+        return false;
+    };
+    for (const auto& [name, from] : spec.pages)
+        if (fits(from, false, name)) skin->pages.push_back({name, page(from)});
+    if (spec.has_strip && fits(spec.strip, true, "")) { skin->has_strip = true; skin->strip = page(spec.strip); }
     if (!spec.font.empty()) {
         std::error_code e;
         fs::path at = folder / spec.font;

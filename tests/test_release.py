@@ -65,6 +65,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("autorun/melodee/licenses/LICENSE-AGPL-3.0.txt", files)
         self.assertIn(b"section 7", files["autorun/melodee/licenses/NOTICE.txt"])
         self.assertIn(b"MIT License", files["autorun/melodee/licenses/ellic-core-LICENSE.txt"])
+        self.assertIn(b"MIT License", files["autorun/melodee/licenses/sample-plugin-sdk-LICENSE.txt"])
 
     def test_the_stem_separator_ships_in_a_folder_of_its_own(self):
         files = self.collect()

@@ -7,7 +7,27 @@
 BASE_SRC := base/src
 TARGET := build/melodee
 APP_SOURCES := $(wildcard src/*.cpp src/*/*.cpp src/*/*/*.cpp)
+# An app built from Melodee's code in its own repository (sample-purist), with
+# this repository as a submodule: its Makefile runs make here with APP_DIR (its
+# checkout) and APP_NAME. Its src/*.cpp and src/*/*.cpp take the place of
+# src/main.cpp, built into build/obj/app/; the binary is
+# $(APP_DIR)/build/$(APP_NAME). Unset, the build is Melodee's.
+ifdef APP_DIR
+APP_NAME ?= app
+TARGET := $(APP_DIR)/build/$(APP_NAME)
+APP_SOURCES := $(filter-out src/main.cpp,$(APP_SOURCES))
+APP_OWN := $(wildcard $(APP_DIR)/src/*.cpp $(APP_DIR)/src/*/*.cpp)
+endif
 include base/base.mk
+ifdef APP_DIR
+APP_OWN_OBJECTS := $(patsubst $(APP_DIR)/src/%.cpp,build/obj/app/%.o,$(APP_OWN))
+OBJECTS += $(APP_OWN_OBJECTS)
+$(TARGET): $(APP_OWN_OBJECTS)
+build/obj/app/%.o: $(APP_DIR)/src/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) -I$(APP_DIR)/src $(CXXFLAGS) -Wall -Wextra -Werror -c $< -o $@
+-include $(APP_OWN_OBJECTS:.o=.d)
+endif
 
 # The core's objects sit beside Melodee's own in build/obj/melodee/, as
 # when they lived in src/ (layout test: no file in both).
@@ -25,6 +45,17 @@ build/obj/%.o: core/src/%.cpp
 STALE := $(shell grep -lsE '(^|[ :])src/[^ ]*\.cpp' $(CORE_OBJECTS:.o=.d))
 $(foreach d,$(STALE),$(shell rm -f $(d) $(d:.d=.o)))
 -include $(CORE_OBJECTS:.o=.d)
+
+# The plug-in SDK's host library (sdk/sample-plugin-sdk/host/src: the companion screens' process and sessions), built
+# as Melodee's own sources.
+SDK_SOURCES := $(wildcard sdk/sample-plugin-sdk/host/src/*.cpp)
+SDK_OBJECTS := $(patsubst sdk/sample-plugin-sdk/host/src/%.cpp,build/obj/sample_host/%.o,$(SDK_SOURCES))
+OBJECTS += $(SDK_OBJECTS)
+$(TARGET): $(SDK_OBJECTS)
+build/obj/sample_host/%.o: sdk/sample-plugin-sdk/host/src/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wall -Wextra -Werror -c $< -o $@
+-include $(SDK_OBJECTS:.o=.d)
 
 # The version shown on the Credits page and used to compare updates
 # (shell/update.cpp): ./release.sh passes its VERSION, build.sh passes git
@@ -72,12 +103,13 @@ build/obj/melodee/shell/sample_decode.o: CPPFLAGS += $(FORMAT_FLAGS)
 # Plug-ins (docs/MELODEE.md, Plug-ins): JUCE's headless plug-in hosting with
 # VST3 and LV2 (lilv and its libraries, bundled in JUCE; VST2, CLAP and the
 # armv7 bridge are Melodee's own, src/melodee/plugin/; CLAP's headers from
-# build/deps/clap, src/melodee/dependencies.py; the plug-in screen header,
-# sdk/melodee-screen, MIT), and
+# build/deps/clap, src/melodee/dependencies.py; plug-in screens and companion
+# screens from the plug-in SDK, sdk/sample-plugin-sdk, MIT), and
 # the support pack (GUI stubs, the bridge and its armhf runtime) linked into
 # the binary. The pack needs Melodee's build image (tools/plugin_support/Dockerfile).
 HOSTING := $(JUCE)/juce_audio_processors_headless
-CPPFLAGS += -DJUCE_PLUGINHOST_VST3=1 -DJUCE_PLUGINHOST_LV2=1 -I$(HOSTING)/format_types/VST3_SDK -Ibuild/deps/clap/include -Isdk/melodee-screen
+CPPFLAGS += -DJUCE_PLUGINHOST_VST3=1 -DJUCE_PLUGINHOST_LV2=1 -I$(HOSTING)/format_types/VST3_SDK -Ibuild/deps/clap/include \
+	-Isdk/sample-plugin-sdk/include -Isdk/sample-plugin-sdk/host/include
 LV2_SDK := $(HOSTING)/format_types/LV2_SDK
 LV2_INCLUDES := $(addprefix -I$(LV2_SDK),/ /lv2 /serd /sord /sord/src /sratom /lilv /lilv/src)
 PLUGIN_OBJECTS := build/obj/juce_audio_processors_headless.o build/obj/juce_audio_processors_headless_lv2_libs.o build/obj/plugin_support_pack.o
@@ -89,7 +121,7 @@ build/obj/juce_audio_processors_headless.o build/obj/juce_audio_processors_headl
 	$(CXX) $(CPPFLAGS) $(LV2_INCLUDES) $(CXXFLAGS) -w -c $< -o $@
 build/plugin-support.pack: tools/plugin_support/build.py tools/plugin_support/make_stubs.py tools/plugin_support/Dockerfile \
         src/melodee/plugin/bridge32/vst2_bridge32.cpp src/melodee/plugin/vst2_abi.h src/melodee/plugin/vst2_bridge_protocol.h \
-        sdk/melodee-screen/melodee_screen.h
+        src/melodee/plugin/screen_ids.h sdk/sample-plugin-sdk/include/sample_screen.h sdk/sample-plugin-sdk/host/include/sample_host/screen.h
 	python3 tools/plugin_support/build.py build/plugin-support $@
 build/obj/plugin_support_pack.o: src/melodee/plugin/bridge32/support_pack.S build/plugin-support.pack
 	@mkdir -p build/obj

@@ -10,7 +10,7 @@
 # hdslaveOS name does not draw).
 set -euo pipefail
 cd "$(dirname "$0")"
-[ -f base/base.mk ] && [ -f core/core.mk ] || git submodule update --init
+[ -f base/base.mk ] && [ -f core/core.mk ] && [ -f sdk/sample-plugin-sdk/include/sample_screen.h ] || git submodule update --init
 # The version the Credits page shows: ./release.sh names it, else git describe.
 MELODEE_VERSION=$(printf %s "${MELODEE_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}" | tr -cd 'A-Za-z0-9._+-')
 export MELODEE_VERSION

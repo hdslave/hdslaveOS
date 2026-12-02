@@ -112,6 +112,7 @@ Reply WebApp::handle(const Request& request, const Body& body) {
     const bool get = request.method == "GET" || request.method == "HEAD";
     if (get && request.path == "/status") return status();
     if (get && request.path == "/plugins") return plugins();
+    if (get && request.path == "/mirror") return mirror();
     if (request.method == "POST" && request.path == "/update") return upload_update(request, body);
     if (request.method == "POST" && request.path == "/plugin") return upload_plugin(request, body);
     if (request.method == "POST" && request.path == "/plugin/delete") return delete_plugin(request);
@@ -134,6 +135,18 @@ Reply WebApp::status() {
         + ",\"error\":" + json_text(update_error_text(UpdateError(f.error)))
         + ",\"card_free\":" + std::to_string(f.card_free) + ",\"card_total\":" + std::to_string(f.card_total) + "}";
     return {200, "application/json; charset=utf-8", out};
+}
+
+Reply WebApp::mirror() {
+    const std::string head = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Screen Mirror</title>"
+                             "<link rel=\"stylesheet\" href=\"/app.css\">";
+    if (uint16_t at = current().mirror_port) {
+        const std::string port = std::to_string(at);
+        return {200, "text/html; charset=utf-8", head + "<script>location.replace('//' + location.hostname + ':" + port + "/')</script>"
+                "</head><body><main><p><a href=\"http://192.168.155.1:" + port + "/\">Screen Mirror</a></p></main></body></html>"};
+    }
+    return {200, "text/html; charset=utf-8", head + "</head><body><main><p>Screen Mirror is off. On the MPC: Settings, SCREEN, "
+            "Screen mirror On.</p></main></body></html>"};
 }
 
 Reply WebApp::plugins() {

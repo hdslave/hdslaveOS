@@ -14,27 +14,52 @@ namespace {
 unsigned face_in_use = 0; // Settings > SCREEN > Font (use_face())
 bool tight = false;       // an outline face's letters closed up a little, for a string a hair too wide (Paint::narrow_for)
 
+// An app's own typeface (use_app_face()): when set, every string is drawn in it, whatever use_face() says.
+struct AppFace {
+    std::vector<FaceFile> files; // one variable font, or the four weights
+    float scale = 1, tracking = 0;
+    bool set() const { return !files.empty(); }
+} app_face;
+
+// The four weights of a variable font, cloned from its wght axis.
+void load_weights(std::array<juce::Typeface::Ptr, 4>& out, const unsigned char* data, size_t size, const char* name) {
+    auto base = juce::Typeface::createSystemTypefaceFor(data, size);
+    if (!base) throw std::runtime_error(std::string("Cannot load the embedded font ") + name);
+    const float weights[] {400, 500, 600, 700};
+    for (size_t n = 0; n < out.size(); ++n) {
+        juce::FontVariableSetting setting {"wght", weights[n]};
+        auto face = base->cloneWithVariableSettings(juce::Span<const juce::FontVariableSetting>(&setting, 1));
+        out[n] = face ? face : base;
+    }
+}
+
 // One typeface per weight, cloned from a face's variable wght axis; each face
 // loaded on first use.
 const std::array<juce::Typeface::Ptr, 4>& typefaces() {
     // Never freed: JUCE's own glyph caches, torn down at exit after this, still point at the typefaces.
+    if (app_face.set()) {
+        static auto& own = *new std::array<juce::Typeface::Ptr, 4>;
+        if (!own[0] && app_face.files.size() == 1) {
+            load_weights(own, app_face.files[0].data, app_face.files[0].size, "of the app");
+        } else if (!own[0]) {
+            for (size_t n = 0; n < own.size(); ++n) {
+                const auto& file = app_face.files[std::min(n, app_face.files.size() - 1)];
+                own[n] = juce::Typeface::createSystemTypefaceFor(file.data, file.size);
+                if (!own[n]) throw std::runtime_error("Cannot load the embedded font of the app");
+            }
+        }
+        return own;
+    }
     static auto& loaded = *new std::array<std::array<juce::Typeface::Ptr, 4>, face_data.size()>;
     auto& out = loaded[face_in_use];
     if (!out[0]) {
         const auto& data = face_data[face_in_use];
-        auto base = juce::Typeface::createSystemTypefaceFor(data.start, size_t(data.end - data.start));
-        if (!base) throw std::runtime_error(std::string("Cannot load the embedded font ") + faces[face_in_use].name);
-        const float weights[] {400, 500, 600, 700};
-        for (size_t n = 0; n < out.size(); ++n) {
-            juce::FontVariableSetting setting {"wght", weights[n]};
-            auto face = base->cloneWithVariableSettings(juce::Span<const juce::FontVariableSetting>(&setting, 1));
-            out[n] = face ? face : base;
-        }
+        load_weights(out, data.start, size_t(data.end - data.start), faces[face_in_use].name);
     }
     return out;
 }
 
-bool pixel_face() { return faces[face_in_use].em > 0; }
+bool pixel_face() { return !app_face.set() && faces[face_in_use].em > 0; }
 
 // A pixel face's size: the whole multiple of its grid whose capitals come
 // nearest Rubik's (0.7 em) at `size`, never under 1x.
@@ -48,6 +73,15 @@ juce::Font make_font(float size, Weight weight, bool caps) {
     // about 1.185 em for Rubik); capitals get type::caps_tracking. A pixel
     // face keeps its own one-pixel spacing, which tracking would smear.
     if (pixel_face()) return juce::Font(juce::FontOptions(typefaces()[size_t(weight)]).withPointHeight(pixel_size(size)));
+    if (app_face.set()) { // the app's face: its own scale and spacing, the kerning factor a share of its own height
+        auto options = juce::FontOptions(typefaces()[size_t(weight)]).withPointHeight(size * app_face.scale);
+        float tracking = app_face.tracking + (caps ? type::caps_tracking : 0) - (tight ? 0.04f : 0);
+        if (tracking != 0) {
+            const float height = juce::Font(juce::FontOptions(typefaces()[0]).withPointHeight(100)).getHeight() / 100;
+            options = options.withKerningFactor(tracking / height);
+        }
+        return juce::Font(options);
+    }
     auto options = juce::FontOptions(typefaces()[size_t(weight)]).withPointHeight(size * faces[face_in_use].scale);
     float tracking = (caps ? type::caps_tracking : 0) - (tight ? 0.04f : 0);
     if (tracking != 0) options = options.withKerningFactor(tracking / 1.185f);
@@ -156,6 +190,7 @@ const juce::GlyphArrangement& cached_layout(const juce::String& value, float siz
 } // namespace
 
 void use_face(unsigned face) { face_in_use = face % face_choices; }
+void use_app_face(std::vector<FaceFile> files, float scale, float tracking) { app_face = {std::move(files), scale, tracking}; }
 unsigned face_count() { return face_choices; }
 const char* face_name(unsigned face) { return faces[face % faces.size()].name; }
 
@@ -179,9 +214,9 @@ unsigned Paint::narrow_for(const juce::String& value, const Text& style, float w
     unsigned was = face_in_use;
     tight = false;
     if (width(value, style) <= w + 0.5f) return was;
-    int narrow = faces[face_in_use].narrow;
+    int narrow = app_face.set() ? -1 : faces[face_in_use].narrow;
     if (narrow >= 0) face_in_use = unsigned(narrow);
-    else if (face_in_use != 0 && faces[face_in_use].em == 0) tight = true;
+    else if ((face_in_use != 0 || app_face.set()) && !pixel_face()) tight = true;
     return was;
 }
 

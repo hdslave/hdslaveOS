@@ -46,7 +46,7 @@ namespace {
 using namespace ui;
 
 // A door's rows, as many as it needs: past list_rows they scroll.
-constexpr unsigned door_max = 12;
+constexpr unsigned door_max = 13; // SCREEN: 12 rows with hdslaveOS's Dim after and Display refresh
 struct Door { Icon icon; const char* name; std::array<int8_t, door_max> rows; };
 constexpr int8_t none = -1;
 #define ROWS(...) {__VA_ARGS__, none}
@@ -56,12 +56,12 @@ const std::array<Door, 8> doors {{
     {Icon::Pattern, "SEQ", ROWS(Settings::RecQuantize, Settings::SeqFollow, Settings::NotePreview, Settings::MuteKind, Settings::MuteQuantize, Settings::SeqPads,
                             Settings::DoubleSeq, Settings::CaptureBars, Settings::CaptureQuantize, Settings::Autosave,
                             Settings::FindMovedRow)}, // hdslaveOS: find moved files
-    {Icon::Knob, "KNOBS", ROWS(Settings::KnobTakeover, Settings::KnobFxTakeover, Settings::FaderTakeover)},
-    {Icon::Screen, "SCREEN", ROWS(Settings::Palette, Settings::Font, Settings::Screen, Settings::DimAfter, Settings::ScreensaverRow, Settings::Refresh,
-                                  Settings::PlaceBarRow, Settings::PluginSkins, Settings::Mirror, Settings::MirrorSize, Settings::MirrorRate)},
+    {Icon::Knob, "KNOBS", ROWS(Settings::KnobTakeover, Settings::KnobFxTakeover, Settings::FaderTakeover, Settings::FaderLock)},
+    {Icon::Screen, "SCREEN", ROWS(Settings::Palette, Settings::Font, Settings::Screen, Settings::DimAfter, Settings::ScreensaverRow, Settings::ScreensaverArt,
+                                  Settings::Refresh, Settings::PlaceBarRow, Settings::PluginSkins, Settings::Mirror, Settings::MirrorSize, Settings::MirrorRate)},
     {Icon::Speaker, "AUDIO", ROWS(Settings::SampleRate, Settings::AudioBuffer, Settings::UsbVolume, Settings::UsbOut, Settings::UsbDirect, Settings::DirectLevel,
                                   Settings::FileSharingRow, Settings::CpuSpeed)},
-    {Icon::Mic, "SAMPLING", ROWS(Settings::RecallGrabRow, Settings::RecallGap, Settings::RecallTrimEnd, Settings::TakeAutoEnd, Settings::AutoEndAfter,
+    {Icon::Mic, "SAMPLING", ROWS(Settings::RecallLength, Settings::RecallGrabRow, Settings::RecallGap, Settings::RecallTrimEnd, Settings::TakeAutoEnd, Settings::AutoEndAfter,
                                  Settings::SilenceBelow)},
     {Icon::Din, "MIDI", {none}},  // MIDI Config's own page
     {Icon::Info, "ABOUT", {none}}, // the About page
@@ -73,7 +73,7 @@ void trouble(Paint& p, float right, float cy, unsigned count);
 // Screen Mirror, under SCREEN's rows while it is on: how it goes (the runtime's state). Amber when it waits on the card or failed, and
 // IN USE (a lock) while a change made in the rows waits for the computer to close the camera (never unplugged under
 // an app showing it); the size offered only when a JPEG size fell back to 640 x 480 (no JPEG encoder), else the row
-// above says it.
+// above says it. Over the network (firmware 1.4, no webcam) it names the page instead: melodee.local/mirror.
 void mirror_line(Paint& p, const Snapshot& s, float x, float y, float w) {
     float cy = y + list_row_h / 2, right = x + w - 9;
     auto state = MirrorState(s.mirror_state);
@@ -92,6 +92,13 @@ void mirror_line(Paint& p, const Snapshot& s, float x, float y, float w) {
     Icon glyph = s.mirror_held ? Icon::Lock : trouble_now ? Icon::Warn : Icon::Laptop;
     icon(p, glyph, x + 10, cy - 7, 14, trouble_now || s.mirror_held ? colour::amber : colour::sec, 1.4f);
     p.text(word, x + 30, y, 120, list_row_h, caps_text(c));
+    if (s.mirror_network && (state == MirrorState::Waiting || state == MirrorState::Streaming)) { // where a browser, OBS or VLC finds it
+        auto style = plain(colour::sec, type::body, Weight::SemiBold);
+        juce::String where = "melodee.local/mirror";
+        float ww = p.width(where, style);
+        p.text(where, right - ww, y, ww + 1, list_row_h, style);
+        return;
+    }
     if (state == MirrorState::Off || state == MirrorState::Failed || !s.mirror_fallback) return;
     juce::String size = juce::String(s.mirror_width) + " x " + juce::String(s.mirror_height);
     auto style = plain(colour::amber, type::body, Weight::SemiBold);

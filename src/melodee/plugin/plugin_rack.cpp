@@ -4,7 +4,7 @@
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/plugin/clap_instance.h"
-#include "melodee/plugin/companion_host.h"
+#include <sample_host/companion_host.h>
 #include "melodee/plugin/companion_package.h"
 #include "melodee/plugin/companion_screen.h"
 #include "melodee/plugin/idle_gate.h"
@@ -23,7 +23,7 @@
 #include "melodee/plugin/xpl_preset.h"
 #include "melodee/shell/file_finder.h"
 #include <juce_audio_processors_headless/juce_audio_processors_headless.h>
-#include <melodee_screen.h>
+#include "melodee/plugin/screen_ids.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -245,13 +245,14 @@ bool hidden(const juce::AudioProcessorParameter& p) {
 }
 
 // Where a plug-in's own page file is (docs/PLUGIN_PAGES.md): in its VST3 bundle's Resources, its LV2 bundle or MPC
-// plug-in folder, else beside its .clap or .so as <name>.melodee-pages.json.
-fs::path package_page_file(const PluginFile& file) {
+// plug-in folder, else beside its .clap or .so as <name>.sample-pages.json. `base`: "sample-pages" (the plug-in
+// SDK's name) or "melodee-pages" (Melodee's earlier one).
+fs::path package_page_file(const PluginFile& file, const std::string& base) {
     fs::path at(file.path);
     std::error_code e;
-    if (file.format == PluginFormat::Vst3) return at / "Contents" / "Resources" / "melodee-pages.json";
-    if (fs::is_directory(at, e)) return at / "melodee-pages.json";
-    return at.parent_path() / (at.stem().string() + ".melodee-pages.json");
+    if (file.format == PluginFormat::Vst3) return at / "Contents" / "Resources" / (base + ".json");
+    if (fs::is_directory(at, e)) return at / (base + ".json");
+    return at.parent_path() / (at.stem().string() + "." + base + ".json");
 }
 
 std::string text_of(const fs::path& file, size_t most) {
@@ -310,8 +311,9 @@ std::vector<PluginPage> file_pages(juce::AudioPluginInstance& instance, ClapInst
         for (const auto& path : found)
             if (auto pages = use(text_of(path, 64 << 10), path.filename().string(), true, path.parent_path()); !pages.empty()) return pages;
     }
-    if (auto own = package_page_file(file); !text_of(own, 64 << 10).empty())
-        if (auto pages = use(text_of(own, 64 << 10), own.string(), true, own.parent_path()); !pages.empty()) return pages;
+    for (const char* base : {"sample-pages", "melodee-pages"})
+        if (auto own = package_page_file(file, base); !text_of(own, 64 << 10).empty())
+            if (auto pages = use(text_of(own, 64 << 10), own.string(), true, own.parent_path()); !pages.empty()) return pages;
     for (const char* json : page_library)
         if (auto pages = use(json, "", false, {}); !pages.empty()) return pages;
     return {};
@@ -2139,7 +2141,7 @@ void PluginRack::write_screen_problems(const std::string& top) {
     screen_problems_written = text;
 }
 
-// A companion screen for a plug-in just opened that has no screen of its own (sdk/melodee-screen/melodee_companion.h):
+// A companion screen for a plug-in just opened that has no screen of its own (sdk/sample-plugin-sdk/include/sample_companion.h):
 // each folder in the card's Melodee/Plugin Screens with a screen.json, checked against the plug-in. The one that fits
 // (not one that stopped earlier this run) gets a copy of its library in the plug-in's RAM stage (the card is mounted
 // noexec) and becomes its screen; several that fit: none, and problems.txt says which. Rack's thread.
@@ -2245,7 +2247,7 @@ void PluginRack::restart(PluginHandle* handle) {
     }
 }
 
-// --- A plug-in's own screen (plugin/plugin_screen.h, sdk/melodee-screen/melodee_screen.h) ---
+// --- A plug-in's own screen (plugin/plugin_screen.h, sdk/sample-plugin-sdk/include/sample_screen.h) ---
 
 void PluginRack::screen_view(const ScreenView& view) {
     bool poke = false;
@@ -2295,12 +2297,13 @@ void PluginRack::screen_run() {
     using std::chrono::milliseconds;
     constexpr milliseconds gap {16}, tick {16}, missing {100}, rest {500};
     const auto start = Clock::now();
-    std::vector<uint32_t> canvas(size_t(picture_width) * picture_page_rows, 0);
+    std::vector<uint32_t> canvas(size_t(picture_width) * picture_rows_most, 0);
     std::array<std::shared_ptr<ScreenPicture>, 3> pool {};
     std::deque<std::pair<unsigned, ScreenInput>> inputs;
     const PluginHandle* drawn = nullptr;
     unsigned drawn_entry = no_plugin;
     uint8_t drawn_area = 0;
+    uint16_t drawn_rows = 0;
     uint32_t serial = 0;
     bool whole = true, owed = false, ask_controls = false;
     Clock::time_point last = start - std::chrono::seconds(1);
@@ -2364,16 +2367,16 @@ void PluginRack::screen_run() {
             return true;
         };
         if (stopped()) { drawn = nullptr; wait = missing; continue; }
-        if (h != drawn || view.entry != drawn_entry || view.area != drawn_area) {
-            drawn = h; drawn_entry = view.entry; drawn_area = view.area;
+        if (h != drawn || view.entry != drawn_entry || view.area != drawn_area || view.rows != drawn_rows) {
+            drawn = h; drawn_entry = view.entry; drawn_area = view.area; drawn_rows = view.rows;
             whole = owed = ask_controls = true;
         }
         if (source->takeRedraw()) owed = true;
         while (!inputs.empty()) {
             const auto& in = inputs.front().second;
-            static_assert(uint32_t(ScreenKey::Mute) == MELODEE_SCREEN_MUTE && uint32_t(ScreenKey::Erase) == MELODEE_SCREEN_ERASE
-                          && screen_key_mute == MELODEE_SCREEN_KEY_MUTE && screen_key_erase == MELODEE_SCREEN_KEY_ERASE);
-            melodee_screen_input_t raw {uint32_t(in.key), in.value, in.shift ? 1u : 0u};
+            static_assert(uint32_t(ScreenKey::Mute) == SAMPLE_SCREEN_MUTE && uint32_t(ScreenKey::Erase) == SAMPLE_SCREEN_ERASE
+                          && screen_key_mute == SAMPLE_SCREEN_KEY_MUTE && screen_key_erase == SAMPLE_SCREEN_KEY_ERASE);
+            sample_screen_input_t raw {uint32_t(in.key), in.value, in.shift ? 1u : 0u};
             bool used = false;
             if (!source->screenInput(raw, used)) break; // busy: the next tick
             inputs.pop_front();
@@ -2384,9 +2387,9 @@ void PluginRack::screen_run() {
         if (owed && now - last < gap) {
             wait = std::chrono::duration_cast<milliseconds>(gap - (now - last)) + milliseconds(1);
         } else if (owed) {
-            const unsigned height = view.area ? picture_strip_rows : picture_page_rows;
+            const unsigned height = std::clamp<unsigned>(view.rows, 1, picture_rows_most);
             if (whole) std::fill(canvas.begin(), canvas.end(), 0u);
-            melodee_screen_frame_t frame {};
+            sample_screen_frame_t frame {};
             frame.pixels = canvas.data();
             frame.width = picture_width;
             frame.height = height;

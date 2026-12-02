@@ -9,6 +9,8 @@ namespace melodee {
 void repeat_button(Context& c, bool pressed) {
     auto& ui = c.ui;
     auto& t = c.track();
+    // The stock app: no Note Repeat on Sequence mode and Step Edit (its light stays off there).
+    if (stock_sequencer() && (ui.page == PageId::Scenes || ui.page == PageId::StepEdit) && !t.repeat && pressed) return;
     if (pressed) {
         if (ui.shift) ui.shift_used = true; // nothing printed for Shift + Note Repeat: it acts as Note Repeat
         bool was = t.repeat;

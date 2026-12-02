@@ -18,10 +18,13 @@
 // - A Track source (or Resample) on Record: the tapped pad is the take's;
 //   from then until it ends the pads play the instrument (record_key), and
 //   a Free take ends on its own after the Settings page's quiet stretch.
-// - Audio Recall (Shift + Sample Record): the ring's last 25 s onto the next
-//   empty pad, cut as the Settings page says (recall_bounds), written by the
-//   service thread.
+// - Audio Recall (Shift + Sample Record): the ring's last stretch (Settings'
+//   Recall length, 25 s to 4 min) onto the next empty pad, cut as the
+//   Settings page says (recall_bounds), written by the service thread. With
+//   Resample chosen the ring keeps the mix, also while an audio track's input
+//   takes the engine's source (its Monitor puts that input in the mix).
 #include "melodee/engine/engine_host.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/model/scales.h"
 #include "melodee/shell/audio_monitor.h"
 #include "melodee/shell/midi_track_jobs.h"
@@ -74,7 +77,7 @@ bool arm_take(Context& c, unsigned kit) {
     // Free: the take ends on its own after a quiet stretch, where the Settings page says so for this source.
     const auto& sp = c.ui.settings.sampling;
     Command quiet {Type::RecordAutoEnd, 0, 0, 0, int16_t(sp.silence_db())};
-    if (in.length == rec_free && sp.auto_ends(in.source))
+    if (in.length == rec_free && sp.auto_ends(in.source) && !stock_record()) // the stock app's take runs until stopped
         quiet.position = uint32_t(SamplingPrefs::end_seconds[sp.end_after % SamplingPrefs::end_count] * float(dsp::model_rate));
     c.send(quiet);
     c.send(source_command(in));
@@ -82,6 +85,8 @@ bool arm_take(Context& c, unsigned kit) {
     arm.position = in.source == InputSource::Track ? source : c.ui.track; // Seq: the source track's pattern
     c.send(arm);
     bool cued = in.length == rec_seq && c.host.playing();
+    c.ui.rec_cued = cued;
+    if (stock_record()) return true; // the page shows it waiting
     c.notice(pad_text(cued ? "Next loop, to" : in.at_once() ? "Recording to" : "Waiting, to", kit));
     return true;
 }
@@ -89,6 +94,11 @@ bool arm_take(Context& c, unsigned kit) {
 
 void Context::set_input_source(InputSource source, unsigned track) {
     if (host_recording()) { notice("Source stays while recording"); return; }
+    if (stock_record()) { // the stock app keeps Monitor as it is for the mic (the speaker goes quiet while it is heard)
+        ui.settings.input.source = source;
+        input_changed();
+        return;
+    }
     Monitor monitor_was = ui.settings.input.monitor;
     ui.settings.input.set_source(source, !(input && input->jack_out())); // the speaker in use: Monitor off for the mic
     ui.settings.input.track = uint8_t(track % track_count);
@@ -103,6 +113,7 @@ void Context::set_input_tap(bool post) {
 }
 
 bool Context::record_keys() const {
+    if (stock_record()) return false; // the stock app's pads cut the take and end it, whatever the source
     const auto& in = ui.settings.input;
     if (ui.page != PageId::Record || !internal_source(in.source)) return false;
     if (ui.rec_slot < 0 || ui.rec_track != ui.track) return false;
@@ -162,12 +173,22 @@ void Context::record_pad(unsigned kit) {
     auto state = host.recorder().state();
     if (state == State::Idle && ui.rec_slot < 0) { arm_take(*this, kit); return; }
     if (ui.rec_pad < 0) return;
-    if (state == State::Armed || state == State::Cued) { // the pad again: at once
-        if (kit == unsigned(ui.rec_pad)) send({Type::RecordNow});
+    if (state == State::Armed || state == State::Cued) { // the pad again: at once (the stock app: it stops waiting)
+        if (kit == unsigned(ui.rec_pad) && stock_record()) send({Type::RecordStop});
+        else if (kit == unsigned(ui.rec_pad)) send({Type::RecordNow});
         else notice(pad_text("Recording to", unsigned(ui.rec_pad)));
         return;
     }
     if (state != State::Recording) return; // saving
+    if (stock_record()) { // the stock app: the pad in hand (cut to last) ends it; any other pad, one cut to before too, cuts
+        const unsigned in_hand = ui.rec_chops ? ui.rec_chop_pad[ui.rec_chops - 1] : unsigned(ui.rec_pad);
+        if (kit == in_hand) { send({Type::RecordStop}); return; }
+        if (ui.track != ui.rec_track || ui.rec_chops >= UiState::rec_chop_capacity) return;
+        ui.rec_chop_pad[ui.rec_chops] = uint8_t(kit);
+        ui.rec_chop_at[ui.rec_chops] = host.recorder().frames();
+        ++ui.rec_chops;
+        return;
+    }
     if (kit == unsigned(ui.rec_pad)) { send({Type::RecordStop}); return; } // the pad again: done, still here
     if (ui.track != ui.rec_track) { notice("Cut: the take's track"); return; }
     for (unsigned n = 0; n < ui.rec_chops; ++n) if (ui.rec_chop_pad[n] == kit) return; // cut there already
@@ -205,7 +226,7 @@ void Context::audio_recall() {
     if (t.engine != EngineKind::Sampler) { notice("Audio Recall: kit tracks"); return; }
     if (!library) return;
     if (host.recall().filled() < host.recall().rate() / 100) { notice("Audio Recall: nothing yet"); return; }
-    int kit = next_empty_pad(t.last_pad);
+    int kit = next_empty_pad(stock_record() ? sampler_pads - 1 : t.last_pad); // the stock app: the first empty pad from A01
     if (kit < 0) { notice("No empty pad"); return; }
     int slot = hold_file("RECALL", ui.track, kit, 1);
     if (slot < 0) { notice("Audio Recall: samples full"); return; }
@@ -215,7 +236,9 @@ void Context::audio_recall() {
     options.gap = SamplingPrefs::gap_seconds[sp.gap % SamplingPrefs::gap_count];
     options.trim_end = sp.trim_end;
     options.silence = sp.silence_level();
+    if (stock_record()) { options.grab = uint8_t(RecallGrab::Whole); options.trim_end = false; } // the stock app's: 25 s, untouched
     if (!library->recall(unsigned(slot), options)) { drop_file(slot); notice("Audio Recall: busy"); return; }
+    if (stock_record()) { notice(pad_text("Recalled into", unsigned(kit))); return; } // its pop-up's words
     notice(pad_text("Audio Recall to", unsigned(kit)));
 }
 
@@ -247,6 +270,12 @@ void Context::record_tick(uint32_t at) {
         send({Type::Monitor, 0, 0, 0, int16_t(monitoring)});
         monitor_sent = monitoring; monitor_known = true;
     }
+    // Audio Recall's ring: the mix while Input Config says Resample, whatever source an audio track's input takes; the
+    // source itself while the auto sampler has it (it reads the ring, so its length is not changed under it then).
+    // The ring for a new length is made by the service thread.
+    const bool recall_mix = ui.settings.input.source == InputSource::Resample && autosample_source < 0;
+    if (recall_mix_sent != int(recall_mix)) { send({Type::RecallMix, 0, 0, 0, int16_t(recall_mix)}); recall_mix_sent = int(recall_mix); }
+    if (library && autosample_source < 0) library->recall_length(stock_record() ? SamplingPrefs::recall_lengths[0] : ui.settings.sampling.recall_seconds());
     // Loops on a hardware input of their own: routed too, heard as Monitor says (the mic quiets the speaker then).
     if (loop_monitor_sent != int(in.monitor)) { send({Type::LoopMonitor, 0, 0, 0, int16_t(in.monitor)}); loop_monitor_sent = int(in.monitor); }
     unsigned loops = loop_input_needs(project.looper), midi_needs = midi_input_needs(project); // roadmap P4 (M5): MIDI tracks' inputs too

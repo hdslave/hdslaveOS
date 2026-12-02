@@ -9,6 +9,7 @@
 // columns the edge moved change, so the panel sends a sliver a frame.
 #include "melodee/pages/page.h"
 #include "melodee/shell/place_bar.h"
+#include "melodee/ui/app_look.h"
 #include <cmath>
 
 namespace melodee {
@@ -27,6 +28,7 @@ juce::Colour tone_colour(PlaceBar::Tone t) {
 } // namespace
 
 void draw_place_bar(Paint& p, const Snapshot& s) {
+    if (app_look().soft_keys) return; // an app with a key row of its own (ui/app_look.h) shows the place its own way
     const PlaceBar bar = place_bar_of(s);
     bool top = !s.ui.settings.place_bottom;
     constexpr int x0 = zone::pad, w = zone::width - 2 * zone::pad, h = 2, gap = 2;

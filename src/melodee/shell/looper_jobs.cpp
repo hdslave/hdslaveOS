@@ -160,7 +160,7 @@ void loop_press(Context& c, bool pressed) {
         return;
     }
     ui.loop_down = c.now; ui.loop_held = true; ui.loop_grip = false;
-    ui.loop_on_song = ui.page == PageId::Song && !ui.song_export;
+    ui.loop_on_song = ui.page == PageId::Song && !ui.song_export && !stock_song();
 }
 
 bool loop_held_pad(Context& c, unsigned pad, bool down) {

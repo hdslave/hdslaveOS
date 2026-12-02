@@ -20,6 +20,9 @@
 // held for them; files_landed() puts them on their pads once they are in.
 // Melodee writes only to the card: Trim and Extract go to Samples/Edits;
 // without a card they stay in memory for the session.
+#include "melodee/engine/engine_host.h"
+#include "melodee/engine/sampler.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/card_paths.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/files_view.h"
@@ -28,6 +31,8 @@
 #include "melodee/shell/sample_lists.h"
 #include "melodee/shell/browse_trim.h"
 #include "melodee/shell/history.h"
+#include "melodee/shell/project_store.h"
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <cstring>
@@ -85,6 +90,12 @@ void Context::drop_file(int slot) {
     for (auto& p : pending_files) if (p.slot == slot) p = PendingFile {};
 }
 
+PadSound Context::empty_pad(unsigned t, unsigned pad) const {
+    t %= track_count; pad %= sampler_pads;
+    if (stock_empty && stock_empty->known[t][pad] && !project.tracks[t].pads[pad].used()) return stock_empty->pad[t][pad];
+    return PadSound {};
+}
+
 int Context::next_empty_pad(unsigned after) const {
     const auto& t = project.tracks[ui.track % track_count];
     for (unsigned k = 1; k <= sampler_pads; ++k) {
@@ -120,6 +131,7 @@ void Context::trim_sample() {
 }
 
 void Context::extract_slice() {
+    if (stock_sample_mode()) { stock_extract(); return; } // into the temp project's folder, as the stock app's
     auto& t = track();
     const auto& sl = ui.slices;
     uint32_t frames = ui.chop_sample < sample_slots ? project.samples[ui.chop_sample].frames : 0;
@@ -146,6 +158,11 @@ void Context::save_sample_as(const std::string& name, unsigned track_at, unsigne
     const auto& t = project.tracks[track_at % track_count];
     const auto& pad = t.pads[pad_at % sampler_pads];
     if (t.engine != EngineKind::Sampler || !pad.used() || !library) { notice("Save Sample: no sample"); return; }
+    if (stock_record()) { // the stock app's: <place>/Samples/User (SampleLibrary::make), the page under it as it was
+        if (!save_sample_internal && library->root().empty()) { notice("Save Sample: no card"); return; }
+        if (!library->write(job(SampleJob::Kind::Save, pad.sample, -1, pad.start, pad.end, name, save_sample_internal ? "I" : "E"))) notice("Save Sample: busy");
+        return;
+    }
     if (library->root().empty()) { notice("Save Sample: no card"); return; }
     if (!library->write(job(SampleJob::Kind::Save, pad.sample, -1, pad.start, pad.end, name, ""))) { notice("Save Sample: busy"); return; }
     notice("Saving " + name);
@@ -201,7 +218,7 @@ void Context::load_file(const std::string& path, const std::string& name, bool n
         sound.start = sound.end = sound.loop_start = 0;
         sound.loop_lock = true;
         sound.gain = 0; sound.own_tempo = 0; sound.beats = 0;
-    } else sound = PadSound {};
+    } else sound = empty_pad(ui.track, unsigned(kit)); // Melodee's new pad; an MPC project's: what its instrument holds
     if (sound.sample != uint16_t(slot)) edit.pad_after.trims.clear(); // round 3: another file's zones are not these
     sound.sample = uint16_t(slot);
     if (start || end) { sound.start = start; sound.end = end; sound.loop_start = start; } // the trim sheet's (shell/browse_trim.h)
@@ -269,14 +286,18 @@ void Context::files_landed() {
             }
     }
     SampleLibrary::BankBytes bank_bytes;
-    while (library->take_bank(bank_bytes)) { // Load Bank: the file asked for last, onto the bank in view
+    while (library->take_bank(bank_bytes)) { // Load Bank: the file asked for last, onto the bank in view; several banks: LOAD KIT
         if (bank_bytes.path != bank_from) continue;
         bank_from.clear();
         auto name = std::filesystem::path(bank_bytes.path).stem().string();
-        BankFile bank;
+        auto set = std::make_unique<BankSet>();
         if (!bank_bytes.error.empty()) notice("Load Bank: " + bank_bytes.error);
-        else if (!melodee::load_bank(bank_bytes.bytes, bank)) notice("Load Bank: not a bank file");
-        else { samples_on_card_now(bank, library->card()); load_bank(bank, name); } // saved on another card: this one's files
+        else if (!melodee::load_banks(bank_bytes.bytes, *set)) notice("Load Bank: not a bank file");
+        else {
+            for (auto& e : set->banks) samples_on_card_now(e.bank, library->card()); // saved on another card: this one's files
+            if (set->banks.size() == 1) load_bank(set->banks[0].bank, name);
+            else load_bank_set(std::move(set), name);
+        }
     }
     stems_landed(); // a sample's four stems together (shell/stems_jobs.cpp)
     flatten_landed(); // a flattened pad's file (shell/flatten_jobs.cpp)
@@ -302,7 +323,9 @@ void Context::files_landed() {
             edit.pad = int16_t(kit);
             edit.pad_before = pad_state(t, kit);
             edit.pad_after = edit.pad_before;
-            edit.pad_after.sound = PadSound {};
+            // The stock app's Recall: the empty pad's instrument values kept (stock_record).
+            const bool recall = stock_record() && loaded.name.rfind("RESAMPLE", 0) != 0 && loaded.name.find(" Loop") == std::string::npos;
+            edit.pad_after.sound = recall && !t.pads[kit].used() ? empty_pad(was.track, kit) : PadSound {};
             edit.pad_after.sound.sample = uint16_t(was.slot);
             edit.what = pad_text(loaded.name.rfind("RESAMPLE", 0) == 0 ? "Resample to" : loaded.name.find(" Loop") != std::string::npos ? "Commit to"
                                  : "Audio Recall to", kit);
@@ -334,7 +357,8 @@ void Context::files_landed() {
             edit.what = pad_text("Extract to", unsigned(kit));
         }
         restore_pad(was.track, unsigned(edit.pad), edit.pad_after);
-        notice(was.trim ? pad_text("Trimmed", unsigned(edit.pad)) : edit.what);
+        if (!(stock_record() && edit.what.rfind("Audio Recall to", 0) == 0)) // the stock app's Recall said so as it began
+            notice(was.trim ? pad_text("Trimmed", unsigned(edit.pad)) : edit.what);
         if (was.land == 1) send_pad(was.track, unsigned(edit.pad));
         edits.push(std::move(edit));
     }
@@ -359,8 +383,15 @@ void Context::take_landed(unsigned t, unsigned kit, unsigned slot, const LoadedS
         pad %= sampler_pads;
         edit.pads_before.emplace_back(uint8_t(pad), pad_state(track, pad));
         auto& sound = track.pads[pad];
-        sound = PadSound {};
-        sound.sample = uint16_t(slot); sound.start = start; sound.end = end;
+        if (stock_record()) { // the stock app's take keeps the pad's values (an empty pad its instrument's); a cut take's pads in mute group 1
+            PadSound kept = sound.used() ? sound : empty_pad(t, pad);
+            kept.sample = uint16_t(slot); kept.start = start; kept.end = end; kept.loop_start = start;
+            if (cuts) kept.group = 1;
+            sound = kept;
+        } else {
+            sound = PadSound {};
+            sound.sample = uint16_t(slot); sound.start = start; sound.end = end;
+        }
         send_pad(t, pad);
         edit.pads_after.emplace_back(uint8_t(pad), pad_state(track, pad));
     };
@@ -382,6 +413,31 @@ void Context::take_landed(unsigned t, unsigned kit, unsigned slot, const LoadedS
     if (ui.rec_slot == int(slot)) { ui.rec_slot = ui.rec_pad = -1; ui.rec_chops = 0; }
     edits.push(std::move(edit));
     dirty = true;
+    // The stock app's Seq take made while playing: a note for its pad at the sequence's start (velocity 127, 4 ticks),
+    // so it plays from the next time round; here it plays at once too, as the stock app's take is heard as it ends.
+    if (stock_record() && ui.rec_cued) {
+        ui.rec_cued = false;
+        auto& p = patterns.at[t % track_count][track.pattern % pattern_count];
+        Event e;
+        e.tick = 0; e.length = 4; e.key = uint8_t(sampler_first_note + kit % sampler_pads); e.velocity = 127;
+        if (p.add(e)) sync_pattern(t % track_count, track.pattern % pattern_count);
+        // Heard from where the pattern is now (the take landed a moment after the loop came round): the pad's sound
+        // from that far into it, through the audition voice at the pad's own values.
+        const int at = host.playing() ? host.position_of(t % track_count) : -1;
+        const auto& pad = track.pads[kit % sampler_pads];
+        if (at >= 0 && host.tempo_now()) {
+            const double frames = double(at) * 44100.0 * 60.0 / (host.tempo_now() / 10.0) / ticks_per_quarter;
+            const uint32_t end = pad.end ? pad.end : loaded.frames;
+            const uint32_t from = pad.start + uint32_t(frames);
+            if (from < end) {
+                Command a {Command::Type::Audition, uint8_t(t % track_count), 0, uint16_t(kit % sampler_pads + 1), 127};
+                a.pad.sample = uint16_t(slot); a.pad.start = from; a.pad.end = pad.end; a.pad.level = 100;
+                send(a);
+            }
+        }
+        return;
+    }
+    if (stock_record()) return; // the stock app shows nothing
     notice(placed ? pad_text("Take on", kit) + ", " + std::to_string(placed) + (placed == 1 ? " cut" : " cuts") : pad_text("Take on", kit));
 }
 
@@ -504,11 +560,17 @@ void Context::browse_tick(uint32_t ms) {
     const auto h = browse_handles(project, b);
     if (!ui.settings.preview || !h.frames) return; // B3 off: nothing heard
     const auto [from, to] = browse_heard(h, b.focus);
-    Command a {Command::Type::Audition, ui.track, 0, 0, int16_t(ui.audition_velocity)};
+    Command a {Command::Type::Audition, ui.track, 0, 0, int16_t(stock_browser() ? 127 : ui.audition_velocity)};
     a.pad.sample = uint16_t(b.slot); a.pad.start = from; a.pad.end = to;
-    a.pad.level = ui.settings.preview_level; // the fader's, on Samples
+    a.pad.level = stock_browser() ? stock_preview_level() : ui.settings.preview_level; // the fader's, on Samples
     send(a);
     previewing = ui.track;
+}
+
+uint8_t Context::stock_preview_level() const {
+    const double v = ui.preview_volume < 0 ? 0.7079457843841379 : ui.preview_volume / 100.0;
+    const double kit = kit_fraction(project.tracks[ui.track % track_count]);
+    return level_of_volume(std::min(1.0, kit > 0 ? v / std::sqrt(kit) : v)); // the kit's straight gain taken back out
 }
 
 void Context::browser_tick() {
@@ -546,9 +608,9 @@ void Context::browser_tick() {
     previews_seen = arrived;
     const auto& files = files_shown().files;
     if (!here || !ui.settings.preview || ui.files_cursor >= files.size() || files[ui.files_cursor].path != library->previewed()) return;
-    Command a {Command::Type::Audition, ui.track, 0, 0, int16_t(ui.audition_velocity)};
+    Command a {Command::Type::Audition, ui.track, 0, 0, int16_t(stock_browser() ? 127 : ui.audition_velocity)};
     a.pad.sample = uint16_t(preview_slot); a.pad.start = 0; a.pad.end = 0;
-    a.pad.level = ui.settings.preview_level; // the fader's, on Samples
+    a.pad.level = stock_browser() ? stock_preview_level() : ui.settings.preview_level; // the fader's, on Samples
     send(a);
     previewing = ui.track;
 }

@@ -17,6 +17,7 @@
 #include "melodee/shell/pad_bank.h"
 #include "melodee/shell/seq_layer.h"
 #include "melodee/shell/update.h"
+#include "melodee/ui/app_look.h"
 #include "melodee/ui/widgets.h"
 #include <algorithm>
 #include <cstring>
@@ -86,7 +87,8 @@ void draw_overlays(Paint& p, const Snapshot& s) {
     draw_notice(p, s); // over the fader's line: a copy in hand or what an undo did comes first
     if (!sheet && s.ui.menu && s.ui.ask == UiState::Ask::None) draw_menu(p, s); // the MENU over the page (shell/menu.h)
     else if (!sheet && s.ui.history && s.ui.ask == UiState::Ask::None) draw_history(p, s); // the undo list (shell/history_list.h)
-    else if (!sheet && !tracks && !seq && !sound && s.ui.ask == UiState::Ask::None && !s.ui.shift && s.now - s.ui.key_list_at < key_list_ms) draw_key_list(p, s);
+    else if (!sheet && !tracks && !seq && !sound && s.ui.ask == UiState::Ask::None && !s.ui.shift && s.now - s.ui.key_list_at < key_list_ms
+             && !app_look().soft_keys) draw_key_list(p, s); // an app's own key row shows a key's pages its own way (ui/app_look.h)
     if (s.ui.name.open()) draw_name_sheet(p, s);
     if (s.ui.exit_open) draw_exit_sheet(p, s);
     else if (s.ui.shift && !s.ui.shift_used && !s.ui.name.open()) draw_shift_layer(p, s);
@@ -148,6 +150,7 @@ void draw_shift_layer(Paint& p, const Snapshot& s) {
 // notices go. A filled chip once the fader has the value, hollow until it
 // reaches it (takeover). The Fader page says it on the page.
 void draw_fader_header(Paint& p, const Snapshot& s) {
+    if (app_look().header) return; // an app with a header row of its own (ui/app_look.h) has no line for it there
     if (!fader_moved(s) || fader_card(s) >= 0) return;
     auto shown = fader_shown(s);
     auto c = colour_of(s);
@@ -187,6 +190,7 @@ void draw_key_list(Paint& p, const Snapshot& s) {
 }
 
 void draw_notice(Paint& p, const Snapshot& s) {
+    if (app_look().header) return; // an app with a header row of its own (ui/app_look.h) shows notices its own way
     juce::String text;
     bool copying = s.ui.copying != UiState::Copying::Off, timed = false;
     if (!copying && s.ui.captured_at && s.now - s.ui.captured_at < 3000) { // Capture (capture C): what landed, and the undo keys
@@ -228,7 +232,13 @@ void draw_notice(Paint& p, const Snapshot& s) {
     }
     p.fill(0, zone::header_y, zone::width, zone::header_h, colour::bg);
     Header h = header_of(s);
-    h.left.push_back(chip(text.toUpperCase(), copying ? colour_of(s) : colour::text));
+    // The header shows two chips: the first state chip and the notice. The state chip is left out when the notice
+    // needs its room, and a notice longer than the row breaks onto more lines (Header).
+    if (h.left.size() > 1) h.left.erase(h.left.begin() + 1, h.left.end());
+    for (auto& it : h.left) it.spare = true;
+    auto said = chip(text.toUpperCase(), copying ? colour_of(s) : colour::text);
+    said.wraps = true;
+    h.left.push_back(said);
     auto tag = tag_of(s, s.ui.track);
     if (timed) { tag.engine = {}; tag.text = {}; } // its number alone: notices one after another (a run of program
     h.right.push_back(tag);                        // changes, each name its own width) never move it

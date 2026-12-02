@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // The wheel after a pot, as the MPC's encoder takes the parameter a knob
 // turned last: on Trim and Chop it moves the handle in focus (start, end,
-// loop point; a slice's start or end) by a 1024th of the view on screen, so
+// loop point; a slice's start or end) by a 1024th of the view on screen (on
+// Trim, a hundredth under app_profile.h stock_trim_wheel, as the stock app), so
 // zoomed all the way in (shell/zoom_view.h) a detent is one frame; spun fast,
 // up to 64 times that a detent (wheel_gain), so a quick turn still travels. With Zero
 // Snap on, a Chop cut steps to the next zero crossing the way it turns,
 // never back to the one it left. Past the view's edge the view goes along.
 #include "melodee/shell/context.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/sample_library.h"
 #include "melodee/shell/zoom_view.h"
 #include "melodee/shell/browse_trim.h"
@@ -42,10 +44,14 @@ void Context::fine_edit(const Binding& b, int delta) {
         auto h = trim_handles(project, ui);
         if (!h.frames) return;
         uint32_t last = h.end > h.start ? h.end - 1 : h.start;
-        int64_t step = int64_t(fine_step(trim_view(project, ui))) * steps;
+        const FrameView view = trim_view(project, ui);
+        int64_t step = app_profile().stock_trim_wheel ? int64_t(stock_trim_step(view)) * delta // the stock app's, no spin gain
+                                                      : int64_t(fine_step(view)) * steps;
         if (b.kind == K::PadStart) { exact.min = 0; exact.max = int(last); }
         if (b.kind == K::PadEnd) { exact.min = int(h.start + 1); exact.max = int(h.frames); }
-        if (b.kind == K::PadLoopPoint) { exact.min = int(h.start); exact.max = int(std::max(h.start + 1, last)); }
+        const auto& track = project.tracks[ui.track % track_count];
+        const bool together = stock_sample_mode() && track.pads[track.last_pad % sampler_pads].loop_lock; // Loop moves Start
+        if (b.kind == K::PadLoopPoint) { exact.min = together ? 0 : int(h.start); exact.max = int(std::max(h.start + 1, last)); }
         int64_t at = int64_t(h.at(ui.trim_focus % 3)) + step;
         apply(exact, int(std::clamp<int64_t>(at, exact.min, exact.max)));
         return;

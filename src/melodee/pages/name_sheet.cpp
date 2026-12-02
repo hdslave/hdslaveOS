@@ -13,12 +13,14 @@
 #include "melodee/engine/engine_info.h"
 #include "melodee/pages/common.h"
 #include "melodee/pages/page.h"
+#include "melodee/ui/app_look.h"
 #include <iterator>
 
 namespace melodee {
 using namespace ui;
 
 void draw_name_sheet(Paint& p, const Snapshot& s) {
+    if (app_look().name_sheet && app_look().name_sheet(p, s)) return; // an app's own (ui/app_look.h)
     const auto& e = s.ui.name;
     // What it was opened for (NameEntry: track, bank, scene), not what is in hand now: that is what Done saves.
     const auto& target = s.project.tracks[e.track % track_count];
@@ -36,7 +38,13 @@ void draw_name_sheet(Paint& p, const Snapshot& s) {
     case NameTarget::PluginPreset: what = "SAVE PRESET"; break;
     case NameTarget::Sound: what = "SAVE SOUND " + juce::String::fromUTF8("\xc2\xb7 ") + engine_info(target.engine).name; break;
     case NameTarget::Sample: what = "SAVE SAMPLE"; break;
-    case NameTarget::Bank: what = "SAVE BANK " + juce::String::fromUTF8("\xc2\xb7 ") + juce::String::charToString(juce::juce_wchar('A' + e.bank % sampler_banks)); break;
+    case NameTarget::Bank: { // the banks picked on the SAVE BANK sheet; with none, the bank it was opened on
+        const uint8_t picked = s.ui.kit_sheet.save ? s.ui.kit_sheet.picked() : uint8_t(1u << e.bank % sampler_banks);
+        juce::String letters;
+        for (unsigned b = 0; b < sampler_banks; ++b) if (picked >> b & 1) letters += juce::String::charToString(juce::juce_wchar('A' + b));
+        what = (letters.length() > 1 ? "SAVE BANKS " : "SAVE BANK ") + juce::String::fromUTF8("\xc2\xb7 ") + letters;
+        break;
+    }
     case NameTarget::Mixdown: { // what Song's Export makes (the wheel's choice)
         static const char* const made[] {"AUDIO MIXDOWN", "AUDIO MIXDOWN", "AUDIO MIXDOWN", "STEMS", "MIDI FILE", "MPC 3 PROJECT", "ABLETON LIVE SET"};
         static_assert(std::size(made) == export_kinds::count);

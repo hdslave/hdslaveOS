@@ -13,7 +13,8 @@ namespace melodee::crash_log {
 
 // The handlers, once, as the app starts (before its threads, so each inherits the mask).
 void install();
-// Where reports go: the card's Melodee/Crashes (created now); empty: stderr only. Any thread.
+// Where reports go: Crashes in the app's own folder on the card (Melodee/Crashes; shell/app_profile.h card_folder),
+// created now; empty: stderr only. Any thread.
 void set_folder(const std::string& folder);
 // One line of what happened lately (a press and the page it was on), kept in a ring the report ends with. Any
 // thread; never blocks. `key` non-zero: a note with the same key as the one before replaces it (a pot turning).

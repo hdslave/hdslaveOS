@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/tools.h"
 #include "melodee/plugin/clap_instance.h"
-#include "melodee/plugin/companion_host.h"
+#include "melodee/shell/app_profile.h"
+#include <sample_host/companion_host.h>
 #include "melodee/plugin/companion_screen.h"
 #include "melodee/plugin/vst2_instance.h"
 #include "melodee/plugin/plugin_pages.h"
@@ -27,6 +28,8 @@
 #include "melodee/model/project_file.h"
 #include "melodee/shell/pad_bank.h"
 #include "melodee/shell/sample_library.h"
+#include "melodee/shell/packs.h"
+#include "melodee/ui/covers.h"
 #include "melodee/shell/seq_layer.h"
 #include "melodee/shell/step_lane.h"
 #include "melodee/engine/auto_probe.h"
@@ -50,7 +53,7 @@
 #include "drivers/usb_audio.h"
 #include "runtime/screen.h"
 #include "runtime/util.h"
-#include <melodee_screen.h>
+#include "melodee/plugin/screen_ids.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -489,7 +492,7 @@ void roll_bass(Shell& shell, Snapshot& s, unsigned step, uint8_t key) {
 }
 
 // Motion on the kit: pad A09's level and tune recorded over pattern 1, and
-// A01's level (not shown: A09 is the last pad hit).
+// A01's level (listed first: every pad's lanes show, pad by pad).
 void pad_motion_kit(Shell& shell, Snapshot& s) {
     s.ui.page = PageId::Motion; s.ui.track = 3; s.playing = true; s.position = 9 * sixteenth_ticks; s.ui.recording = true;
     auto& t = s.project.tracks[3];
@@ -897,11 +900,11 @@ void plugin_panel(Snapshot& s, unsigned entry, const char* name, const char* for
     s.ui.plugin_row[entry] = panel.row;
 }
 
-// The example skin (docs/examples/plugin-skin, Melodee Poly) on the panel's page, bound as the rack binds it: each
+// The example skin (sdk/sample-plugin-sdk/examples/page-skin, Melodee Poly) on the panel's page, bound as the rack binds it: each
 // control's parameter is the window's parameter of that name. The preview runs from the repository's top.
 void skin_panel(Snapshot& s) {
     auto& panel = s.ui.plugin_panel;
-    std::ifstream in("docs/examples/plugin-skin/melodee-pages.json");
+    std::ifstream in("sdk/sample-plugin-sdk/examples/page-skin/sample-pages.json");
     std::string text((std::istreambuf_iterator<char>(in)), {});
     PageFile file;
     std::string why;
@@ -910,7 +913,7 @@ void skin_panel(Snapshot& s) {
     std::vector<int> shown;
     for (unsigned k = 0; k < panel.window.size(); ++k) { names.push_back(panel.window[k].name); ids.push_back(std::to_string(k)); if (panel.window[k].used) shown.push_back(int(k)); }
     std::vector<std::string> problems;
-    s.plugin_skin = load_skin(file.skin, "docs/examples/plugin-skin", shown, names, ids, problems);
+    s.plugin_skin = load_skin(file.skin, "sdk/sample-plugin-sdk/examples/page-skin", shown, names, ids, problems);
     if (!s.plugin_skin) return;
     for (size_t n = 0; n < s.plugin_skin->pages.size(); ++n) {
         if (s.plugin_skin->pages[n].first != panel.page_name) continue;
@@ -951,6 +954,70 @@ void on_stage(Snapshot& s, unsigned track, StageKind kind) {
 }
 // Track 4 as a KEYGROUP track on Stage's `kind`: the .exs choir (or the break as one WAV across the keys) on its one
 // sound, pad 1.
+// Covers for the previews (ui/covers.h): made-up packs on a made-up card, each cover drawn here (rings and a word),
+// so no real expansion's art is in the guide's pictures.
+constexpr const char* demo_expansions = "/media/card/Samples/Expansions";
+juce::Image made_cover(uint32_t ground, uint32_t ink, const char* word) {
+    juce::Image image(juce::Image::ARGB, 512, 512, true);
+    juce::Graphics g(image);
+    g.fillAll(juce::Colour(ground));
+    g.setColour(juce::Colour(ink));
+    for (int r = 0; r < 7; ++r) {
+        const float radius = 40.0f + float(r) * 30.0f;
+        g.drawEllipse(330 - radius, 200 - radius, 2 * radius, 2 * radius, 9);
+    }
+    g.setColour(juce::Colour(0xfff6f2ea));
+    g.setFont(juce::FontOptions(88.0f, juce::Font::bold));
+    g.drawText(word, 36, 330, 450, 150, juce::Justification::bottomLeft);
+    return image;
+}
+std::string demo_pack(const char* name) { return std::string(demo_expansions) + "/" + name; }
+void demo_covers() {
+    using packs::Pack;
+    auto pack = [](const char* name, const char* maker, unsigned kits, unsigned keygroups, bool art) {
+        Pack p;
+        p.pack = true; p.title = name; p.maker = maker; p.kits = kits; p.keygroups = keygroups;
+        if (art) p.art = {demo_pack(name) + "/cover.jpg", {}};
+        packs::put(demo_pack(name), p);
+        return p;
+    };
+    pack("Dust Kits", "Demo Sounds", 3, 0, true);
+    pack("Field Drums", "", 2, 0, false);
+    const Pack organs = pack("Velvet Organs Vol. 2", "Demo Sounds", 0, 6, true);
+    pack("Tape Keys", "Demo Sounds", 1, 4, true);
+    ui::put_cover(demo_pack("Dust Kits"), made_cover(0xff2b2420, 0xffe0703c, "DUST"));
+    ui::put_cover(demo_pack("Velvet Organs Vol. 2"), made_cover(0xff1f2a3a, 0xff6fb3c9, "VELVET"));
+    ui::put_cover(demo_pack("Tape Keys"), made_cover(0xff332a3d, 0xffd9b24a, "TAPE"));
+    // An .xpn not installed yet, on the card's Samples folder.
+    Pack zip = organs;
+    zip.art = {"/media/card/Samples/Velvet Organs Vol 2.xpn", "cover.jpg"};
+    packs::put("/media/card/Samples/Velvet Organs Vol 2.xpn", zip);
+    ui::put_cover("/media/card/Samples/Velvet Organs Vol 2.xpn", made_cover(0xff1f2a3a, 0xff6fb3c9, "VELVET"));
+    // Files from them (RECENT, LOAD KIT, ZONES): each takes its pack's cover.
+    auto file = [](const std::string& path, const char* pack_name, uint32_t ground, uint32_t ink, const char* word) {
+        Pack p;
+        p.art = {demo_pack(pack_name) + "/cover.jpg", {}};
+        packs::put(path, p);
+        ui::put_cover(path, made_cover(ground, ink, word));
+    };
+    file(demo_pack("Dust Kits") + "/Kit-Dust Heavy.xpm", "Dust Kits", 0xff2b2420, 0xffe0703c, "DUST");
+    file(demo_pack("Velvet Organs Vol. 2") + "/Organ-Velvet Combo.xty", "Velvet Organs Vol. 2", 0xff1f2a3a, 0xff6fb3c9, "VELVET");
+    file(demo_pack("Tape Keys") + "/Keys-Tape Rhodes.xpm", "Tape Keys", 0xff332a3d, 0xffd9b24a, "TAPE");
+}
+// The Samples browser in the Expansions folder (mock 1C): Dust Kits, Field Drums (no art: its monogram), Velvet
+// Organs, Tape Keys; the cursor on `at`.
+void expansions_scene(Snapshot& s, unsigned at) {
+    s.ui.page = PageId::Samples; s.ui.track = 3; s.sample_root = "/media/card/Samples";
+    s.files_folder = demo_expansions; s.files_top = false;
+    for (auto name : {"Dust Kits", "Field Drums", "Velvet Organs Vol. 2", "Tape Keys"}) {
+        SampleFile f;
+        f.path = demo_pack(name); f.name = juce::String(name).toUpperCase().toStdString(); f.folder = true;
+        s.files.push_back(f);
+    }
+    s.ui.files_count = uint16_t(s.files.size()); s.ui.files_cursor = uint16_t(at);
+    s.ui.turning = 0; s.ui.turned_at = s.now;
+}
+
 void keygroup_scene(Snapshot& s, StageKind kind, bool wav = false) {
     auto& t = s.project.tracks[3];
     t.engine = EngineKind::Keygroup;
@@ -967,7 +1034,7 @@ void keygroup_scene(Snapshot& s, StageKind kind, bool wav = false) {
 // A stand-in plug-in's own picture for the previews (plugin/plugin_screen.h), drawn here with JUCE as a plug-in would
 // draw its own: its name, a wave and three knobs in its own colours, so the pages around it can be seen.
 ScreenPicturePtr preview_screen(unsigned entry, uint8_t area) {
-    const int w = int(picture_width), h = int(area ? picture_strip_rows : picture_page_rows);
+    const int w = int(picture_width), h = int(area ? app_profile().plugin_strip_rows : app_profile().plugin_page_rows);
     juce::Image image(juce::Image::ARGB, w, h, true);
     {
         juce::Graphics g(image);
@@ -1357,7 +1424,7 @@ const Preview previews[] {
     {"plugineditfilter", [](Shell&, Snapshot& s) { plugin_track(s, PluginStatus::Ready, 1); }}, // a page with a filter: its curve
     {"plugineditenv", [](Shell&, Snapshot& s) { plugin_track(s, PluginStatus::Ready, 2); }},    // a page with an envelope
     {"plugineditvalue", [](Shell&, Snapshot& s) { plugin_track(s, PluginStatus::Ready, 3); }},  // a page file's large values
-    {"pluginskin", [](Shell&, Snapshot& s) { // the example skin's FILTER page (docs/examples/plugin-skin), K1 turning
+    {"pluginskin", [](Shell&, Snapshot& s) { // the example skin's FILTER page (sdk/sample-plugin-sdk/examples/page-skin), K1 turning
          plugin_track(s, PluginStatus::Ready, 1); skin_panel(s); s.ui.turning = 0; s.ui.turned_at = s.now;
      }},
     {"pluginskinenv", [](Shell&, Snapshot& s) { plugin_track(s, PluginStatus::Ready, 2); skin_panel(s); }}, // its AMP ENV page
@@ -1963,6 +2030,67 @@ const Preview previews[] {
          }
          s.ui.files_count = uint16_t(s.files.size()); s.ui.turning = 1; s.ui.turned_at = s.now;
      }},
+    {"samplesexpansions", [](Shell&, Snapshot& s) { expansions_scene(s, 2); }}, // 1C: a cover at a time
+    {"samplesexpansionsnoart", [](Shell&, Snapshot& s) { expansions_scene(s, 1); }}, // 6A: no picture, its monogram
+    {"samplesexpansion", [](Shell&, Snapshot& s) { // 2B: inside an expansion, its cover's band over the list
+         s.ui.page = PageId::Samples; s.ui.track = 3; s.sample_root = "/media/card/Samples";
+         s.files_folder = demo_pack("Velvet Organs Vol. 2"); s.files_top = false;
+         for (auto name : {"Organ-Velvet Combo", "Organ-Velvet Drawbar", "Organ-Velvet Gospel", "Organ-Velvet Jazz", "Organ-Velvet Percussive", "Organ-Velvet Tonewheel"}) {
+             SampleFile f;
+             f.path = s.files_folder + "/" + name + ".xty"; f.name = juce::String(name).toUpperCase().toStdString(); f.instrument = true;
+             s.files.push_back(f);
+         }
+         s.ui.files_count = uint16_t(s.files.size()); s.ui.files_cursor = 1;
+     }},
+    {"sampleslongnames", [](Shell&, Snapshot& s) { // a long folder name on a kit track (the pad chip makes room) and long file names, whole
+         s.ui.page = PageId::Samples; s.ui.track = 3; s.sample_root = "/media/card/Samples";
+         s.files_folder = demo_pack("Velvet Organs Demo - Studio Edition"); s.files_top = false;
+         for (auto name : {"Organ-Velvet Grit Split", "Organ-Velvet Tonewheel Percussive Click", "Organ-Velvet Old Jazz Leslie Slow"}) {
+             SampleFile f;
+             f.path = s.files_folder + "/" + name + ".xty"; f.name = juce::String(name).toUpperCase().toStdString(); f.instrument = true;
+             s.files.push_back(f);
+         }
+         s.ui.files_count = uint16_t(s.files.size()); s.ui.files_cursor = 1;
+     }},
+    {"samplesxpn", [](Shell&, Snapshot& s) { // 3A: an .xpn under the cursor, what Push installs on a sheet under its row
+         s.ui.page = PageId::Samples; s.ui.track = 3; s.sample_root = "/media/card/Samples";
+         s.files_folder = s.sample_root; s.files_top = false;
+         for (auto name : {"EXPANSIONS", "LOOPS"}) s.files.push_back({s.sample_root + "/" + juce::String(name).toLowerCase().toStdString(), name, 0, true});
+         SampleFile f;
+         f.path = "/media/card/Samples/Velvet Organs Vol 2.xpn"; f.name = "VELVET ORGANS VOL 2"; f.expansion = true; f.bytes = 23434459;
+         s.files.push_back(f);
+         s.files.push_back({s.sample_root + "/Break.wav", "BREAK", 0, false});
+         s.ui.files_count = uint16_t(s.files.size()); s.ui.files_cursor = 2;
+     }},
+    {"samplesrecentcovers", [](Shell&, Snapshot& s) { // 5C: RECENT, each file from an expansion with its cover
+         s.ui.page = PageId::Samples; s.ui.track = 3; s.sample_root = "/media/card/Samples";
+         s.files_folder = recent_list; s.files_top = false;
+         struct Row { std::string path; const char* name; const char* where; bool kit, instrument; };
+         const Row rows[] {{demo_pack("Dust Kits") + "/Kit-Dust Heavy.xpm", "KIT-DUST HEAVY", "Dust Kits", true, false},
+                           {demo_pack("Velvet Organs Vol. 2") + "/Organ-Velvet Combo.xty", "ORGAN-VELVET COMBO", "", false, true}, // a folder over 14 characters: no name, its cover
+                           {"/media/card/Samples/Loops/Bass Loop.wav", "BASS LOOP", "Loops", false, false},
+                           {demo_pack("Tape Keys") + "/Keys-Tape Rhodes.xpm", "KEYS-TAPE RHODES", "Tape Keys", false, true},
+                           {"/media/card/Samples/Break.wav", "BREAK", "Samples", false, false}};
+         for (const auto& r : rows) {
+             SampleFile f;
+             f.path = r.path; f.name = r.name; f.where = r.where; f.kit = r.kit; f.instrument = r.instrument;
+             s.files.push_back(f);
+         }
+         s.ui.files_count = uint16_t(s.files.size()); s.ui.files_cursor = 0;
+     }},
+    {"samplesloadkitcover", [](Shell&, Snapshot& s) { // 5A: LOAD KIT on an expansion's kit, its cover by its name
+         s.ui.page = PageId::Samples; s.ui.track = 3; s.sample_root = "/media/card/Samples";
+         s.files_folder = demo_pack("Dust Kits"); s.files_top = false;
+         SampleFile f;
+         f.path = s.files_folder + "/Kit-Dust Heavy.xpm"; f.name = "KIT-DUST HEAVY"; f.kit = true;
+         s.files.push_back(f);
+         s.ui.files_count = 1; s.ui.files_cursor = 0;
+         s.ui.sheet_open = true; s.ui.sheet_row = 4; // BANK C
+         auto& k = s.ui.kit_sheet;
+         std::snprintf(k.name, sizeof(k.name), "Kit-Dust Heavy");
+         k.pads[0] = 16; k.pads[1] = 1;
+         k.into[2] = 0;
+     }},
     {"samplesloadkit", [](Shell&, Snapshot& s) { // Push on an MPC kit: LOAD KIT, its bank A (16 pads) into bank C, B (1 pad) left out
          s.ui.page = PageId::Samples; s.ui.track = 3; s.sample_root = "/media/card/Melodee/Samples";
          s.files_folder = s.sample_root + "/Drums"; s.files_top = false;
@@ -2021,6 +2149,16 @@ const Preview previews[] {
          s.ui.name.start(NameTarget::Bank, "KIT B", name_length - 1, true);
          s.ui.name.track = 3; s.ui.name.bank = 1; // what it opened for, as Context::save_bank() sets it
      }},
+    {"savebanks", [](Shell&, Snapshot& s) { // Shift + Sample Select on a kit of three filled banks: SAVE BANK, A and B picked
+         s.ui.page = PageId::Samples; s.ui.track = 3; s.sample_root = "/media/card/Melodee/Samples"; s.files_folder = s.sample_root;
+         s.sample = break_sample();
+         s.ui.sheet_open = true; s.ui.sheet_row = 3; // BANK B
+         auto& k = s.ui.kit_sheet;
+         k.save = true;
+         std::snprintf(k.name, sizeof(k.name), "Drums");
+         k.pads[0] = 16; k.pads[1] = 12; k.pads[2] = 4;
+         k.into[0] = 0; k.into[1] = 1;
+     }},
     {"browserinternal", [](Shell&, Snapshot& s) { // B2: the internal drive's categories, preview on
          s.ui.page = PageId::Samples; s.ui.track = 3; s.ui.files_drive = 1; s.ui.settings.preview = true; s.ui.files_cursor = 7;
          s.sample_root = "/media/card/Melodee/Samples"; s.files_folder = ""; s.files_top = true;
@@ -2043,6 +2181,15 @@ const Preview previews[] {
     // Keygroup tracks: Stage on the one sound, B1 ZONES (or TRIM on a WAV), TUNE, AMP ENV, FILTER, FILT ENV; B2 PLAY,
     // ARP, CHORD; B3 the track's MIX, SENDS, FX.
     {"kgzones", [](Shell&, Snapshot& s) { keygroup_scene(s, StageKind::Trim); }},
+    {"kgzonescover", [](Shell&, Snapshot& s) { // 5B: a keygroup from an expansion, its cover before the facts
+         keygroup_scene(s, StageKind::Trim);
+         const std::string path = demo_pack("Velvet Organs Vol. 2") + "/Organ-Velvet Combo.xty";
+         auto& ref = s.project.samples.edit(s.project.tracks[3].pads[0].sample % sample_slots);
+         std::snprintf(ref.path, sizeof(ref.path), "%s", path.c_str());
+         std::snprintf(ref.name, sizeof(ref.name), "ORGAN-VELVET COMBO");
+         s.project.tracks[3].set_name("ORGAN-VELVET COMBO");
+         s.sample.path = path; s.sample.name = ref.name;
+     }},
     {"kgtrim", [](Shell&, Snapshot& s) { keygroup_scene(s, StageKind::Trim, true); }},
     {"kgtune", [](Shell&, Snapshot& s) { keygroup_scene(s, StageKind::Tune); }},
     {"kgampenv", [](Shell&, Snapshot& s) { keygroup_scene(s, StageKind::AmpEnv); }},
@@ -2546,12 +2693,17 @@ const Preview previews[] {
         s.machine.pdc_frames = 152;    // a 44.1 kHz plug-in effect's converter held back (roadmap P4)
     }},
     {"settingssampling", [](Shell&, Snapshot& s) { // the sampling rows: how Audio Recall cuts, when a take ends on its own
-        s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 5; s.ui.settings_cursor = Settings::RecallGrabRow;
+        s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 5; s.ui.settings_cursor = Settings::RecallLength;
     }},
     {"settingsmirror", [](Shell&, Snapshot& s) { // SCREEN's rows with Screen Mirror on at 1280 x 960, 60 fps, a computer showing it
         s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 3; s.ui.settings_cursor = Settings::MirrorSize;
         s.ui.settings.mirror = true; s.ui.settings.mirror_size = 3; s.ui.settings.mirror_fps = 60;
         s.mirror_state = uint8_t(MirrorState::Streaming); s.mirror_width = 1280; s.mirror_height = 960;
+    }},
+    {"settingsmirrornetwork", [](Shell&, Snapshot& s) { // firmware 1.4: no webcam, the stream over the network, a browser showing it
+        s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 3; s.ui.settings_cursor = Settings::Mirror;
+        s.ui.settings.mirror = true; s.ui.settings.mirror_size = 1; s.ui.settings.mirror_fps = 60;
+        s.mirror_state = uint8_t(MirrorState::Streaming); s.mirror_width = 640; s.mirror_height = 480; s.mirror_network = true;
     }},
     {"settingsmirrorheld", [](Shell&, Snapshot& s) { // turned off while a computer shows it: it waits for the computer to close the camera
         s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 3; s.ui.settings_cursor = Settings::Mirror;
@@ -2973,9 +3125,16 @@ const Preview previews[] {
          pad_motion_kit(shell, s);
          s.ui.turning = 0; s.ui.turned_at = s.now;
      }},
-    {"eraselane", [](Shell& shell, Snapshot& s) { // Erase + K1 on Motion: the pad lane goes once B3 says so
+    {"eraselane", [](Shell& shell, Snapshot& s) { // Erase + fader on its lane asks first (Motion's Erase + K clears at once)
          pad_motion_kit(shell, s);
          s.ui.ask = UiState::Ask::EraseLane; s.ui.ask_target = motion_lane(motion_pad_param(PadParam::Level), 8);
+     }},
+    {"motionerase", [](Shell& shell, Snapshot& s) { // Erase held on Motion while playing: A01 LEVEL's points go as the playhead passes
+         pad_motion_kit(shell, s);
+         s.ui.erase = true; s.ui.erase_used = true; s.ui.motion_erase_from = int32_t(4 * sixteenth_ticks);
+     }},
+    {"motionempty", [](Shell&, Snapshot& s) { // Motion on a pattern with none: "No motion", no cards
+         s.ui.page = PageId::Motion; s.ui.track = 3; s.project.tracks[3].pattern = 9;
      }},
     // Roll R1 (shell/roll.h): track 1's pattern rewritten, so last of all.
     {"roll", [](Shell& shell, Snapshot& s) { // the chord at 2.2.3, C4 in focus, K2 turning
@@ -3049,7 +3208,23 @@ const Preview previews[] {
              m.tick = tick; m.param = uint8_t(motion_pad_param(PadParam::Pitch)); m.pad = 8; m.value = int16_t(value); m.hold = sixteenth_ticks;
              p.write_motion(m);
          }
-         s.ui.turning = 1; s.ui.turned_at = s.now;
+         s.ui.motion_hand = motion_lane(motion_pad_param(PadParam::Pitch), 8); // the locked lane in hand, on K3
+         s.ui.turning = 2; s.ui.turned_at = s.now;
+     }},
+    {"motionpoints", [](Shell& shell, Snapshot& s) { // Motion's draw mode: A09 LEVEL's points set by hand in lines, the cursor on the third
+         pad_motion_kit(shell, s);
+         s.playing = false; s.ui.recording = false;
+         auto& p = shell.patterns().at[3][0];
+         const unsigned level = motion_pad_param(PadParam::Level);
+         p.clear_lane(level, 8);
+         for (auto [sixteenth, value] : {std::pair<unsigned, int>{2, 30}, {5, 110}, {8, 60}, {12, 120}}) {
+             MotionPoint m;
+             m.tick = sixteenth * sixteenth_ticks; m.param = uint8_t(level); m.pad = 8;
+             m.value = int16_t(value); m.ramp = sixteenth != 12;
+             p.write_motion(m);
+         }
+         s.ui.motion_hand = motion_lane(level, 8);
+         s.ui.motion_tick = int32_t(8 * sixteenth_ticks); s.ui.motion_draw = true;
      }},
     {"stepseuclid", [](Shell& shell, Snapshot& s) { // STEPS a third time on the kit: the hat's lane as E(5,8), K1 turning its hits
          step_edit_kit(shell, s);
@@ -3164,6 +3339,8 @@ int preview(const std::string& folder, const std::vector<std::string>& names) {
     EngineHost host;
     Shell shell(host);
     board_project(shell);
+    ui::covers_at_once(true); // each frame drawn once: its covers decoded as it asks
+    demo_covers();
     unsigned written = 0, text_issues = 0, control_breaks = 0, name_breaks = 0;
     // The controls audit (shell/controls_rules.h): every preview's B1-B3 and K1-K3, as a table beside the PNGs.
     std::string table = "preview\tpage\tover\tB1\tB2\tB3\tK1\tK2\tK3\tbreaks\n";
@@ -3957,7 +4134,7 @@ static int project_export(bool live, const char* path, const char* folder, const
 }
 
 namespace {
-// A plug-in's own screen (sdk/melodee-screen/melodee_screen.h) for its maker, without an MPC: opens the plug-in at
+// A plug-in's own screen (sdk/sample-plugin-sdk/include/sample_screen.h) for its maker, without an MPC: opens the plug-in at
 // `path` (a CLAP library's first, or a VST2 .so) as Edit on its PLUGIN track shows it and writes the screen into
 // `folder` as PNGs, 0.png and one after each step but wait. Steps: wheel:N, push, minus, plus, mute, erase, shift (held until shift again), k1:V, k2:V,
 // k3:V (a pot to V, 0..127, driving its parameter from then), play, stop, wait:MS.
@@ -3967,7 +4144,7 @@ std::unique_ptr<juce::AudioPluginInstance> open_plugin(const char* path, juce::S
     return Vst2Instance::load(file, 48000.0, 256, error);
 }
 
-// A VST2 plug-in as a companion screen's screen.json names it (sdk/melodee-screen/melodee_companion.h).
+// A VST2 plug-in as a companion screen's screen.json names it (sdk/sample-plugin-sdk/include/sample_companion.h).
 CompanionTarget companion_target(juce::AudioPluginInstance& plugin, bool clap) {
     juce::PluginDescription d;
     plugin.fillInPluginDescription(d);
@@ -4046,7 +4223,7 @@ int plugin_screen(const char* path, const std::string& folder, const std::vector
         screen = companion.get();
     } else {
         screen = dynamic_cast<ScreenSource*>(plugin.get());
-        if (!screen || !screen->hasScreen()) { std::printf("error=no screen (%s)\n", clap ? MELODEE_SCREEN_CLAP : MELODEE_SCREEN_VST2_CANDO); return 1; }
+        if (!screen || !screen->hasScreen()) { std::printf("error=no screen (%s)\n", clap ? SAMPLE_SCREEN_CLAP : SAMPLE_SCREEN_VST2_CANDO); return 1; }
     }
     plugin->prepareToPlay(48000.0, 256);
     std::error_code made;
@@ -4067,11 +4244,11 @@ int plugin_screen(const char* path, const std::string& folder, const std::vector
     std::snprintf(panel.name, sizeof(panel.name), "%s", plugin->getName().toRawUTF8());
     std::snprintf(panel.format, sizeof(panel.format), "%s", clap ? "CLAP" : "VST2");
     panel.has_screen = panel.screen = true;
-    std::vector<uint32_t> canvas(size_t(picture_width) * picture_page_rows, 0u);
-    melodee_screen_frame_t frame {};
+    std::vector<uint32_t> canvas(size_t(picture_width) * picture_rows_most, 0u);
+    sample_screen_frame_t frame {};
     frame.pixels = canvas.data();
     frame.width = picture_width;
-    frame.height = picture_page_rows;
+    frame.height = app_profile().plugin_page_rows;
     frame.stride = picture_width;
     frame.redraw_all = 1;
     frame.colour = ui::track_colour(s->ui.track).getARGB() & 0xffffffu;
@@ -4112,8 +4289,10 @@ int plugin_screen(const char* path, const std::string& folder, const std::vector
         auto picture = std::make_shared<ScreenPicture>();
         picture->entry = 0;
         picture->serial = ++serial;
-        picture->pixels.resize(canvas.size());
-        for (size_t n = 0; n < canvas.size(); ++n) picture->pixels[n] = canvas[n] | 0xff000000u;
+        picture->width = uint16_t(frame.width);
+        picture->height = uint16_t(frame.height);
+        picture->pixels.resize(size_t(frame.width) * frame.height);
+        for (size_t n = 0; n < picture->pixels.size(); ++n) picture->pixels[n] = canvas[n] | 0xff000000u;
         s->plugin_picture = picture;
         screen->screenControls(controls);
         for (unsigned k = 0; k < 3; ++k) {
@@ -4142,17 +4321,17 @@ int plugin_screen(const char* path, const std::string& folder, const std::vector
         const std::string word = step.substr(0, colon);
         const int value = colon == std::string::npos ? 0 : std::atoi(step.c_str() + colon + 1);
         auto send = [&](uint32_t kind, int32_t v) {
-            melodee_screen_input_t in {kind, v, frame.shift};
+            sample_screen_input_t in {kind, v, frame.shift};
             bool used = false;
             screen->screenInput(in, used);
             requests();
         };
-        if (word == "wheel") send(MELODEE_SCREEN_WHEEL, value);
-        else if (word == "push") send(MELODEE_SCREEN_PUSH, 1);
-        else if (word == "minus") send(MELODEE_SCREEN_STEP, -1);
-        else if (word == "plus") send(MELODEE_SCREEN_STEP, 1);
-        else if (word == "mute") send(MELODEE_SCREEN_MUTE, 1);   // sent whatever keys() says: the plug-in's answer is what is tried
-        else if (word == "erase") send(MELODEE_SCREEN_ERASE, 1);
+        if (word == "wheel") send(SAMPLE_SCREEN_WHEEL, value);
+        else if (word == "push") send(SAMPLE_SCREEN_PUSH, 1);
+        else if (word == "minus") send(SAMPLE_SCREEN_STEP, -1);
+        else if (word == "plus") send(SAMPLE_SCREEN_STEP, 1);
+        else if (word == "mute") send(SAMPLE_SCREEN_MUTE, 1);   // sent whatever keys() says: the plug-in's answer is what is tried
+        else if (word == "erase") send(SAMPLE_SCREEN_ERASE, 1);
         else if (word == "shift") frame.shift = frame.shift ? 0 : 1;
         else if (word == "play" || word == "stop") frame.playing = word == "play" ? 1 : 0;
         else if (word.size() == 2 && word[0] == 'k' && word[1] >= '1' && word[1] <= '3') {
@@ -4212,17 +4391,17 @@ int companion_pair(const char* path, const std::string& folder) {
     if (!companion_package(*a, folder, pack)) return 1;
     CompanionHost helper;
     CompanionScreen sa(*a, helper, pack, 1), sb(*b, helper, pack, 2);
-    std::vector<uint32_t> canvas(size_t(picture_width) * picture_page_rows, 0u);
-    melodee_screen_frame_t frame {};
+    std::vector<uint32_t> canvas(size_t(picture_width) * picture_rows_most, 0u);
+    sample_screen_frame_t frame {};
     frame.pixels = canvas.data();
     frame.width = picture_width;
-    frame.height = picture_page_rows;
+    frame.height = app_profile().plugin_page_rows;
     frame.stride = picture_width;
     frame.redraw_all = 1;
     for (auto& p : frame.pots) p = -1;
     auto draw = [&](CompanionScreen& s) { bool changed = false; s.takeRedraw(); s.screenDraw(frame, changed); };
     auto input = [&](CompanionScreen& s, uint32_t kind, int32_t value) {
-        melodee_screen_input_t in {kind, value, 0};
+        sample_screen_input_t in {kind, value, 0};
         bool used = false;
         s.screenInput(in, used);
     };
@@ -4235,13 +4414,13 @@ int companion_pair(const char* path, const std::string& folder) {
     auto controls = [](CompanionScreen& s) { std::array<int, 3> c {}; s.screenControls(c); return c; };
     const float a_before = a->getParameters()[2]->getValue(), b_before = b->getParameters()[2]->getValue();
     draw(sa);
-    input(sa, MELODEE_SCREEN_PUSH, 1); // edit K1, A's pitch (2)
-    for (int n = 0; n < 5; ++n) input(sa, MELODEE_SCREEN_WHEEL, 1);
+    input(sa, SAMPLE_SCREEN_PUSH, 1); // edit K1, A's pitch (2)
+    for (int n = 0; n < 5; ++n) input(sa, SAMPLE_SCREEN_WHEEL, 1);
     const size_t asked = apply(sa, *a);
     const float a_after = a->getParameters()[2]->getValue(), b_after = b->getParameters()[2]->getValue();
     const auto a_controls = controls(sa);
     draw(sb);
-    input(sb, MELODEE_SCREEN_STEP, 1); // B on its second row
+    input(sb, SAMPLE_SCREEN_STEP, 1); // B on its second row
     draw(sb);
     const auto b_controls = controls(sb);
     const size_t b_asked = apply(sb, *b);
@@ -4272,11 +4451,11 @@ int companion_render(const char* path, const std::string& out, const char* folde
         screen = std::make_unique<CompanionScreen>(*plugin, *helper, std::move(pack), 1);
     }
     plugin->prepareToPlay(48000.0, 256);
-    std::vector<uint32_t> canvas(size_t(picture_width) * picture_page_rows, 0u);
-    melodee_screen_frame_t frame {};
+    std::vector<uint32_t> canvas(size_t(picture_width) * picture_rows_most, 0u);
+    sample_screen_frame_t frame {};
     frame.pixels = canvas.data();
     frame.width = picture_width;
-    frame.height = picture_page_rows;
+    frame.height = app_profile().plugin_page_rows;
     frame.stride = picture_width;
     for (auto& p : frame.pots) p = -1;
     std::ofstream raw(out + ".raw", std::ios::binary | std::ios::trunc);
@@ -4296,7 +4475,7 @@ int companion_render(const char* path, const std::string& out, const char* folde
             frame.redraw_all = block == 0;
             screen->takeRedraw();
             screen->screenDraw(frame, changed);
-            melodee_screen_input_t in {MELODEE_SCREEN_STEP, block % 8 ? 1 : -1, 0};
+            sample_screen_input_t in {SAMPLE_SCREEN_STEP, block % 8 ? 1 : -1, 0};
             screen->screenInput(in, used);
         }
     }
@@ -4309,8 +4488,12 @@ int companion_render(const char* path, const std::string& out, const char* folde
 } // namespace
 
 std::optional<int> run_tool(int argc, char** argv) {
-    // A companion screen's process (plugin/companion_host.h), started by Melodee itself: first, before anything else.
-    if (argc == 2 && !std::strcmp(argv[1], "--melodee-companion-helper")) return companion_helper_main();
+    // A companion screen's process (sdk/sample-plugin-sdk, sample_host/companion_host.h), started by Melodee itself:
+    // first, before anything else. It also loads screens built against Melodee's earlier header (plugin/screen_ids.h).
+    if (argc == 2 && (!std::strcmp(argv[1], sample_host::companion_helper_arg) || !std::strcmp(argv[1], "--melodee-companion-helper"))) {
+        static const char* const earlier[] {legacy_screen::companion_entry, nullptr};
+        return sample_host::companion_helper_main(earlier);
+    }
     if (argc >= 2 && !std::strcmp(argv[1], "--melodee-monkey")) { // [SEED COUNT MOVES], build.sh's: 1 12 3000
         auto arg = [&](int n, unsigned fallback) { return argc > n ? unsigned(std::strtoul(argv[n], nullptr, 10)) : fallback; };
         return monkey(arg(2, 1), arg(3, 12), arg(4, 3000));
@@ -4347,7 +4530,7 @@ std::optional<int> run_tool(int argc, char** argv) {
     }
     if (argc == 3 && !std::strcmp(argv[1], "--melodee-boot")) return boot_frames(argv[2]);
     if (argc == 3 && !std::strcmp(argv[1], "--melodee-saver")) return saver_frames(argv[2]); // hdslaveOS
-    // Companion screens (sdk/melodee-screen/melodee_companion.h): the plug-in with a package's screen, as the MPC
+    // Companion screens (sdk/sample-plugin-sdk/include/sample_companion.h): the plug-in with a package's screen, as the MPC
     // draws it; the plug-in's parameters for writing screen.json; a package checked against the plug-in.
     if (argc >= 5 && !std::strcmp(argv[1], "--melodee-companion-screen")) // PLUGIN PACKAGE DIR [STEP...]
         return plugin_screen(argv[2], argv[4], std::vector<std::string>(argv + 5, argv + argc), argv[3]);

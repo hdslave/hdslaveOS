@@ -8,6 +8,7 @@
 // master for a bar, from pad 2-16; pad 1 Empty.
 #include "melodee/engine/engine_host.h"
 #include "melodee/engine/pad_fx_info.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/context.h"
 #include <algorithm>
 
@@ -69,10 +70,17 @@ void Context::punch_pad(unsigned pad, bool down) {
 
 void Context::latch_punch() {
     int at = ui.punch_selected >= 0 ? ui.engaged_at(ui.punch_selected) : -1;
+    if (at < 0 && stock_pad_fx() && ui.punch_selected >= 0 && ui.engaged_count < UiState::engaged_capacity) {
+        // The stock app's: B1 latches the effect in hand whether it is held or not (at the depth K1 of Melodee's sets).
+        ui.engaged[ui.engaged_count++] = {ui.punch_selected, -1, true, project.punch_depth};
+        sync_live();
+        begin_punch(unsigned(ui.punch_selected), punch_target_now(), project.punch_depth);
+        return;
+    }
     if (at < 0) { notice("Hold a punch, then Latch"); return; }
     auto& e = ui.engaged[size_t(at)];
     e.latched = !e.latched;
-    notice(e.latched ? std::string("Latched: ") + punch_title(PunchKind(e.kind)) : std::string("Latch off"));
+    if (!stock_pad_fx()) notice(e.latched ? std::string("Latched: ") + punch_title(PunchKind(e.kind)) : std::string("Latch off"));
     if (!e.latched && e.pad < 0) { // not held either: it lets go
         for (unsigned n = unsigned(at) + 1; n < ui.engaged_count; ++n) ui.engaged[n - 1] = ui.engaged[n];
         --ui.engaged_count;
@@ -143,6 +151,12 @@ bool Context::punch_pressure(unsigned pad, uint8_t value) {
 
 void Context::set_pad_fx_param(unsigned mpc, unsigned n, int value) {
     if (mpc >= 16 || n >= punch_params) return;
+    if (stock_pad_fx() && n < 3) { // the stock app's: `value` its knob's 0..127, kept as its 0..1, Melodee's value from it
+        auto& fx = project.stock_pad_fx;
+        fx.on = true;
+        fx.values[mpc][n] = stock_pad_fx_from_knob(mpc, n, value);
+        value = stock_pad_fx_value(mpc, n, fx.values[mpc][n]);
+    }
     const auto& pi = mpc_pad_fx(mpc).params[n];
     if (!pi.label) return;
     project.pad_fx_params[mpc][n] = int16_t(std::clamp<int>(value, pi.min, pi.max));
@@ -257,6 +271,7 @@ void Context::erase_punches() {
 void Context::flex_pad(unsigned pad) {
     send({Type::FlexBeat, 0, 0, 0, int16_t(pad % flex_pads)});
     ui.flex_chosen = uint8_t(pad % flex_pads);
+    if (stock_flex_beat()) { project.flex.pad = uint8_t(pad % flex_pads + 1); return; } // as the stock app: no notice
     if (pad && !host.playing()) notice("Flex Beat: press Play first");
 }
 

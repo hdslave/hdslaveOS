@@ -35,6 +35,7 @@ For the complete control reference, see [MELODEE.md](MELODEE.md).
    - [The Pads page](guide/kits-and-sampling.md#the-pads-page)
    - [Loading samples](guide/kits-and-sampling.md#loading-samples)
    - [Sampled instruments](guide/kits-and-sampling.md#sampled-instruments)
+   - [Expansions and covers](guide/kits-and-sampling.md#expansions-and-covers)
    - [Banks](guide/kits-and-sampling.md#banks)
    - [Chop](guide/kits-and-sampling.md#chop)
    - [Record a sample](guide/kits-and-sampling.md#record-a-sample)

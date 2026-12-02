@@ -1,28 +1,22 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Melodee screens
+# Melodee screens, first version
 
-A plug-in draws its own page on the MPC Sample's screen in Melodee, with its
-own code. Everything here is MIT licensed (LICENSE): copy it into a plug-in.
+The first version of Melodee's plug-in screen and companion screen formats,
+kept so plug-ins and screens built against it still build. MIT licensed
+(LICENSE).
 
-- `melodee_screen.h`: the format, plain C, for CLAP and VST2 plug-ins.
-- `melodee_companion.h`: a screen installed apart from the plug-in, for a
-  plug-in as it is released ([docs/PLUGIN_COMPANIONS.md](../../docs/PLUGIN_COMPANIONS.md)).
-- `example/`: Screen Example, a drive effect that draws its page and its
-  strip; one source, one library with both entry points.
-- The reference: [docs/PLUGIN_SCREENS.md](../../docs/PLUGIN_SCREENS.md).
+The formats now live in the Sample Plugin SDK, under names without Melodee's:
+[sdk/sample-plugin-sdk](https://github.com/keremimo/sample-plugin-sdk)
+(`sample_screen.h`, `sample_companion.h`). Use those for anything new. The
+tables and structs are the same; only the IDs differ, and Melodee answers both:
 
-Build the example for the MPC Sample (aarch64 Linux) and for 32-bit ARM:
+| Here | The SDK |
+|------|---------|
+| `melodee.screen/1` | `sample.screen/1` |
+| `melodee.screen-host/1`, `/2` | `sample.screen-host/1` (redraw and keys) |
+| `melodeeScreen`, `'MLSC'` | `sampleScreen`, `'SPSC'` |
+| `melodeeScreenKeys`, `'MLSK'` | `sampleScreenKeys`, `'SPSK'` |
+| `melodee_companion_entry` | `sample_companion_entry` |
 
-```sh
-cd example
-make CLAP_INCLUDE=/path/to/clap/include
-make armv7
-```
-
-Copy `screen-example.clap` or `screen-example.so` into `Melodee/Plugins` on
-the card. To see the screen without an MPC, Melodee's own binary writes it as
-PNGs after each step:
-
-```sh
-melodee --melodee-plugin-screen screen-example.clap out wheel:10 plus push k1:64
-```
+Melodee's tests build their fixtures against these headers, so the old IDs
+stay checked.

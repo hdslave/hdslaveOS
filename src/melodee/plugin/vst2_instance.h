@@ -21,7 +21,7 @@
 #include <mutex>
 #include <vector>
 
-struct melodee_screen;
+struct sample_screen;
 
 namespace melodee {
 
@@ -57,11 +57,11 @@ public:
     juce::String unansweredHostOpcodes() const;
 
     // Its own screen (plugin/screen_source.h): asked for once it is open, by effCanDo("melodeeScreen") and then the
-    // vendor call (sdk/melodee-screen/melodee_screen.h), so a plug-in that answers unknown vendor calls with
+    // vendor call (sdk/sample-plugin-sdk/include/sample_screen.h), so a plug-in that answers unknown vendor calls with
     // anything is never asked for one.
     bool hasScreen() const override { return screen != nullptr; }
-    bool screenDraw (const melodee_screen_frame& frame, bool& changed) override;
-    bool screenInput (const melodee_screen_input& input, bool& used) override;
+    bool screenDraw (const sample_screen_frame& frame, bool& changed) override;
+    bool screenInput (const sample_screen_input& input, bool& used) override;
     bool screenControls (std::array<int, 3>& indices) override;
     bool takeRedraw() override { return redraw.exchange (false, std::memory_order_acq_rel); }
     uint32_t screenKeys() const override { return keys.load (std::memory_order_acquire); }
@@ -91,9 +91,9 @@ private:
     vst2::Events<512> events {};
     std::array<std::atomic<bool>, 64> unanswered {};
     mutable std::recursive_mutex mainLock; // every dispatcher call but the audio thread's
-    const melodee_screen* screen = nullptr;
+    const sample_screen* screen = nullptr;
     std::atomic<bool> redraw { false }, runAsked { false };
-    std::atomic<uint32_t> keys { 0 }; // the printed buttons its screen's page takes (MELODEE_SCREEN_VST2_KEYS)
+    std::atomic<uint32_t> keys { 0 }; // the printed buttons its screen's page takes (SAMPLE_SCREEN_VST2_KEYS)
 };
 
 } // namespace melodee

@@ -20,6 +20,8 @@ struct PageSpec {
 };
 void page_background(ui::Paint& p, const Snapshot& s);
 const PageSpec& page_spec(PageId page);
+// Melodee's own page, whatever the app's profile gives in its place (an app's page can draw over Melodee's).
+const PageSpec& melodee_page_spec(PageId page);
 // What the pads do on the page in view (Seq held, Pad Bank held and the like come first: shell/shell.cpp).
 using PadJob = void (*)(Context&, unsigned pad, uint8_t velocity, bool down);
 PadJob pad_job(const UiState& ui);

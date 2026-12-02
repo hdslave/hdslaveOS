@@ -89,7 +89,7 @@ inline uint32_t load (const uint32_t& word) { return __atomic_load_n (&word, __A
 inline void store (uint32_t& word, uint32_t value) { __atomic_store_n (&word, value, __ATOMIC_RELEASE); }
 inline uint32_t take (uint32_t& word) { return __atomic_exchange_n (&word, 0u, __ATOMIC_ACQ_REL); }
 
-// A plug-in's own screen (sdk/melodee-screen/melodee_screen.h) has a block of
+// A plug-in's own screen (sdk/sample-plugin-sdk/include/sample_screen.h) has a block of
 // its own, a second memfd: a draw never waits behind the audio thread's
 // block, nor that block behind a draw. The bridge answers it on a second
 // thread of normal priority, with its own request and reply words, and runs
@@ -103,7 +103,7 @@ enum class ScreenCommand : uint32_t
     none,
     draw,     // the frame's fields -> result: 1 it drew anything new
     input,    // inputKind, inputValue, inputShift -> result: 1 it used it
-    controls, // -> controls: its K1-K3 parameters, MELODEE_SCREEN_NO_CONTROL none
+    controls, // -> controls: its K1-K3 parameters, SAMPLE_SCREEN_NO_CONTROL none
 };
 constexpr uint32_t screenWidth = 320, screenRows = 218;
 

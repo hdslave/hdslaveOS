@@ -127,6 +127,14 @@ FaderJob fader_job(const Project& project, const UiState& ui) {
     const auto& track = project.tracks[ui.track % track_count];
     FaderJob job;
     auto page = [&](Binding b) { job.source = FaderJob::Source::Page; job.binding = b; };
+    if (ui.settings.fader_lock && ui.page != PageId::Mixer) { // Fader lock: the last pad's volume, or the level with no pads
+        if (!track.used()) return job;
+        job.source = FaderJob::Source::Target;
+        job.locked = true;
+        job.pad = track.sampled();
+        job.binding = fader_target_binding(track, job.pad ? FaderTarget::PadVolume : FaderTarget::TrackLevel);
+        return job;
+    }
     switch (ui.page) {
     case PageId::Mixer: { // the mixer: always the level of the channel in hand (shell/mixer_channels.h)
         const unsigned n = mixer_strip(ui);
