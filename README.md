@@ -1,5 +1,7 @@
 <h1 align="center">hdslaveOS</h1>
 
+> **Work in progress.**
+
 <p align="center"><strong>A techno OS for the Akai MPC Sample</strong><br>
 Drum machines, acid bass and kick synths with their own screens, on a 16-track groovebox OS built on <a href="https://github.com/keremimo/melodee-sample">Melodee</a> by Kerem Kiliç (Ellic Studio). Currently on Melodee v0.10.4.</p>
 
