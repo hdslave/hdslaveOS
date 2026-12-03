@@ -64,7 +64,9 @@ their own:
 
 - The fork's branch is `hdslave`. The `base` and `core` submodules follow
   the `hdslave` branches of hdslave/sample-base and hdslave/ellic-core, and
-  both must stay public.
+  both must stay public. The `sdk/sample-plugin-sdk` submodule (since
+  Melodee 0.11.0) is Kerem Kiliç's Sample Plugin SDK, used unchanged from
+  keremimo/sample-plugin-sdk.
 - Audio stays bit-exact. `build/melodee --self-test` and
   `build/melodee --melodee-dsp-bench` must match the unmodified upstream release: prove every engine change or
   optimization against its reference hashes.
