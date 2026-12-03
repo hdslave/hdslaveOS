@@ -19,7 +19,10 @@ class DirectStreamTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             binary = Path(temp) / "direct_stream"
             subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
-                            "-I" + str(ROOT / "src"), "-I" + str(ROOT / "core/src"), "-I" + str(ROOT / "base/src"), str(ROOT / "tests/direct_stream.cpp"),
+                            "-I" + str(ROOT / "src"), "-I" + str(ROOT / "core/src"), "-I" + str(ROOT / "base/src"),
+                            # hdslaveOS's context.h holds a PluginFile, whose header reads the SDK's JSON.
+                            "-I" + str(ROOT / "sdk/sample-plugin-sdk/include"), "-I" + str(ROOT / "sdk/sample-plugin-sdk/host/include"),
+                            str(ROOT / "tests/direct_stream.cpp"),
                             *[source(s) for s in SOURCES], "-o", str(binary)], check=True)
             result = subprocess.run([str(binary), temp], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
