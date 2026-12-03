@@ -3431,6 +3431,24 @@ int main(int argc, char** argv) {
         std::ifstream in(root / "Banks" / "MINE.mldb", std::ios::binary);
         const std::vector<uint8_t> bank((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         CHECK(bank == save_bank(bank_of(project, 0, tr.bank, "MINE")) && bank != save_bank(bank_of(project, 1, other.bank, "MINE")));
+        // Two banks filled: SAVE BANK's sheet comes first, and its SAVE names and saves the kit it opened on,
+        // though another track is in hand by then.
+        const auto bank_c = tr.pads[2 * 16]; // empty, as the checks below want it again
+        tr.pads[2 * 16] = tr.pads[0]; // bank C's first pad
+        c.select_track(0);
+        c.open(PageId::Samples);
+        chord();
+        CHECK(ui.sheet_open && ui.kit_sheet.save && ui.name.target != NameTarget::Bank);
+        c.select_track(1);
+        c.save_bank_name(true); // WHOLE KIT
+        CHECK(ui.name.target == NameTarget::Bank && ui.name.track == 0 && ui.name.bank == tr.bank % sampler_banks);
+        ui.name.set("BOTH");
+        tap(SurfaceButton::TopRight);
+        samples->service(hardware);
+        std::ifstream both_in(root / "Banks" / "BOTH.mldb", std::ios::binary);
+        const std::vector<uint8_t> both((std::istreambuf_iterator<char>(both_in)), std::istreambuf_iterator<char>());
+        CHECK(!both.empty() && both == save_banks(banks_of(project, 0, uint8_t(1u | 1u << 2), "BOTH")));
+        tr.pads[2 * 16] = bank_c;
         setenv("MELODEE_PROJECTS", (fs::path(card) / "Melodee" / "Projects").c_str(), 1);
         setenv("MELODEE_INTERNAL_PROJECTS", (fs::path(card) / "internal").c_str(), 1);
         auto store = std::make_unique<ProjectStore>(); // Save sound needs somewhere to keep the sound

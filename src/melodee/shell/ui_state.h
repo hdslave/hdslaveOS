@@ -263,6 +263,7 @@ struct UiState {
         std::array<uint8_t, sampler_banks> pads {};
         std::array<int8_t, sampler_banks> into {-1, -1, -1, -1, -1, -1, -1, -1};
         bool save = false;
+        uint8_t track = 0; // hdslaveOS: SAVE BANK's kit, named and saved whichever track is in hand by SAVE
         uint8_t picked() const { uint8_t bits = 0; for (unsigned b = 0; b < sampler_banks; ++b) if (into[b] >= 0) bits |= uint8_t(1u << b); return bits; }
     };
     KitSheet kit_sheet;

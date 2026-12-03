@@ -1456,6 +1456,7 @@ void Context::save_bank() {
     auto& sheet = ui.kit_sheet;
     sheet = UiState::KitSheet {};
     sheet.save = true;
+    sheet.track = uint8_t(ui.track % track_count);
     std::snprintf(sheet.name, sizeof(sheet.name), "%s", t.name);
     unsigned filled = 0;
     for (unsigned b = 0; b < sampler_banks; ++b) {
@@ -1486,9 +1487,11 @@ void Context::save_bank_name(bool whole) {
     if (!picked) return;
     std::string letters;
     for (unsigned b = 0; b < sampler_banks; ++b) if (picked >> b & 1) letters += char('A' + b);
-    const auto& t = track();
+    const unsigned at = sheet.track % track_count; // the kit the sheet opened on (MIDI Remote may pick another track)
+    const auto& t = project.tracks[at];
     std::string name = t.name[0] ? std::string(t.name) + " " + letters : (letters.size() == 1 ? "BANK " : "BANKS ") + letters;
     open_name(NameTarget::Bank, name, name_length - 1, true);
+    ui.name.track = uint8_t(at);
     ui.name.bank = uint8_t(t.bank % sampler_banks);
 }
 
