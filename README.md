@@ -102,7 +102,7 @@ Melodee's official `melodee.screen/1` extension.
     </td>
     <td align="center" width="50%">
       <a href="https://github.com/hdslave/hdslave-Reverie-Synth"><img src="docs/images/plugins/reverie.gif" alt="Reverie chord and pad synth interface on hdslaveOS" width="320"></a><br>
-      <b><a href="https://github.com/hdslave/hdslave-Reverie-Synth">Reverie</a></b> — pad and chord synth: the pads play chord progressions
+      <b><a href="https://github.com/hdslave/hdslave-Reverie-Synth">Reverie</a></b> — pad and chord synth. The pads play chord progressions. <a href="https://github.com/hdslave/hdslave-Reverie-Synth/releases/tag/v0.6.7">Reverie 0.6.7</a>
     </td>
   </tr>
   <tr>
@@ -313,7 +313,7 @@ plug-in picker shows them dimmed, with the reason.
 
 The latest complete installer and the standalone collection contain the same
 eleven MPC plug-ins. The included `MPC-PLUGINS.tsv` lists the exact source
-revisions and file hashes. [Complete installer](https://github.com/hdslave/hdslaveOS/releases/latest) · [11-plug-in collection](https://github.com/hdslave/hdslave-MPCSample-Synths-and-Drum-Machines/releases/latest)
+revisions and file hashes. [Complete installer](https://github.com/hdslave/hdslaveOS/releases/download/v0.11.0-hdslave.1/hdslaveOS-MPC-Sample-Complete-SD-Card-Install-v0.11.0-hdslave.1-Reverie-0.6.7-unsigned.zip) · [11-plug-in collection](https://github.com/hdslave/hdslaveOS/releases/download/v0.11.0-hdslave.1/hdslaveOS-MPC-Sample-11-CLAP-Plugins-v0.11.0-hdslave.1-Reverie-0.6.7.zip)
 
 The installer includes **hdslave Slink 0.9.0**. Select Slink and open **Stage → Panel** to see its silver panel. [Standalone MPC download](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.0) · [Slink 0.9.11 for freesp16, macOS and Windows](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.11)
 Keep the supplied `hdslave TB-MPC-3-P-0.clap` filename for saved projects.
