@@ -50,6 +50,7 @@ void Context::jam_tick() {
             if (kept) { dirty = true; publish_jams(); }
         }
         jam_running = false;
+        jam_scene_bar = 0; // stopped: a launch still waiting took over at Stop, the next run starts with it
         if (host.song_playing()) jam_scene = -1; // launched while the song plays: no jam's
         ui.jam_logging = false;
         ui.jam_bars = 0;
@@ -57,8 +58,9 @@ void Context::jam_tick() {
     }
     const uint32_t bar = host.ticks() / std::max(project.bar_ticks(), 1u);
     auto begin_bar = [&] {
-        jam_now.scene = int16_t(jam_scene);
-        jam_scene = -1;
+        const bool taken = jam_scene >= 0 && bar >= jam_scene_bar; // the sequence launched took over (Launch: maybe bars on)
+        jam_now.scene = int16_t(taken ? jam_scene : -1);
+        if (taken) jam_scene = -1;
         read_mix(project, tempo_now(), jam_now);
     };
     if (!jam_running) { // PLAY outside Song: a new run
@@ -96,7 +98,12 @@ void Context::publish_jams() {
 void Context::open_jams(bool open) {
     if (jam_auditioning) { stop(); end_audition(); }
     if (!open) { ui.jam_sheet = false; return; }
-    if (jams.jams.empty()) { notice(ui.jam_logging ? "The jam is kept at STOP" : "No jams yet"); return; }
+    if (jams.jams.empty()) { // logging: the jam is kept when the transport stops
+        if (ui.jam_logging) notice(ui::Icon::Stop, "Kept at STOP");
+        else notice(ui::Icon::Ban, "No jams yet");
+        return;
+    }
+    if (ui.copying == UiState::Copying::Bars) ui.stop_copying(); // Song's keys are the jams' now: what was in hand is put down
     ui.jam_sheet = true;
     ui.jam_pick = uint8_t(jams.jams.size() - 1); // the newest
     ui.jam_pick_bars = 0;                        // all of it
@@ -114,17 +121,19 @@ void Context::pick_jam(int delta) {
 }
 
 void Context::take_jam() {
-    if (jams.jams.empty()) { notice("No jams yet"); return; }
+    if (jams.jams.empty()) { notice(ui::Icon::Ban, "No jams yet"); return; }
     if (jam_auditioning) { stop(); end_audition(); }
     const auto& picked = jams.jams[ui.jam_pick % jams.jams.size()];
     const JamTake took = jam_to_song(project, patterns, picked, ui.jam_from, ui.jam_to);
-    if (!took.bars) { notice("Song is full"); return; }
+    if (!took.bars) { notice(ui::Icon::Bars, "Song full"); return; }
     ui.song_cursor = uint16_t(took.at);
     ui.song_view = uint16_t(took.at);
     ui.jam_sheet = false; // back on Song, at the jam
     sync_song();
     dirty = true;
-    notice("Jam " + std::to_string(picked.number) + " at bar " + std::to_string(took.at + 1) + (took.left_out ? ", some left out" : ""));
+    // "Jam 3", the cursor on its first bar; bars past Song's room left out: "Song full".
+    if (took.left_out) notice(ui::Icon::Warn, "Song full");
+    else notice(ui::Icon::Check, "Jam " + std::to_string(picked.number));
 }
 
 void Context::erase_jam() {
@@ -143,7 +152,7 @@ void Context::erase_jam() {
     ui.jam_pick_bars = 0;
     dirty = true;
     publish_jams();
-    notice(name + " deleted");
+    notice(ui::Icon::Trash, name + " deleted");
 }
 
 // The picked jam's FROM-TO as a song of its own on the audio thread (the project's song stays as it is), played from
@@ -157,7 +166,7 @@ void Context::audition_jam() {
     jam_to_song(project, patterns, picked, ui.jam_from, ui.jam_to);
     Song heard = project.song;
     project.song = std::move(kept);
-    if (!heard.count) { notice("Nothing plays there"); return; }
+    if (!heard.count) { notice(ui::Icon::Ban, "Nothing plays there"); return; }
     send_song(heard);
     played_song = true;
     send({Command::Type::Play, 0, 0, 0, 1}); // the song from its first bar

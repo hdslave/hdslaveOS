@@ -16,20 +16,20 @@ A Melodee **project** has:
     across the pads and keys.
   - **Plug-in** (PLUGIN): a VST3, LV2, CLAP or VST2 instrument from the card.
   - **MIDI**: notes, CCs and program changes sent to an external instrument.
-  - **Audio**: a recording of the input in each pattern.
-- **128 patterns per track**, in 8 banks (A–H) of 16. A pattern holds notes
+  - **Audio**: a recording of the input in each clip.
+- **128 clips per track**, in 8 banks (A–H) of 16. A clip holds notes
   and knob movements (Motion), up to 128 bars long. Each track plays one
-  pattern at a time and can change pattern on its own.
-- **128 sequences**. A sequence keeps one pattern for each track, or keeps the
-  track off. Launch a sequence to change all tracks at once.
-- **A song**: an arrangement of pattern clips on a timeline, one lane per
+  clip at a time and can change clip on its own.
+- **128 scenes**. A scene keeps one clip for each track, or keeps the
+  track off. Launch a scene to change all tracks at once.
+- **A song**: an arrangement of clips on a timeline, one lane per
   track.
 - **A mixer**: a level, pan and four sends per track, four buses (A–D) and
   the master. On a kit, each pad also has its own four sends.
 - **Effects**: a six-slot chain on every track, bus and the master. A slot
   holds a built-in effect or a plug-in effect.
 - **The Looper**: four audio loops (L1–L4) that follow the tempo.
-- **Prints**: a track can be frozen. Its patterns are rendered to audio on
+- **Prints**: a track can be frozen. Its clips are rendered to audio on
   the card and play from there, which saves CPU (see
   [Freeze a track](tracks.md#freeze-a-track)).
 

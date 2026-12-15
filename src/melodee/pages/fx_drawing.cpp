@@ -255,8 +255,9 @@ void fx_strip(Paint& p, const Chain& chain, unsigned cursor, juce::Colour c, flo
         icon(p, family_icon(info.family), cx - 9, y + 4, 18, ink, 1.5f);
         juce::String name = info.family == Family::Plugins ? juce::String("Plug-in") : juce::String(info.name);
         auto style = plain(slot.bypass ? colour::dim : here ? colour::text : colour::sec, type::small, Weight::Medium);
-        if (slot.kind == uint8_t(EffectKind::Compressor) && p.width(name, p.fit(name, style, w - 4, type::floor)) > w - 4) name = "Comp"; // too long for a slot
-        p.text(name, x + 2, y + 24, w - 4, 14, p.fit(name, style, w - 4, type::floor), juce::Justification::centred);
+        // Its name whole, or none (the glyph alone): the one in hand is named in full under the strip (fx_in_hand).
+        auto fitted = p.fit(name, style, w - 4, type::floor);
+        if (p.width(name, fitted) <= w - 4) p.text(name, x + 2, y + 24, w - 4, 14, fitted, juce::Justification::centred);
         if (slot.bypass) p.fill(x + 6, y + h / 2, w - 12, 1.2f, colour::dim); // struck through
     }
 }
@@ -275,7 +276,7 @@ void fx_in_hand(Paint& p, const Snapshot& s, const Chain& chain, unsigned cursor
     const auto& info = effect_info(EffectKind(slot.kind));
     bool plugin = info.family == Family::Plugins;
     if (plugin && !slot.bypass && plugin_screen_shown(s, 1) && s.plugin_picture->entry == unsigned(slot.params[0])) { // its own strip, to the bottom
-        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::height) - float(s.plugin_picture->height));
+        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::height) - float(s.plugin_picture->height * screen_picture_scale(*s.plugin_picture)));
         return;
     }
     if (plugin && !slot.bypass && plugin_strip_shown(s, unsigned(slot.params[0]))) { draw_plugin_strip(p, s, 0, float(zone::height - app_profile().plugin_strip_rows)); return; } // the maker's skin strip, to the bottom

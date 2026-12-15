@@ -4,15 +4,15 @@
 // pads filling the picture as they sit: each its note large and its degree
 // in the scale small, the roots filled in the track's colour, the pad played
 // white. The key and scale are the header's chip (Chromatic, or 16 Levels'
-// note, when the layout is that). K1 root, K2 scale, K3 layout; Shift + K3
-// transposes the pads by semitones. Minus / Plus the octave. Push opens
+// note, when the layout is that). K1 root, K2 scale (none on Chromatic, which
+// plays every semitone), K3 layout; Shift + K3 transposes the pads by semitones. Minus / Plus the octave. Push opens
 // Edit, the engine's every page.
 //
 // Drums (K3's last layout; a drum plug-in picks it itself): the pads as a
 // kit's, notes 36 up whatever the key, each named by the plug-in's voice
 // there (else its note, a pad without a voice dark), the drum hit last in the
 // track's colour. The chip says DRUMS, the pill the bank; Minus / Plus (and
-// Pad Bank) step the bank, A-D.
+// Pad Bank) step the bank, A-D. K3 alone: the key changes nothing here.
 //
 // Prog (K3's last layout): each pad one chord of the track's progression, an
 // MPC 3 .progression file (model/progression.h): its name short, a slash bass
@@ -30,6 +30,7 @@
 #include "melodee/shell/levels_keys.h"
 #include "melodee/shell/progression_jobs.h"
 #include "melodee/ui/widgets.h"
+#include "melodee/ui/pad_grid.h"
 
 namespace melodee {
 namespace {
@@ -52,7 +53,7 @@ ui::SoftKeys keys_of(const Snapshot& s) {
 void draw_pick(Paint& p, const Snapshot& s) {
     const auto& t = s.track();
     juce::String title = juce::String::fromUTF8(t.prog.file[0] ? t.prog.file : "No progression");
-    auto style = plain(colour::text, 26, Weight::SemiBold);
+    auto style = plain(colour::text, type::hero, Weight::SemiBold);
     auto lines = p.wrap(title, style, zone::width - 2 * 10, 2);
     float y = zone::picture_y + 8;
     for (const auto& line : lines) { p.text(line, 10, y, zone::width - 20, style.size * 1.2f, style); y += style.size * 1.2f; }
@@ -106,9 +107,10 @@ void chord_grid(Paint& p, const Snapshot& s) {
     auto c = colour_of(s);
     constexpr float gap = 4, top = zone::picture_y + 2;
     constexpr float w = (zone::width - 2 * zone::pad - 3 * gap) / 4, ch = (zone::picture_h - 4 - 3 * gap) / 4;
+    const PadGrid grid {zone::pad, top, w, ch, gap, gap};
     for (unsigned pad = 0; pad < 16; ++pad) {
-        unsigned row = 3 - pad / 4, column = pad % 4;
-        float x = zone::pad + column * (w + gap), y = top + row * (ch + gap);
+        const PadCell at = grid.at(pad);
+        const float x = at.x, y = at.y;
         bool held = s.ui.held_pads & (1u << pad);
         unsigned index = track.engine == EngineKind::Sampler ? pad % 16 : prog_index(track, pad);
         const auto& chord = track.prog.chords[index];
@@ -170,9 +172,10 @@ void draw(Paint& p, const Snapshot& s) {
     };
     constexpr float gap = 4, top = zone::picture_y + 2;
     constexpr float w = (zone::width - 2 * zone::pad - 3 * gap) / 4, ch = (zone::picture_h - 4 - 3 * gap) / 4;
+    const PadGrid grid {zone::pad, top, w, ch, gap, gap};
     for (unsigned pad = 0; pad < 16; ++pad) {
-        unsigned row = 3 - pad / 4, column = pad % 4;
-        float x = zone::pad + column * (w + gap), y = top + row * (ch + gap);
+        const PadCell at = grid.at(pad);
+        const float x = at.x, y = at.y;
         bool held = s.ui.held_pads & (1u << pad);
         auto note = pad_note(s.project, track, pad);
         if (drums) { // the voice there by name, else its note (or channel in Multi mode); no voice at all: dark
@@ -223,8 +226,8 @@ void draw_levels_sheet(ui::Paint& p, const Snapshot& s) {
     h.right.push_back(tag_of(s, s.ui.track));
     if (s.ui.levels_sheet == levels_sheet_files) {
         const bool folder_in_hand = s.ui.prog_cursor_folder;
-        soft_keys(p, SoftKeys {{"BACK", "", folder_in_hand ? "OPEN" : "PICK"}, 2, c,
-                               {KeyIcon::Back, KeyIcon::None, folder_in_hand ? KeyIcon::None : KeyIcon::Check}});
+        soft_keys(p, SoftKeys {{"BACK", "", folder_in_hand ? "OPEN" : "PICK"}, -1, c,
+                               {KeyIcon::Back, KeyIcon::None, folder_in_hand ? KeyIcon::None : KeyIcon::Check}}.with_bright(2));
         const juce::String where = s.ui.prog_folder_name[0] ? juce::String::fromUTF8(s.ui.prog_folder_name).toUpperCase().substring(0, 14) : juce::String("FILE");
         h.left.push_back(pill(where + " " + juce::String(s.ui.prog_cursor + 1) + " / " + juce::String(s.ui.prog_view_count)));
         header(p, h);
@@ -256,7 +259,7 @@ void draw_levels_sheet(ui::Paint& p, const Snapshot& s) {
         chord_grid(p, s);
         return;
     }
-    soft_keys(p, SoftKeys {{"BACK", "", "DONE"}, 2, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}});
+    soft_keys(p, SoftKeys {{"BACK", "", "DONE"}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}}.with_bright(2));
     const unsigned index = s.ui.chord_index % prog_chords;
     auto name = prog_pad_name(track, index);
     juce::String chord = juce::String::fromUTF8(name.chord.c_str()) + (name.bass.empty() ? juce::String() : "/" + juce::String::fromUTF8(name.bass.c_str()));

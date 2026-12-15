@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+#include "melodee/shell/looper_jobs.h"
 #include "melodee/shell/midi_io.h"
 #include "melodee/shell/app_profile.h"
 #include "melodee/engine/engine_host.h"
@@ -112,21 +113,17 @@ void Context::set_midi(unsigned row, unsigned value) {
 
 void Context::midi_learn(unsigned row) {
     if (!midi_row_learns(row)) return;
-    if (midi_learning() && ui.midi_learn_row == row) { ui.midi_learn_until = 0; notice("Learn off"); return; }
+    if (midi_learning() && ui.midi_learn_row == row) { ui.midi_learn_until = 0; notice(ui::Icon::Din, "Learn off"); return; }
     ui.midi_learn_row = uint8_t(row);
     ui.midi_learn_until = std::max<uint32_t>(now + learn_ms, 1);
-    notice(row == PresetCcRow ? "Turn a knob to the right" : row == PlayCcRow || row == RecordCcRow ? "Press a pedal or button" : "Move a control");
+    notice(ui::Icon::Din, row == PresetCcRow ? "Turn knob right" : row == PlayCcRow || row == RecordCcRow || midi_row_loops(row) ? "Press button" : "Move control");
 }
 
 bool Context::midi_learning() const { return ui.midi_learn_until && now < ui.midi_learn_until && ui.page == PageId::MidiConfig; }
 
 void Context::learned_midi(unsigned row) {
-    const auto& m = ui.settings.midi;
-    const unsigned cc = row == TrackCcRow ? m.track_cc : row == PatternCcRow ? m.pattern_cc : row == SceneCcRow ? m.scene_cc
-                      : row == PlayCcRow ? m.play_cc : row == RecordCcRow ? m.record_cc : m.preset_cc;
-    std::string said = std::string(midi_row_name(row)) + " " + std::to_string(cc) + ", ch " + std::to_string(m.remote_channel);
-    if (row == PresetCcRow) said += ", " + std::string(knob_mode_name(m.preset_knob));
-    notice(said);
+    const unsigned cc = midi_row_choice(ui.settings, track(), row);
+    notice(ui::Icon::Din, "CC " + std::to_string(cc) + " learned"); // the row, its channel and the knob's mode: on the page
     if (store) store->save_settings(ui.settings.text());
 }
 
@@ -134,7 +131,7 @@ void Context::midi_panic() {
     midi_release_all();
     send({Type::AllNotesOff, 255}); // the engines, and the notes the engine host still owes an off
     ++midi_panics;
-    notice("MIDI panic");
+    notice(ui::Icon::Din, "MIDI panic");
 }
 
 void Context::reset_settings() {
@@ -144,7 +141,7 @@ void Context::reset_settings() {
     send_click();
     send_repeat_velocity();
     send_mute_kind();
-    notice("Factory settings");
+    notice(ui::Icon::Gear, "Factory settings");
 }
 
 // --- In ---
@@ -180,10 +177,11 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
     if (knob) { remote_knob(c, unsigned(m.getChannel()), unsigned(m.getControllerNumber()), unsigned(m.getControllerValue())); return; }
     if (remote.kind != RemoteJob::Kind::None) { do_remote(c, remote); return; }
     // Roadmap P4 (docs/MIDI_TRACKS.md M3): a channel message for a MIDI track goes out again on its own port and channel
-    // (notes, pressure, bend; CCs as they came), unless it would come straight back in (the input is one of its
-    // outputs and the channel is its own: the instrument wants Local Off); Thru then skips it, so nothing doubles.
+    // (notes, pressure, bend; CCs and program changes as they came), unless it would come straight back in (the input
+    // is one of its outputs and the channel is its own: the instrument wants Local Off); Thru then skips it, so nothing
+    // doubles.
     uint16_t echo = 0;
-    if (packet.size <= 3 && packet.bytes[0] >= 0x80 && packet.bytes[0] < 0xf0 && !m.isProgramChange()) {
+    if (channel_message && !(m.isProgramChange() && program_launches(config, unsigned(m.getChannel()), config_port))) {
         uint16_t tracks = note_tracks(config, own, heard, c.ui.track, unsigned(m.getChannel()), config_port);
         for (unsigned t = 0; t < track_count; ++t) {
             const auto& tr = c.project.tracks[t];
@@ -274,16 +272,17 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
     int channel = m.getChannel();
     if (m.isController()) banks.control(unsigned(channel), unsigned(m.getControllerNumber()), unsigned(m.getControllerValue()));
     if (m.isProgramChange()) {
+        if (echo) echo_raw(c, packet.bytes.data(), packet.size, echo, packet.timestamp_ns);
         if (config.program_change == program_plugin) { // the plug-ins of the tracks a note on its channel would play
             c.midi_program(note_tracks(config, own, heard, c.ui.track, unsigned(channel), config_port),
                            banks.place(unsigned(channel), unsigned(m.getProgramChangeNumber())));
             return;
         }
-        if (!config_port || config.program_change != program_sequence || (config.in_channel && config.in_channel != channel)) return;
+        if (!program_launches(config, unsigned(channel), config_port)) return;
         int pattern = m.getProgramChangeNumber();
         if (pattern >= int(pattern_count)) return;
         c.launch_scene(unsigned(pattern), true); // sequence n, as a pad on Sequences
-        c.notice("Program change: SEQ " + std::to_string(pattern + 1));
+        c.notice(ui::Icon::Din, "Scene " + std::to_string(pattern + 1)); // by program change
         return;
     }
     uint16_t tracks = note_tracks(config, own, heard, c.ui.track, unsigned(channel), config_port);
@@ -368,15 +367,11 @@ void MidiIo::remote_knob(Context& c, unsigned channel, unsigned cc, unsigned val
     if (c.midi_learning()) {
         const unsigned row = c.ui.midi_learn_row;
         if (!learn.take(c.ui.midi_learn_until, channel, cc, value, row == PresetCcRow ? learn_values : 1, c.now)) return;
+        midi_row_learned(c.ui.settings, c.track(), row, cc);
         if (row == PresetCcRow) {
-            m.preset_cc = uint8_t(cc);
             m.preset_knob = guess_knob(learn.values);
             preset_last = -1;
-        } else if (row == TrackCcRow) m.track_cc = uint8_t(cc);
-        else if (row == PatternCcRow) m.pattern_cc = uint8_t(cc);
-        else if (row == PlayCcRow) m.play_cc = uint8_t(cc);
-        else if (row == RecordCcRow) m.record_cc = uint8_t(cc);
-        else m.scene_cc = uint8_t(cc);
+        }
         m.remote_channel = uint8_t(channel);
         c.ui.midi_learn_until = 0;
         c.learned_midi(row);
@@ -388,27 +383,31 @@ void MidiIo::remote_knob(Context& c, unsigned channel, unsigned cc, unsigned val
 }
 
 // Remote: a CC on MIDI Config's Remote channel selects a track, launches a pattern on the selected track or a scene, or
-// presses Play (Stop while playing) or Seq Record (issue 7: a foot pedal, the hands on the keys).
+// presses Play (Stop while playing) or Seq Record (issue 7: a foot pedal, the hands on the keys), or works the Looper
+// (issue 151: the hands on a guitar).
 void MidiIo::do_remote(Context& c, const RemoteJob& job) {
     using K = RemoteJob::Kind;
     switch (job.kind) {
     case K::Track:
         if (job.index != c.ui.track % track_count) c.select_track(job.index);
-        c.notice("Track " + std::to_string(job.index + 1));
+        c.notice(ui::Icon::Din, "Track " + std::to_string(job.index + 1));
         break;
     case K::Pattern:
         c.pick(c.ui.track % track_count, job.index);
-        c.notice("Pattern " + print_pattern_name(job.index));
+        c.notice(ui::Icon::Din, "Clip " + print_pattern_name(job.index));
         break;
     case K::Scene:
         c.launch_scene(job.index);
-        c.notice("Sequence " + print_pattern_name(job.index));
+        c.notice(ui::Icon::Din, "Scene " + print_pattern_name(job.index));
         break;
     case K::Play:
         if (c.host.playing()) c.stop();
         else c.play();
         break;
     case K::Record: c.seq_record(); break; // as the button: arm, record now, or stop recording
+    case K::LoopRecord: case K::LoopPlay: case K::LoopUndo: case K::LoopNext:
+        loop_pedal(c, job.kind == K::LoopRecord ? looper::Do::Primary : job.kind == K::LoopPlay ? looper::Do::Toggle : looper::Do::Undo, job.kind == K::LoopNext);
+        break;
     default: break;
     }
 }
@@ -656,7 +655,7 @@ void MidiIo::deliver(Context& c, MidiOutput& out, const MidiOutEvent& e) {
         if (cv_blocked || (e.kind == K::CvLow && !cv_taken)) break; // the line is only ever taken by a pulse (opt-in)
         if (!out.sync(e.kind == K::CvHigh)) { // the kernel or another program holds SYNC OUT
             cv_blocked = true; cv_ok.store(false);
-            c.notice("CV/sync out: the jack is busy");
+            c.notice(ui::Icon::Jack, "Sync out busy");
             c.send({Type::MidiSync, 0, 0, 2, 0});
             break;
         }
@@ -708,7 +707,7 @@ void MidiIo::pump(Context& c, MidiOutput& out, Clock::time_point now) {
         sysex.bytes = std::move(c.sysex_queue.front().bytes);
         c.sysex_queue.erase(c.sysex_queue.begin());
         sysex.at = 0; sysex.next_ns = 0; sysex.active = true;
-        if (c.host.playing()) c.notice("SysEx going out: notes wait");
+        if (c.host.playing()) c.notice(ui::Icon::Din, "SysEx \xc2\xb7 notes wait"); // the notes wait behind it
     }
     if (sysex.active) {
         int64_t at_ns = ns_of(now);

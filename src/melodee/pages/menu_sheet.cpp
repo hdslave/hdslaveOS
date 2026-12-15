@@ -8,6 +8,7 @@
 #include "melodee/pages/common.h"
 #include "melodee/shell/menu.h"
 #include "melodee/ui/widgets.h"
+#include "melodee/ui/pad_grid.h"
 
 namespace melodee {
 using namespace ui;
@@ -34,10 +35,13 @@ Icon job_icon(MenuJob job) {
     case J::TrackMove: return Icon::Swap;
     case J::TrackCopy: return Icon::Copy;
     case J::TrackColour: case J::SequenceColour: return Icon::Pads;
+    case J::RollTrig: return Icon::Knob; // the cards K1-K3 turn
     case J::Looper: return Icon::Loop;
     case J::Freeze: return Icon::Snow;
     case J::Stems: return Icon::Layers;
     case J::Flatten: return Icon::Wav;
+    case J::SequenceToSong: return Icon::Flag; // as SONG on GO
+    case J::SongCopyPart: return Icon::Copy;
     default: return Icon::None;
     }
 }
@@ -57,7 +61,7 @@ void draw_menu(Paint& p, const Snapshot& s) {
     bool here = ui.menu == menu_here_view && n;
     p.fill(0, zone::soft_y, zone::width, zone::soft_h, colour::bg);
     if (ui.menu == menu_learn_view) { // LEARN: the lessons as cards, a check on those done
-        soft_keys(p, SoftKeys {{"BACK", "", "START"}, 2, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}});
+        soft_keys(p, SoftKeys {{"BACK", "", "START"}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}}.with_bright(2));
         CardSheet m;
         m.chip = "LEARN"; m.title = "LESSONS";
         unsigned done = 0;
@@ -78,7 +82,8 @@ void draw_menu(Paint& p, const Snapshot& s) {
         CardSheet m;
         m.chip = "MENU"; m.title = menu_page_name(ui.page);
         m.detail = "HERE"; m.detail_colour = colour::mid;
-        for (unsigned k = 0; k < n; ++k) m.items[k] = card_item(job_icon(items[k].job), items[k].name, items[k].key, false, items[k].danger);
+        for (unsigned k = 0; k < n; ++k) // a game controller has none of the MPC's shortcuts (melodee/console/): left out
+            m.items[k] = card_item(job_icon(items[k].job), items[k].name, s.ui.console ? "" : items[k].key, false, items[k].danger);
         m.count = n; m.current = ui.menu_row % n;
         card_sheet(p, m);
         return;
@@ -104,14 +109,18 @@ void draw_menu(Paint& p, const Snapshot& s) {
     constexpr float gap = 4, tw = (zone::width - 2 * zone::pad - 3 * gap) / 4, th = 36, top = zone::picture_y + 2;
     const auto& places = menu_places();
     unsigned lit = ui.menu_tile % 16;
+    constexpr PadGrid grid {zone::pad, top, tw, th, gap, gap};
     for (unsigned pad = 0; pad < 16; ++pad) { // pads 13-16 along the top, 1-4 along the bottom
-        float x = zone::pad + float(pad % 4) * (tw + gap), y = top + float(3 - pad / 4) * (th + gap);
+        const PadCell at = grid.at(pad);
+        const float x = at.x, y = at.y;
         auto c = group_colour(places[pad].group);
         bool on = pad == lit;
         if (!menu_tile_shown(ui, pad) || (ui.lesson && pad != 15)) { p.fill(x, y, tw, th, colour::quiet, 4); continue; } // Basic leaves it out, or a lesson runs: its pad stays empty
         p.fill(x, y, tw, th, on ? colour::raised : colour::panel, 4);
-        if (on) p.ring(x, y, tw, th, c, 4, 1.2f);
+        const bool unsaved = places[pad].page == PageId::Project && s.dirty; // D6-B: changes not on the card yet
+        if (on || unsaved) p.ring(x, y, tw, th, unsaved ? colour::amber : c, 4, 1.2f);
         icon(p, place_icon(pad), x + 5, y + 5, 12, c, 1.4f);
+        if (unsaved) p.circle(x + 23, y + 11, 2.5f, colour::amber);
         p.text(juce::String(pad + 1), x + tw - 24, y + 3, 19, 13, plain(colour::dim, type::small, Weight::Medium), juce::Justification::centredRight);
         juce::String name(ui.lesson && pad == 15 ? "LEAVE" : places[pad].name); // a lesson: its way out
         p.text(name, x + 5, y + 20, tw - 8, 13, p.fit(name, caps_text(on ? colour::text : colour::sec), tw - 8, type::floor));
@@ -121,7 +130,7 @@ void draw_menu(Paint& p, const Snapshot& s) {
     p.fill(zone::pad, fy, fw, 20, colour::panel, 4);
     juce::String name(ui.lesson && lit == 15 ? "LEAVE THE LESSON" : places[lit].name);
     float nw = p.text(name, zone::pad + 6, fy + 3, fw - 12, 14, caps_text(colour::text));
-    juce::String key = places[lit].key[0] ? juce::String::fromUTF8("\xc2\xb7 ") + places[lit].key : juce::String();
+    juce::String key = places[lit].key[0] && !s.ui.console ? juce::String::fromUTF8("\xc2\xb7 ") + places[lit].key : juce::String();
     if (lit == 15 && !ui.lesson) key = juce::String::fromUTF8("\xc2\xb7 ") + juce::String(lesson_count) + " LESSONS";
     p.text(key, zone::pad + 6 + nw + 5, fy + 3, fw - 17 - nw, 14, p.fit(key, caps_text(colour::mid), fw - 17 - nw, type::floor));
 }

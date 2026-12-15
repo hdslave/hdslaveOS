@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/pages/input_meter.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/ui/glyphs.h"
 #include "melodee/ui/tokens.h"
 #include <algorithm>
@@ -35,9 +36,9 @@ void input_meter(Paint& p, const Snapshot& s, juce::Colour c, float x, float y, 
         auto text = db_text(float(in.threshold));
         float tw = p.width(text, mark);
         p.text(text, std::clamp(tx - tw / 2, x, x + w - tw), by + 17, tw + 1, 14, mark);
-    } else { // at once: the play sign at the start of the bar
+    } else { // at once: the play sign at the start of the bar (K3's THRESHOLD card says At once; the stock app's words too)
         icon(p, Icon::Play, x, by + 12, 11, colour::amber);
-        p.text("AT ONCE", x + 14, by + 11, 80, 14, caps_text(colour::amber));
+        if (stock_record()) p.text("AT ONCE", x + 14, by + 11, 80, 14, caps_text(colour::amber));
     }
 }
 

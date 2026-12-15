@@ -70,14 +70,14 @@ void set_sysex(Context& c, unsigned t, int choice) {
 
 void send_sysex(Context& c, unsigned t) {
     const auto& track = c.project.tracks[t % track_count];
-    if (track.engine != EngineKind::Midi || !track.midi.sysex[0]) { c.notice("No SysEx file"); return; }
+    if (track.engine != EngineKind::Midi || !track.midi.sysex[0]) { c.notice(ui::Icon::Ban, "No SysEx file"); return; }
     std::ifstream in;
     for (const auto& folder : sysex_folders(c)) // the one in Melodee/SysEx first
         if (!folder.empty() && !in.is_open()) in.open(folder + "/" + track.midi.sysex, std::ios::binary);
-    if (!in.is_open()) { c.notice("SysEx: no file"); return; }
+    if (!in.is_open()) { c.notice(ui::Icon::Warn, "SysEx not found"); return; }
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (bytes.size() > 65536) { c.notice("SysEx: over 64 KB"); return; }
-    if (bytes.empty() || bytes.front() != 0xf0) { c.notice("SysEx: not a .syx"); return; }
+    if (bytes.size() > 65536) { c.notice(ui::Icon::Din, "64 KB max"); return; }
+    if (bytes.empty() || bytes.front() != 0xf0) { c.notice(ui::Icon::Warn, "Not a .syx"); return; }
     c.sysex_queue.push_back({uint8_t(t % track_count), std::move(bytes)});
     c.ui.sysex_percent[t % track_count] = 1;
 }

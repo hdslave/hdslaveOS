@@ -13,6 +13,7 @@
 // crossing (Zero Snap is always on).
 #include "melodee/shell/app_profile.h"
 #include "melodee/shell/context.h"
+#include "melodee/shell/device_places.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/project_store.h"
@@ -27,6 +28,20 @@
 #include <thread>
 
 namespace melodee {
+
+// The region in sixteen parts (Ableton Move's steps on Chop): part `part` on to the region's end, at the kit pad's
+// speed as a slice is heard; a take under way is left alone.
+void Context::chop_play_part(unsigned part) {
+    const uint32_t frames = chop_frames(project, ui);
+    if (!frames || chop_take_playing(project, ui, now)) return;
+    const uint32_t from = std::min(ui.chop_from, frames), to = ui.chop_to && ui.chop_to <= frames ? ui.chop_to : frames;
+    if (to <= from) return;
+    Command c {Command::Type::Audition, ui.track, 0, uint16_t(chop_kit_pad() + 1), 100};
+    c.pad.sample = ui.chop_sample;
+    c.pad.start = from + uint32_t(uint64_t(to - from) * (part % 16) / 16);
+    c.pad.end = to;
+    send(c);
+}
 
 void Context::chop_tap(unsigned pad, uint8_t velocity) {
     auto& sl = ui.slices;
@@ -140,7 +155,7 @@ void Context::reverse_slice() {
     if (edit && finish_scope(*edit)) { edits.push(std::move(*edit)); dirty = true; }
     sync_chops(); // the next hit plays it so
     const bool heard = slice_heard_reversed(track(), ui.chop_sample, sl, n); // as it plays: the pad's Reverse turned round
-    notice("Slice " + std::to_string(n + 1) + (heard ? " Reverse on" : " Reverse off"));
+    notice(ui::Icon::Reverse, "Slice " + std::to_string(n + 1) + (heard ? " on" : " off")); // its Reverse
 }
 
 // The chops that changed since they were last sent (Chop's own as it is edited), a few a pass: the audio thread swaps
@@ -161,10 +176,17 @@ void Context::sync_chops() {
     }
 }
 
-// 3b (issue 24): asked first when slice hits play the slices from `first` on, once a visit to Chop.
+// 3b (issue 24): when slice hits play the slices from `first` on, said once a visit to Chop with the undo keys (D1-A);
+// the stock profile asks first.
 void Context::chop_change(unsigned first, std::function<void()> change) {
     const unsigned hits = ui.chop_rechop_ok ? 0 : slice_hits(project, patterns, ui.chop_sample, first);
     if (!hits) { change(); return; }
+    if (acts_at_once(UiState::Ask::Rechop, asks_before_undoable())) { // D1-A: done, said once a visit, undo brings them back
+        ui.chop_rechop_ok = true;
+        change();
+        undo_notice(ui::Icon::Scissors, std::to_string(hits) + (hits == 1 ? " hit changed" : " hits changed"), UiState::NoticeUndo::Changed);
+        return;
+    }
     chop_pending = std::move(change);
     ask(*this, UiState::Ask::Rechop, int(hits));
 }
@@ -235,7 +257,7 @@ void Context::chop_clear() {
     sl.whole(sl.start[0], sl.stop[sl.count - 1]);
     ui.chop_hand.clear(); ui.chop_slice = 0; ui.chop_more = false; ui.chop_focus = 0;
     chop_unfollow(ui);
-    notice("All cuts out");
+    notice(ui::Icon::Trash, "All cuts out");
 }
 
 // SHIFT + the wheel on Chop: the cut the wheel moves (the slice's start, or its end after K2) onto the next hit the way
@@ -281,7 +303,7 @@ void Context::keep_chop() {
             if (mode == 1) pad.stock_threshold = uint8_t(std::clamp(amount, 0, 100));
         }
     }
-    if (ui.chop_sample < sample_slots && ui.slices.count) {
+    if (ui.chop_sample < sample_slots && ui.slices.count && ui.chop_sample != chop_dropped) {
         const auto& kept = project.chops[ui.chop_sample];
         SampleChop now;
         now.from = ui.chop_from; now.to = ui.chop_to; now.mode = ui.chop_mode;
@@ -301,10 +323,41 @@ void Context::keep_chop() {
     write_chops();
 }
 
+namespace {
+bool same_chop(const SampleChop& a, const SampleChop& b) {
+    return a.from == b.from && a.to == b.to && a.mode == b.mode && a.amount == b.amount && a.slices.same(b.slices) && a.hand.same(b.hand);
+}
+} // namespace
+
+bool Context::chop_cancel() {
+    if (!chop_visit.open || ui.page != PageId::Chop) return false;
+    const ChopVisit entry = chop_visit;
+    chop_visit.open = false;
+    end_take();
+    const bool changed = !(chop_of(ui) == entry.ui);
+    if (changed) restore_chop(entry.ui);
+    const unsigned sample = entry.ui.sample;
+    if (sample < sample_slots) {
+        if (!same_chop(project.chops[sample], entry.kept)) { // a save on Chop wrote this visit's slices: the file's again
+            auto& kept = project.chops.edit(sample);
+            kept = entry.kept;
+            kept.unwritten = true; // none: its slices taken out of the file
+            write_chops();
+        }
+        if (entry.fresh) chop_dropped = uint16_t(sample); // made on opening: the next save writes none
+    }
+    if (changed) {
+        const unsigned n = entry.ui.slices.count;
+        undo_notice(ui::Icon::Scissors, "Cancelled \xc2\xb7 " + std::to_string(n) + (n == 1 ? " slice" : " slices"), UiState::NoticeUndo::Changed);
+    }
+    return changed;
+}
+
 // Every chop not yet in its WAV file written there, on a thread of its own (a file is copied whole). A file that
 // cannot be written (not a WAV, read-only) keeps its chop while the project is open.
 void Context::write_chops() {
     std::vector<std::pair<std::string, SampleChop>> due;
+    chops_due.clear();
     for (unsigned n = 0; n < sample_slots; ++n) {
         const auto& c = project.chops[n];
         const auto& ref = project.samples[n];
@@ -313,6 +366,7 @@ void Context::write_chops() {
         if (file.empty()) continue; // kept here until it has a file of its own to go into
         project.chops.edit(n).unwritten = false;
         due.emplace_back(file, c);
+        chops_due.emplace_back(n, c);
     }
     if (due.empty()) return;
     std::thread([due = std::move(due)] { for (const auto& [path, chop] : due) write_mpc_slices(path, chop); }).detach();
@@ -323,6 +377,7 @@ void Context::write_chops() {
 // the project open (its copy there has its name); none for a file put on a pad from elsewhere until it has a copy there
 // under a name of the project's (the store gives it one), nor for a file the temp project's folder does not have.
 std::string Context::chop_file(const std::string& path) const {
+    if (library && in_read_only_place(path, library->card())) return {}; // the device's own sounds: never written
     if (!app_profile().stock_projects) return path;
     namespace fs = std::filesystem;
     const fs::path file(path), temp(stock_temp_data());

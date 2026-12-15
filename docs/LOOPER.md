@@ -40,8 +40,8 @@ Each loop is in one state: **Empty**, **Armed** (waits for its boundary),
   plays and stops. Overdub always punches at once.
 - **Length**: Free, 1, 2, 4, 8, 16, 32, 64, 128 bars; set before recording.
   A loop has 64 s of memory. A longer length gets memory made for it: the
-  first press says "making memory, press again". "Not enough memory for it"
-  when the MPC does not have that much free.
+  first press says "L1 · press again". "L1 · memory full" when the MPC does
+  not have that much free.
 - **Level** is the loop track's level; **Feedback** (0–100 %) is how much of
   the old layers each overdub pass keeps.
 - **Undo** takes the last overdub pass back, again redoes it (the layer count
@@ -55,8 +55,12 @@ Each loop is in one state: **Empty**, **Armed** (waits for its boundary),
   Input Config's gain; one side is copied to both, centred). Each loop picks
   its own, so L1 on Rear L, L2 on Rear R and L3 on USB-C record at once. The
   mic and the rear inputs share one converter pair, so one loop on each is
-  refused ("Mic and Rear share one input") and the picker skips the other;
-  a loop's pick routes it whatever Input Config says, and USB-C stays open
+  refused (the mic and "Input in use") and the picker skips the other;
+  a loop's pick routes it while the loop is armed, records or overdubs (and
+  250 ms on), or is selected with the Looper or its held grid up. Otherwise
+  Input Config's source, a running take or a MIDI track on the other side has
+  the converter (`loop_input_needs()`). A loop does not start against a
+  running take or another loop on the other side. USB-C stays open
   while a loop uses it. A loop on its own input hears it through its track
   as Input Config's **Monitor** says: Off never, On always, Auto while it
   is armed, records or overdubs (a block after Monitor). A loop never
@@ -87,6 +91,12 @@ Each loop is in one state: **Empty**, **Armed** (waits for its boundary),
   the loop, and stops the loop. A loop recording or overdubbing cannot be
   committed; without a card, one longer than 60 s is refused (a sample is then
   kept in memory); with one, a long loop is written and played from the card.
+- **Commit to a take** (audio tracks, D13-A): the loop is copied on the
+  service thread, written as the track's next `Take NNN.wav` (24-bit, with
+  its peaks) in `<project> Audio`, and put into the pattern in hand as its
+  take, one undo: the pattern's length is the loop's whole bars (at least
+  one, at most 128), WARP off, BPM the loop's tempo. The loop plays on; + note
+  is for kits. The project must have been saved.
 
 Memory: each loop holds 64 s of stereo audio and as much again for the undo,
 at the device's rate (`looper::frames_at`): 45 MB a loop at 44.1 kHz,
@@ -127,7 +137,7 @@ them, for the selected loop:
 | Key | Press | With Shift held |
 | --- | --- | --- |
 | B1 | **BACK**: the page again (the panel under it is the loop itself, its ring, state and length) | **CLEAR** the loop (asks) |
-| B2 | **COMMIT**: the loop onto the kit's next empty pad (the panel names it: TO B01; PICK A KIT, KIT FULL) | **+ NOTE**: commit, a note at bar 1 as long as the loop, the loop stopped |
+| B2 | **COMMIT**: the loop onto the kit's next empty pad, or on an audio track into the pattern in hand as its take (the panel names it: TO B01, TO 13 · A1; KIT OR AUDIO, KIT FULL, SAVE FIRST) | **+ NOTE** (kits): commit, a note at bar 1 as long as the loop, the loop stopped |
 | B3 | **PLAY** or **STOP** on the next boundary (NEXT BAR, NEXT BEAT, AT ONCE as Quantize says); a change waiting: **CANCEL** | **STOP** at once (a take closes on its whole bars), or **PLAY** at once a stopped loop |
 
 A key that would do nothing is dim. **K1 SOURCE** turns through what the

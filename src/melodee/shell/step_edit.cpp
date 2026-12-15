@@ -9,6 +9,7 @@
 #include "melodee/shell/step_lane.h"
 #include "melodee/shell/step_sounds.h"
 #include "melodee/shell/undo_scope.h"
+#include "melodee/shell/pattern_name.h"
 #include <string>
 #include <algorithm>
 
@@ -25,6 +26,7 @@ void follow(Context& c, uint32_t tick, int key) {
     unsigned step = tick / pattern.q();
     c.ui.step_cursor = int16_t(std::min<unsigned>(step, 0x7fff));
     c.ui.steps_bar = uint8_t(std::min<unsigned>(step / bar_steps, 255));
+    c.ui.roll_at = int32_t(tick); // Roll's cursor on the note's own tick
     auto in = step_events(pattern, step);
     c.ui.step_event = 0;
     for (unsigned n = 0; n < in.count; ++n) {
@@ -83,16 +85,18 @@ void seq_follow(Context& c) {
     uint64_t elapsed = uint64_t(c.host.pass_of(ui.track)) * std::max<uint32_t>(pattern.length, 1) + uint32_t(position);
     unsigned at = unsigned(elapsed % loop / pattern.q()); // the step that plays, on a kit lane of its own length too
     if (at >= steps) return;
-    int mark = int(mode == 2 ? at : at / bar_steps);
+    // Roll zoomed in under a bar (Shift + K3) pages a view at a time, so it marks each view's worth.
+    const unsigned page = roll ? std::min<unsigned>(roll_view_steps(pattern, ui), bar_steps) : bar_steps;
+    int mark = int(mode == 2 ? at : at / page);
     if (mark == ui.follow_step) return;
     ui.follow_step = int16_t(mark);
     if (ui.held_step >= 0 || ui.held_note >= 0 || ui.sheet_open) return; // in the middle of an edit: it stays
     unsigned caret = cursor_step(pattern, ui), to = at;
     if (mode == 1 && roll) { // the playing bar in view, the cursor where it sat in the view
-        unsigned first = roll_first(pattern, ui);
-        if (at >= first && at < first + roll_columns) return;
-        int offset = std::clamp(int(caret) - int(first), int(roll_margin), int(roll_columns - 1 - roll_margin));
-        ui.roll_view = int16_t(at / bar_steps * bar_steps);
+        unsigned first = roll_first(pattern, ui), view = roll_view_steps(pattern, ui), margin = roll_view_margin(view);
+        if (at >= first && at < first + view) return;
+        int offset = std::clamp(int(caret) - int(first), int(margin), std::max(int(margin), int(view) - 1 - int(margin)));
+        ui.roll_view = int16_t(at / page * page);
         to = std::min(roll_first(pattern, ui) + unsigned(offset), steps - 1);
     } else if (mode == 1) { // the same step of the playing bar
         if (caret / bar_steps == at / bar_steps) return;
@@ -102,7 +106,7 @@ void seq_follow(Context& c) {
     ui.steps_bar = uint8_t(std::min(to / bar_steps, 255u));
     ui.step_event = 0;
     ui.spare_step = -1;
-    if (roll) { roll_follow(pattern, ui); roll_select(pattern, ui, roll_lane(c.track())); }
+    if (roll) { roll_follow(pattern, ui, roll_lane(c.track())); roll_select(pattern, ui, roll_lane(c.track())); }
 }
 
 void step_move(Context& c, int way) {
@@ -186,20 +190,20 @@ void set_event_condition(Context& c, int condition) {
 void erase_event(Context& c) {
     auto& pattern = c.pattern();
     int at = selected_event(pattern, c.ui);
-    if (at < 0) { c.notice("No event here"); return; }
-    std::string what = "Erase " + key_label(c.track(), pattern.events[size_t(at)].key);
+    if (at < 0) { c.notice(ui::Icon::Ban, "No event here"); return; }
+    const std::string name = key_label(c.track(), pattern.events[size_t(at)].key), what = "Erase " + name;
     c.edit_pattern(c.ui.track, c.track().pattern, what.c_str(), [&] {
         pattern.events.erase(pattern.events.begin() + at);
         c.sync_pattern(c.ui.track, c.track().pattern);
     });
     event_move(c, 0); // the selection stays inside the step
-    c.notice(what);
+    c.notice(ui::Icon::Trash, name);
 }
 
 bool grow_to_step(Context& c, unsigned step) {
     auto& ui = c.ui;
     auto& p = c.pattern();
-    uint32_t length = spare_length(c.project, p, step);
+    uint32_t length = spare_length(c.project, p, step, c.track().pattern);
     if (!length) return false;
     c.stop_growing(ui.track, c.track().pattern); // a Free take's growing ends with a length set by hand
     p.length = length;
@@ -209,8 +213,8 @@ bool grow_to_step(Context& c, unsigned step) {
     ui.spare_step = -1;
     ui.step_cursor = int16_t(std::min(step, 0x7fffu));
     ui.steps_bar = uint8_t(std::min(step / bar_steps, 255u));
-    unsigned bars = pattern_bars(c.project, p);
-    c.notice("P" + std::to_string(c.track().pattern % pattern_count + 1) + ": " + std::to_string(bars) + (bars == 1 ? " bar" : " bars"));
+    unsigned bars = pattern_bars(c.project, p, c.track().pattern);
+    c.notice(ui::Icon::Pattern, pattern_name(c.track().pattern) + " \xc2\xb7 " + std::to_string(bars) + (bars == 1 ? " bar" : " bars"));
     return true;
 }
 
@@ -220,7 +224,7 @@ unsigned caret_of(const Pattern& p, const UiState& ui) { return edit_caret(ui, p
 // else round the pattern either way.
 void caret_to(Context& c, int step) {
     const auto& p = c.pattern();
-    int steps = int(p.steps()), end = int(spare_end(c.project, p));
+    int steps = int(p.steps()), end = int(spare_end(c.project, p, c.track().pattern));
     auto& ui = c.ui;
     ui.spare_step = -1;
     ui.step_event = 0;
@@ -254,6 +258,7 @@ void entry_write(Context& c, int key, const Level& level, uint8_t velocity) {
     e.length = note_ticks(std::min<uint32_t>(uint32_t(ui.entry_length) * q, p.length));
     e.chance = ui.entry_chance;
     p.add(e); // a note of the same key already there is replaced
+    ui.entry_note = {int32_t(e.tick), uint8_t(ui.track), uint8_t(c.track().pattern), e.key}; // the NOTE cards' now
     c.sync_pattern(ui.track, c.track().pattern);
     ui.entry_wrote = true;
 }
@@ -278,7 +283,7 @@ void held_step_key(Context& c, int key, uint8_t velocity) {
         if (key < 0 || key > 255) return;
         if (!step_velocity(pattern, st, key)) {
             if (add_lane_note(pattern, st, uint8_t(key), v)) c.sync_pattern(ui.track, t.pattern);
-            else c.notice("The pattern is full");
+            else c.notice(ui::Icon::Pattern, "Clip full");
         }
     } else {
         Step step = pattern.step(st);
@@ -334,29 +339,33 @@ void midi_entry(Context& c, int key, int pitch, uint8_t velocity, bool down) {
     if (ui.exit_open || ui.ask != UiState::Ask::None || ui.name.open() || ui.erase || ui.seq_held || ui.copying != UiState::Copying::Off) return;
     if (ui.recording && c.host.playing()) return; // played in live by Seq Record
     if (ui.page == PageId::Roll) {
-        ui.sheet_open = false; // a key leaves the sheet and writes, as a pad does
+        ui.sheet_open = false; // a key leaves the sheet and does as a pad does: writes with Seq Record armed
         const int lane = roll_lane(t);
-        c.touch_scope(pattern_scope(c.project, ui), roll_midi_gesture | uint32_t(key & 0xffff));
-        if (lane >= 0) roll_write(c, lane, velocity, pitch);
-        else roll_write(c, key, velocity);
+        if (ui.rec_armed) c.touch_scope(pattern_scope(c.project, ui), roll_midi_gesture | uint32_t(key & 0xffff));
+        if (lane >= 0) roll_play(c, lane, velocity, pitch);
+        else roll_play(c, key, velocity);
         return;
     }
-    if (ui.step_pads && ui.held_step >= 0) { held_step_key(c, key, velocity); return; }
+    if (ui.step_pads() && ui.held_step >= 0) { held_step_key(c, key, velocity); return; }
     Level level;
     level.semitones = pitch;
     entry_write(c, key, level, velocity);
 }
 
-void entry_rest(Context& c) { caret_to(c, int(caret_of(c.pattern(), c.ui)) + 1); }
+void entry_rest(Context& c) {
+    c.ui.entry_note = {}; // the caret moved by hand: the cards are the Entry values again
+    caret_to(c, int(caret_of(c.pattern(), c.ui)) + 1);
+}
 
 void entry_back(Context& c) {
+    c.ui.entry_note = {};
     auto& p = c.pattern();
     int step = int(caret_of(p, c.ui)) - 1;
     caret_to(c, step);
     unsigned at = caret_of(p, c.ui), q = p.q();
     auto in = step_events(p, at);
     if (!in.count) return;
-    std::string what = "Erase step " + std::to_string(at + 1);
+    const std::string name = "Step " + std::to_string(at + 1), what = "Erase " + name;
     c.edit_pattern(c.ui.track, c.track().pattern, what.c_str(), [&] {
         auto& pattern = c.pattern();
         pattern.events.erase(std::remove_if(pattern.events.begin(), pattern.events.end(),
@@ -364,21 +373,39 @@ void entry_back(Context& c) {
                              pattern.events.end());
         c.sync_pattern(c.ui.track, c.track().pattern);
     });
-    c.notice(what);
+    c.notice(ui::Icon::Trash, name);
 }
 
-void entry_move(Context& c, int way) { caret_to(c, int(caret_of(c.pattern(), c.ui)) + way); }
-void entry_bar(Context& c, int bars) { caret_to(c, int(bar_caret(c.project, c.pattern(), caret_of(c.pattern(), c.ui), bars))); }
+void entry_move(Context& c, int way) {
+    c.ui.entry_note = {};
+    caret_to(c, int(caret_of(c.pattern(), c.ui)) + way);
+}
+void entry_bar(Context& c, int bars) {
+    c.ui.entry_note = {}; // the caret moved by hand, as entry_move()
+    caret_to(c, int(bar_caret(c.project, c.pattern(), caret_of(c.pattern(), c.ui), bars, c.track().pattern)));
+}
 
 void set_event_nudge(Context& c, int offset) {
     auto& pattern = c.pattern();
+    if (c.ui.page == PageId::Roll && roll_selected(c.ui, c.track().pattern)) { // the marked notes, by the lead's ticks
+        const int lane = roll_lane(c.track()), lead = roll_marks_lead(pattern, c.ui, lane);
+        if (lead < 0) return;
+        const auto& e = pattern.events[size_t(lead)];
+        const int64_t to = std::clamp<int64_t>(int64_t(nudge_base(pattern, e)) + offset, 0, int64_t(pattern.length) - 1);
+        if (to == int64_t(e.tick)) return;
+        if (!roll_marks_shift(pattern, c.ui, to - int64_t(e.tick))) { c.notice(ui::Icon::Ban, "No room here"); return; }
+        c.sync_pattern(c.ui.track, c.track().pattern);
+        roll_follow(pattern, c.ui, lane);
+        roll_select(pattern, c.ui, lane);
+        return;
+    }
     if (c.ui.page == PageId::Roll) roll_select(pattern, c.ui, roll_lane(c.track())); // the note in focus
     int at = selected_event(pattern, c.ui);
     if (at < 0) return;
     const auto& e = pattern.events[size_t(at)];
     int64_t to = int64_t(nudge_base(pattern, e)) + offset;
     nudge_event(c, int(std::clamp<int64_t>(to, 0, int64_t(pattern.length) - 1) - int64_t(e.tick)));
-    if (c.ui.page == PageId::Roll) roll_follow(c.pattern(), c.ui); // the view onto it, so it stays in focus
+    if (c.ui.page == PageId::Roll) roll_follow(c.pattern(), c.ui, roll_lane(c.track())); // the view onto it, so it stays in focus
 }
 
 void erase_key_events(Context& c, int key) {
@@ -393,8 +420,10 @@ void erase_key_events(Context& c, int key) {
         found = true;
     });
     c.ui.step_event = 0;
-    if (key_is_pad(c.track(), key)) c.notice(found ? "Cleared all events from Pad " + name : std::string("No events in this pad")); // the stock MPC's words
-    else c.notice(found ? what : "No events on " + name);
+    // "A01 events" with the bin, "No A01 events"; on a pad, the stock MPC's words under the stock profile.
+    const bool pad = key_is_pad(c.track(), key);
+    if (found) c.notice(ui::Icon::Trash, name + " events", pad ? "Cleared all events from Pad " + name : name + " events");
+    else c.notice(ui::Icon::Ban, "No " + name + " events", pad ? std::string("No events in this pad") : "No " + name + " events");
 }
 
 // ---- Step SOUND's sounds on the pads
@@ -468,7 +497,7 @@ bool sounds_select(Context& c) {
     const auto& p = c.pattern();
     const unsigned st = unsigned(held ? ui.held_step : std::max<int>(ui.step_cursor, 0)) % p.steps();
     const int n = lane_event(p, st, steps_lane(t));
-    if (n < 0) { c.notice("No note on step " + std::to_string(st + 1)); return true; }
+    if (n < 0) { c.notice(ui::Icon::Ban, "Step " + std::to_string(st + 1) + " empty"); return true; }
     ui.sounds_step = int16_t(st); ui.sounds_for = ui.track; ui.sounds_slices = false;
     ui.step_cards = cards_sound;
     ui.held_step = -1; // the pads are the sounds now: letting the step's pad go keeps the step as it is
@@ -539,7 +568,7 @@ void sounds_walk(Context& c, int way) {
 
 void sounds_clear(Context& c) {
     if (edit_sound(c, "Step sound", [](Event& e) { e.sample = 0; e.slice = 0; e.flags = with_play(e.flags, StepPlay::Pad); }))
-        c.notice("Step plays its pad");
+        c.notice(ui::Icon::Trash, "Step sound"); // the step plays its pad again
     if (const Event* e = sound_note(c)) show_sound(c, *e);
 }
 
@@ -547,7 +576,7 @@ void sounds_slices(Context& c) {
     auto& ui = c.ui;
     const Event* e = sound_note(c);
     if (!e) return;
-    if (!ui.sounds_slices && !step_sound_slices(c.project, c.track(), e->key, e->sample)) { c.notice("No slices in this sample"); return; }
+    if (!ui.sounds_slices && !step_sound_slices(c.project, c.track(), e->key, e->sample)) { c.notice(ui::Icon::Ban, "No slices"); return; }
     ui.sounds_slices = !ui.sounds_slices;
     ui.sounds_bank = 0;
     if (!ui.sounds_slices) show_sound(c, *e);

@@ -27,6 +27,7 @@
 #include "runtime/app.h"
 #include "surface/leds.h"
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -52,11 +53,38 @@ public:
     void lights(SurfaceLights& lights, uint32_t now_ms);
     bool light_show_pass(SurfaceLights& lights, uint32_t now_ms); // Sample + Mute (shell/light_show.h)
     void light_style_step(int by); // Sample + Minus / Plus while the light show is on: the next style
+    // MIDI thread: the console layer (melodee/console/, a game controller in place of the surface). `job` runs
+    // under the shell's lock as one input (the background save waits), with the context; what it returns.
+    template <class Job> auto console(uint32_t now_ms, Job&& job) {
+        std::lock_guard<std::mutex> guard(lock);
+        ++context_.heavy_serial;
+        context_.now = now_ms;
+        last_input_ = now_ms;
+        return job(context_);
+    }
+    // MIDI thread: `job` reads the shell under its lock and changes nothing, counted as no input (a device's own
+    // lights, melodee/move/move_lights.h).
+    template <class Job> auto view(Job&& job) {
+        std::lock_guard<std::mutex> guard(lock);
+        return job(static_cast<const Context&>(context_));
+    }
+    // MIDI thread, under the lock (view()): the sixteen pads as the last lights() lit them, for a device that shows them.
+    const std::array<Rgb, 16>& pads_lit() const { return pads_lit_; }
+    // The wheel turned by hand (surface()); false when that changed nothing, as a cursor at its end.
+    bool console_wheel(int delta, uint32_t now_ms);
+    // Runs `inputs` (surface() calls, not under the lock); false when they changed nothing.
+    bool console_changes(const std::function<void()>& inputs);
+    // Card n (K1-K3, 3 the fader's job, shell/fader_job.h) of the page in view, or its Shift card: what it holds now, and turned by `steps` of its value
+    // as a pot's turn lands (Seq Record writes its lane); `fine`: Context::fine_edit's step instead (A held + up or
+    // down, Trim's handles by the view). The knob's own position is let go: it picks the value up again.
+    Binding console_card(unsigned n, bool shift);
+    void console_turn(unsigned n, bool shift, int steps, bool fine, uint32_t now_ms);
     // MIDI thread (parity phase 9, shell/midi_io.cpp): MIDI in from an external port, its loss, and the timed output.
     void midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t now_ms);
     void midi_lost();
     void midi_output(MidiOutput& out, MidiIo::Clock::time_point now, uint32_t now_ms);
     void midi_panic(uint32_t now_ms); // `melodee-midi panic`, as MIDI Config's row
+    void usb_host_answer(UsbHost::Answer answer, uint32_t now_ms); // the USB HOST switch done on the service thread
     void looper_ask(const LooperAsk& ask, uint32_t now_ms); // `melodee-looper` (shell/looper_jobs.h)
     float volume() const { return main_volume.load(std::memory_order_relaxed); }
     // Any thread: Settings' USB volume, Full: USB-C's main mix at full main volume, the knob left out.
@@ -65,6 +93,13 @@ public:
     bool usb_direct_on() const { return usb_direct.load(std::memory_order_relaxed); }
     bool usb_submixes_on() const { return usb_submixes.load(std::memory_order_relaxed); } // Settings' USB out
     float usb_direct_gain() const { return direct_gain.load(std::memory_order_relaxed); }
+    // Any thread: the USB DEVICE page's cards: where the main mix plays (0 the jacks, 1 the device, 2 both), the
+    // device's out level and its in gain, as gains.
+    unsigned usb_dev_out() const { return dev_out.load(std::memory_order_relaxed); }
+    float usb_dev_out_gain() const { return dev_out_gain.load(std::memory_order_relaxed); }
+    float usb_dev_in_gain() const { return dev_in_gain.load(std::memory_order_relaxed); }
+    // MIDI thread: the USB audio devices on the port, from the service thread.
+    void usb_cards(const std::vector<std::string>& names, uint32_t now_ms);
     unsigned screen() const { return screen_wanted.load(std::memory_order_relaxed); } // brightness %, 0: leave it
     // Any thread: power (melodee-hdslave; Settings' CPU speed, Refresh and Dim after, shell/settings.h). dimmed():
     // the controls have been still, and nothing has played, recorded or worked, for Dim after's minutes. working():
@@ -91,8 +126,14 @@ public:
     // device at their rate and buffer at once. The service thread reads the same file again later.
     void start_settings(const std::string& text);
 
-    // Service thread: Power was pressed. MIDI thread acts on it in lights().
-    void power_pressed() { power.fetch_add(1, std::memory_order_relaxed); }
+    // Service thread: Power was pressed. MIDI thread acts on it in lights(). `asked`: by a device whose power key asks
+    // to shut down (Ableton Move): the sheet asks so, its push on POWER OFF (the device's yes), Back staying.
+    void power_pressed(bool asked = false) {
+        power_asked.store(asked, std::memory_order_relaxed);
+        power.fetch_add(1, std::memory_order_relaxed);
+    }
+    // Any thread: the Exit sheet is open (as the last lights() pass saw it).
+    bool exit_shown() const { return exit_now.load(std::memory_order_relaxed); }
     // Any thread: LEAVE was chosen on the Exit sheet.
     bool leaving() const { return leave.load(std::memory_order_relaxed); }
     // Any thread: POWER OFF was chosen on the Exit sheet and the project is on the card: the MPC may turn off.
@@ -102,6 +143,9 @@ public:
 
     // Screen thread: a copy of what the page needs, taken under a short lock.
     void snapshot(Snapshot& out, uint32_t now_ms);
+    // Screen thread, before snapshot(): how long a frame takes from its snapshot to the panel (the last draw and SPI
+    // push, base ScreenStats), so the voices' heads are placed where the ear is when the frame is seen (issue 128).
+    void set_screen_lead(uint32_t us) { screen_lead_us = std::min<uint32_t>(us, 60000); }
 
     // Preview writers must serialize their edits with snapshots. They can keep either reference between frames.
     // From then on this shell takes whole snapshots. The live app loads its engine without borrowing either.
@@ -115,7 +159,7 @@ public:
     Context& context() { return context_; }
     // The app's sample library (service thread); the shell follows its changes.
     void set_library(SampleLibrary* library) { library_ = library; context_.library = library; }
-    void set_store(ProjectStore* store) { store_ = store; context_.store = store; }
+    void set_store(ProjectStore* store) { store_ = store; context_.store = store; ui_.starting = store != nullptr; }
     void set_input(InputRoute* input) { input_ = input; context_.input = input; }
     void set_plugins(PluginRack* plugins) { context_.plugins = plugins; } // the app's plug-in rack (plugin/plugin_rack.h)
     void set_printer(PrintEngine* printer) { context_.printer = printer; } // the app's print engine (shell/print_engine.h)
@@ -179,6 +223,7 @@ private:
     Context context_;
     FindMoved moved_; // hdslaveOS: find moved files; its thread ends before the context goes
     std::mutex lock; // MIDI thread while it changes state; screen thread while it copies
+    std::array<Rgb, 16> pads_lit_ {}; // the pads as lights() last lit them (pads_lit())
     std::atomic<bool> preview_editable_ {false};
     std::atomic<unsigned> stale_ {0};  // snapshot_stale()
     // Presses the Loading sheet took (ui.loading): their releases are taken too, even after it has gone.
@@ -191,8 +236,12 @@ private:
     CompBar comp_bar;     // and over one bar of the song (round 2, compressor B)
     HeadTrail trail; // the screen thread's, in snapshot(): heads kept while their wakes fade
     std::atomic<float> main_volume {0.7f};
+    int volume_heard = -1; // the main volume control's last value (0..127), -1 none yet: what the settings then keep
+    void main_volume_to(uint8_t value, uint32_t now); // the main volume control: heard, and kept in the settings
+    void main_volume_from_settings();                 // the settings just read: their volume, unless a control spoke
     std::atomic<unsigned> screen_wanted {0}; // 0 until the settings say; then 20..100 %
     std::atomic<uint32_t> audio_wanted {44100u | 3u << 20}; // rate | periods << 20
+    uint32_t screen_lead_us = 0; // set_screen_lead()
     std::atomic<uint32_t> mirror_wanted {3u << 1}; // on | size << 1 | 60 fps << 4: off, 1280 x 960, 30 fps
     std::atomic<bool> usb_full {true}, usb_direct {true}, usb_submixes {false}, file_sharing_wanted {true};
     std::atomic<float> direct_gain {1.0f};
@@ -200,6 +249,8 @@ private:
     std::atomic<uint32_t> quiet_since_ {0};
     std::atomic<uint8_t> cpu_wanted {Settings::CpuFull}, refresh_wanted {30};
     uint32_t last_busy_ = 0; // MIDI thread: when something last played, recorded or worked (power_tick())
+    std::atomic<uint8_t> dev_out {2};
+    std::atomic<float> dev_out_gain {1.0f}, dev_in_gain {1.0f};
     void want_audio_format() {
         audio_wanted.store(ui_.settings.audio_rate | uint32_t(ui_.settings.audio_periods) << 20, std::memory_order_relaxed);
         mirror_wanted.store(uint32_t(ui_.settings.mirror) | uint32_t(ui_.settings.mirror_size & 7) << 1 | uint32_t(ui_.settings.mirror_fps == 60) << 4,
@@ -209,10 +260,13 @@ private:
         usb_submixes.store(ui_.settings.usb_submixes, std::memory_order_relaxed);
         file_sharing_wanted.store(ui_.settings.file_sharing, std::memory_order_relaxed);
         direct_gain.store(ui_.settings.direct_gain(), std::memory_order_relaxed);
+        dev_out.store(ui_.settings.usb_dev_out % 3, std::memory_order_relaxed);
+        dev_out_gain.store(ui_.settings.usb_dev_level_gain(), std::memory_order_relaxed);
+        dev_in_gain.store(ui_.settings.usb_dev_in_gain(), std::memory_order_relaxed);
     }
     std::atomic<unsigned> power {0};
     unsigned power_seen = 0;
-    std::atomic<bool> leave {false}, power_off {false};
+    std::atomic<bool> leave {false}, power_off {false}, power_asked {false}, exit_now {false};
     SampleLibrary* library_ = nullptr;
     unsigned library_seen = ~0u;
     std::array<int16_t, track_count> keyed_roots_sent = [] { std::array<int16_t, track_count> a {}; a.fill(60); return a; }(); // as the sampler starts
@@ -240,6 +294,8 @@ private:
     void autosave_tick(uint32_t now); // MIDI thread, from lights()
     void power_tick(SurfaceLights& lights, uint32_t now); // MIDI thread, from lights(): the power settings, Dim after
     ProjectStore* store_ = nullptr;
+    uint32_t start_seen = 0; // when lights() first ran (ms): UiState::starting ends start_most_ms after it at the latest
+    static constexpr uint32_t start_most_ms = 15000; // no card, or a store that never looks: the pages after all
     InputRoute* input_ = nullptr;
     CardLink card_link;
     UpdateLink update_link;

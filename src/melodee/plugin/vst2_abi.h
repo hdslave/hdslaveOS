@@ -53,7 +53,7 @@ constexpr int32_t hasEditor = 1 << 0, canReplace = 1 << 4, programChunks = 1 << 
 // Host to plug-in (Effect::dispatcher).
 namespace op
 {
-constexpr int32_t open = 0, close = 1, setProgram = 2, getProgram = 3, getProgramName = 5,
+constexpr int32_t open = 0, close = 1, setProgram = 2, getProgram = 3, setProgramName = 4, getProgramName = 5,
                   getParamLabel = 6, getParamDisplay = 7, getParamName = 8, setSampleRate = 10,
                   setBlockSize = 11, mainsChanged = 12, getChunk = 23, setChunk = 24, processEvents = 25,
                   getProgramNameIndexed = 29, getEffectName = 45, getVendorString = 47,

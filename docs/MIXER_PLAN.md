@@ -211,7 +211,7 @@ The EQ and the compressor each have an on/off.
 | **B3** | **COMP**. On the master: the Compressor (**SHIFT** + **Pad 5**), same settings. |
 | **K1**–**K3** | The lit block. **SHIFT**: its second row. |
 | **MUTE** | As printed. Held or latched: a pad mutes its channel, **SHIFT** + pad solos. **SHIFT** + **MUTE**: unmute all. On FX, a tap: the lit effect off or on. |
-| **ERASE** | Held + a knob or the fader: that value back. Alone: the lit block flat; on FX the lit effect out (**SHIFT** + **ERASE**: a copy after it). Held + a track's pad: clear that track. |
+| **ERASE** | Held + a knob or the fader: that value back. Alone, on FX: the lit effect out (**SHIFT** + **ERASE**: a copy after it). Held + a track's pad: clear that track. |
 | **SEQ RECORD** | On: knob, fader and mute moves are recorded. |
 | **SHIFT** + **KNOB FX** | The channel's full effect page (built b31604f): every row of an effect, a plug-in's own screen. B1 **MIXER** back. |
 
@@ -220,13 +220,13 @@ Knobs by block:
 | Block | K1 | K2 | K3 | SHIFT + K1 | SHIFT + K2 | SHIFT + K3 |
 | --- | --- | --- | --- | --- | --- | --- |
 | SENDS | Send A | Send B | Send C | Pan | Output | Send D |
-| EQ (per group) | band 1 | band 2 | band 3 | – | – | – |
+| EQ (per group) | band 1 | band 2 | band 3 | Trim | Width | – |
 | COMP | Amount | Ratio | Speed | Key | Mix | Gain |
 | FX (the lit effect) | its first row | | | its second row | | |
 | INPUT | Trim | Monitor | Record | – | – | – |
 | Master COMP | Attack | Release | Amount | – | – | In Boost |
 
-Width is in the Menu.
+On the input and the master, **SHIFT** + **K1** on EQ is empty: the input's trim is INPUT's **K1**, the master's is its fader.
 
 ## What goes away, and where it went
 
@@ -321,7 +321,7 @@ and the Compressor. Meters are one peak a track; buses have none.
    - The master: its strip before its chain, its compressor held off (the
      master's compressor is the Compressor; the engine sets a master strip's
      amount to 0).
-   - The input: its strip on the source after its gain and Rec Input FX.
+   - The input: its chain (33, `INFX`), then its strip on the source after its gain and Rec Input FX.
      Monitor always hears it after the strip. Takes, Audio Recall and the input
      meter hear it after the strip when `Project::input_wet` (file section
      INWT, command `InputWet`), else before. Its key is heard as the master's
@@ -369,7 +369,7 @@ and the Compressor. Meters are one peak a track; buses have none.
      `test_submix_routes`, and opened in MPC 3 (2026-11-24): Track 1 on
      Submix 3.
    - Left out, and counted (`mixer_left_out()`, `report.mixer`; Melodee's
-     export notice adds "mixer settings left out"): strips (MPC 3 and Live),
+     export notice says "Mixer left out"): strips (MPC 3 and Live),
      a submix's name, sends and chain, bus mutes; in Live also the routes and
      submixes (group tracks, later).
 8. **melodee-move.** Built (melodee-move afd9c56, core 297dab1; its Mixer's EQ, COMP and submixes cf54d49). Its mixer (`src/app/screens/mixer.cpp`) reads `Mix`. It

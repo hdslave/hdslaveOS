@@ -12,6 +12,15 @@ namespace melodee {
 
 class Context;
 
+// Questions about what undo restores (D1-A): asked by the stock profile only (`stock`, asks_before_undoable()).
+// Elsewhere ask() does it at once and says what went, with the undo keys (Context::undo_notice).
+inline bool undo_restores(UiState::Ask kind) {
+    using A = UiState::Ask;
+    return kind == A::EraseKeyEvents || kind == A::EraseLane || kind == A::ClearPattern || kind == A::ErasePunches
+        || kind == A::ClearTrack || kind == A::ReplacePlugin || kind == A::Rechop;
+}
+inline bool acts_at_once(UiState::Ask kind, bool stock) { return !stock && undo_restores(kind); }
+
 void ask(Context& c, UiState::Ask kind, int target);
 // A press while a question is open: true when it was taken (answered or
 // ignored), false for the ones that still do their job (Play, Stop).

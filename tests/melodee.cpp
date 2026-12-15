@@ -3,7 +3,11 @@
 // Melodee's model and audio side on the host: pad layouts, knob bindings,
 // the engine host's sequencer and mixer, and synth tracks as plug-ins.
 #include "drivers/direct_monitor.h"
+#include "melodee/shell/ask.h"
 #include "melodee/shell/stock_seq.h"
+#include "melodee/shell/pad_tuner.h"
+#include "melodee/shell/pattern_name.h"
+#include "melodee/shell/notice.h"
 #include "melodee/engine/effects.h"
 #include "melodee/model/slice_banks.h"
 #include "melodee/model/slice_hits.h"
@@ -35,12 +39,15 @@
 #include "melodee/engine/dspreset.h"
 #include "melodee/shell/expansion_install.h"
 #include "melodee/shell/packs.h"
+#include "melodee/shell/project_samples.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/shell/sample_cache.h"
 #include "melodee/engine/take_recorder.h"
 #include "melodee/shell/chop.h"
 #include "melodee/shell/usage_log.h"
 #include "melodee/shell/controls_rules.h"
+#include "melodee/shell/key_marks.h"
+#include "melodee/console/console.h"
 #include "melodee/shell/motion_cursor.h"
 #include "melodee/shell/light_show.h"
 #include "melodee/shell/xpm_write.h"
@@ -76,6 +83,7 @@
 #include "melodee/model/scales.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/motion_points.h"
+#include "melodee/shell/motion_sweep.h"
 #include "melodee/shell/step_sounds.h"
 #include "melodee/shell/new_track.h"
 #include "melodee/shell/pad_colour.h"
@@ -85,11 +93,14 @@
 #include "melodee/shell/settings.h"
 #include "melodee/shell/sample_lists.h"
 #include "melodee/shell/card_paths.h"
+#include "melodee/shell/device_places.h"
 #include "melodee/shell/history_list.h"
 #include "melodee/shell/capture_ring.h"
 #include "melodee/shell/place_bar.h"
 #include "melodee/shell/playheads.h"
 #include "melodee/shell/record_place.h"
+#include "melodee/shell/launch_place.h"
+#include "melodee/shell/seq_layer.h"
 #include "melodee/engine/voice_tap.h"
 #include "melodee/shell/input_choices.h"
 #include "melodee/shell/input_route.h"
@@ -104,6 +115,7 @@
 #include "melodee/engine/midi_out.h"
 #include "melodee/engine/midi_engine.h"
 #include "melodee/shell/takeover.h"
+#include "melodee/shell/stock_fader.h"
 #include "melodee/shell/midi_ports.h"
 #include "melodee/model/fader.h"
 #include "melodee/engine/effect_info.h"
@@ -112,10 +124,15 @@
 #include "melodee/shell/spectrum_view.h"
 #include "melodee/shell/name_entry.h"
 #include "melodee/shell/name_suggest.h"
+#include "melodee/shell/project_find.h"
+#include "melodee/shell/t9.h"
 #include "melodee/model/sound_file.h"
 #include "melodee/shell/sound_list.h"
 #include "melodee/shell/key_pick.h"
+#include "melodee/shell/knob_fx_names.h"
+#include "melodee/shell/empty_pad.h"
 #include "melodee/ui/card_rows.h"
+#include "melodee/ui/pad_grid.h"
 #include "melodee/shell/button_jobs.h"
 #include "melodee/shell/page_stack.h"
 #include "melodee/shell/tap_hold.h"
@@ -126,12 +143,14 @@
 #include "melodee/shell/levels_keys.h"
 #include "melodee/shell/progression_tree.h"
 #include "melodee/shell/track_colours.h"
+#include "melodee/shell/short_name.h"
 #include "melodee/shell/time_correct.h"
 #include "melodee/shell/pad_context.h"
 #include "melodee/shell/pad_light.h"
 #include "melodee/shell/menu.h"
 #include "melodee/shell/stems.h"
 #include "melodee/shell/stems_room.h"
+#include "melodee/shell/song_parts.h"
 #include "melodee/shell/song_take.h"
 #include "melodee/shell/sample_memory.h"
 #include "melodee/shell/stream_holds.h"
@@ -150,6 +169,7 @@
 #include "melodee/shell/stage_map.h"
 #include "melodee/shell/undo_scope.h"
 #include "melodee/shell/roll.h"
+#include "melodee/shell/wave_gain.h"
 #include "melodee/shell/meter_lights.h"
 #include "melodee/shell/shift_pad_jobs.h"
 #include "melodee/shell/mute_mode.h"
@@ -309,6 +329,13 @@ void bindings() {
     CHECK(mix[0].kind == Binding::Kind::Send && mix[0].id == 0 && mix[2].kind == Binding::Kind::Send && mix[2].id == 2);
     auto mix_shift = page_bindings(project, ui, pattern, true);
     CHECK(mix_shift[0].kind == Binding::Kind::Pan && mix_shift[0].at(0) == -50 && mix_shift[0].at(127) == 50);
+    { // issue 136: a trim card across a 6-hour take at 96 kHz follows the pot all the way (no int overflow)
+        const int frames = int(stream_most_seconds * 96000u);
+        Binding end {Binding::Kind::PadEnd, 0, 1, frames, frames};
+        CHECK(end.at(0) == 1 && end.at(127) == frames);
+        for (int p = 1; p < 128; ++p) CHECK(end.at(p) > end.at(p - 1));
+        CHECK(end.at(90) > frames / 2);
+    }
     { // Held keys: Pad Bank held puts the selected track's strip on K1-K3 on any page, over Knob FX too.
         UiState held = ui; held.page = PageId::Roll; held.pad_bank = true;
         auto strip = page_bindings(project, held, pattern);
@@ -317,11 +344,18 @@ void bindings() {
         held.pad_bank = false; held.copying = UiState::Copying::Tracks; // a track move picking its tracks: the same
         CHECK(page_bindings(project, held, pattern)[0].kind == Binding::Kind::Level);
     }
-    ui.page = PageId::StepEdit; ui.step_pads = true; // Step Edit's pads on the steps
+    ui.page = PageId::StepEdit; ui.set_step_pads(true); // Step Edit's pads on the steps
     CHECK(!page_bindings(project, ui, pattern)[0].bound()); // an empty step has nothing on the cards
     put(pattern, 0, 50, 90);
     CHECK(page_bindings(project, ui, pattern)[1].value == 90);
-    ui.step_pads = false;
+    ui.set_step_pads(false);
+    { // D8-A: each track keeps its PADS mode
+        UiState m;
+        m.track = 3; m.set_step_pads(true);
+        m.track = 1; CHECK(!m.step_pads()); m.set_step_pads(true); m.set_step_pads(false);
+        m.track = 3; CHECK(m.step_pads());
+        m.track = 1; CHECK(!m.step_pads());
+    }
     ui.page = PageId::Edit; ui.edit_page[0] = 1; ui.edit_row[0] = 0; // a MIDI track's PROGRAM page
     CHECK(page_bindings(project, ui, pattern)[0].id == midi_track::BankMsb);
     // Every engine's every sound sets values inside its parameters' ranges.
@@ -1180,7 +1214,7 @@ void settings() {
         const auto& p = ui::palettes[ui::palette_named("MONO")];
         auto grey = [](uint32_t v) { return (v >> 16 & 255) == (v >> 8 & 255) && (v >> 8 & 255) == (v & 255); };
         bool all = true;
-        for (uint32_t v : {p.bg, p.panel, p.surf, p.raised, p.quiet, p.line, p.text, p.sec, p.mid, p.dim, p.rec, p.amber, p.play, p.ice}) all = all && grey(v);
+        for (uint32_t v : {p.bg, p.panel, p.surf, p.raised, p.quiet, p.line, p.text, p.sec, p.mid, p.dim, p.rec, p.amber, p.play, p.ice, p.orange}) all = all && grey(v);
         for (const auto& row : p.tracks) for (uint32_t v : row) all = all && grey(v);
         for (const auto& row : p.loops) for (uint32_t v : row) all = all && grey(v);
         CHECK(all && p.bg == 0x000000 && p.mono && p.square && !p.light && p.face == -1);
@@ -1196,6 +1230,13 @@ void settings() {
         CHECK(std::string_view(p.name) == "HDSLAVE" && !p.light && !p.mono && p.square && p.face == -1);
         CHECK(p.backdrop == ui::Backdrop::HdslaveFlare && p.accented_grid && p.contour_print);
         for (unsigned i = 0; i < n; ++i) CHECK(ui::palettes[i].backdrop == ui::Backdrop::None && !ui::palettes[i].contour_print);
+    }
+    { // the Knob FX frame's orange reads on every palette's ground (WCAG contrast 3.0), NIGHT's is the design's
+        auto lin = [](uint32_t c) { double v = c / 255.0; return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        auto lum = [&](uint32_t rgb) { return 0.2126 * lin(rgb >> 16 & 255) + 0.7152 * lin(rgb >> 8 & 255) + 0.0722 * lin(rgb & 255); };
+        auto contrast = [&](uint32_t a, uint32_t b) { double x = lum(a), y = lum(b); return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05); };
+        CHECK(ui::palettes[0].orange == 0xFF8A1F);
+        for (const auto& pal : ui::palettes) CHECK(contrast(pal.orange, pal.bg) >= 3.0);
     }
     { Settings odd; odd.read("palette=99\nfont=99\n"); CHECK(odd.palette + 1u == ui::palettes.size() && odd.font + 1u == ui::face_choices); }
     // Double Seq: Copy notes (the MPC's) or Empty, kept in the text.
@@ -1222,6 +1263,18 @@ void settings() {
     c.step(Settings::SeqFollow, 1); c.step(Settings::SeqFollow, 1); CHECK(c.seq_follow == 2 && c.value_text(Settings::SeqFollow) == "Step");
     { Settings back; back.read(c.text()); CHECK(back.seq_follow == 2); }
     { Settings odd; odd.read("seq_follow=7\n"); CHECK(odd.seq_follow == 2); }
+    // Issue 152: the Project list's K2 SORT is Melodee's own setting, kept in the text (a project load keeps
+    // ui.settings), and K2 reads it.
+    CHECK(c.project_sort == 0);
+    {
+        Settings back; c.project_sort = 1; back.read(c.text()); CHECK(back.project_sort == 1);
+        Settings odd; odd.read("project_sort=5\n"); CHECK(odd.project_sort == 1);
+        auto proj = std::make_unique<Project>(); auto bank = std::make_unique<PatternBank>();
+        UiState u; u.page = PageId::Project; u.project_list = true; u.settings.project_sort = 1;
+        auto k = page_bindings(*proj, u, bank->at[0][0]);
+        CHECK(k[1].kind == Binding::Kind::ProjectSort && k[1].value == 1);
+        c.project_sort = 0;
+    }
     CHECK(std::string(Settings::row_name(Settings::CaptureQuantize)) == "Capture quantize" && Settings::CaptureQuantize + 1 == Settings::Screen);
     // Favourites: starred sounds by engine, kept in the text; the Sounds page's FAVOURITES lists them.
     static_assert(Settings::engines == unsigned(EngineKind::Count), "a favourites row per engine");
@@ -1237,23 +1290,111 @@ void settings() {
     ui.settings = g; ui.sounds_filter = 1; ui.user_sound_count = 10; // sounds of one's own, 3 and 9 starred
     std::array<uint16_t, max_listed> list {};
     CHECK(sound_list(*track, ui, list) == 2 && list[0] == 3 && list[1] == 9);
+    // The Sounds page's rows (simplify (b) step 8): the whole list leads with STARRED and RECENT, as the browser's.
+    CHECK(sound_lead(ui) == 0); // in STARRED no rows lead
+    ui.sounds_cursor = 1;
+    CHECK(sound_at_cursor(*track, ui) == 9);
+    ui.sounds_filter = 0;
+    CHECK(sound_lead(ui) == 2 && sound_list(*track, ui, list, 1) == 2);
+    ui.sounds_cursor = 1; CHECK(sound_at_cursor(*track, ui) == -1); // RECENT's row
+    ui.sounds_cursor = 2; CHECK(sound_at_cursor(*track, ui) == 0);  // the first sound
 }
-void names() {
-    // Pads type like phone keys: a tap the first letter, again within 0.6 s the other.
+// The Name sheet's keypad (shell/t9.h): one tap a letter, read as words; where none fits, letters guessed.
+void typing() {
+    NameTyper typer;
     NameEntry e;
-    e.start(NameTarget::ProjectSave, "", 31, false);
-    e.pad(0, 1000);            // A
-    e.pad(0, 1300);            // B (again in time)
-    e.pad(0, 2500);            // A (too late: a new letter)
-    CHECK(std::string(e.text) == "BA");
-    e.lower = true;
-    e.pad(1, 3000); e.pad(1, 3100); // d
-    CHECK(std::string(e.text) == "BAd");
-    e.pad(13, 3500);           // space
-    e.pad(14, 3600);           // digits
-    e.pad(1, 3700);            // 2
-    CHECK(std::string(e.text) == "BAd 2" && e.cursor == 5);
-    e.pad(15, 3800);           // delete
+    uint32_t now = 1000;
+    auto begin = [&](const char* text = "", unsigned limit = 31, bool capitals = false) { e.start(NameTarget::ProjectSave, text, limit, capitals); typer.choices.clear(); };
+    auto tap = [&](unsigned pad) { typer.press(e, pad, now); typer.release(e, pad); now += 20; }; // no wait between taps
+    auto type = [&](std::string_view word) { for (char c : word) tap(NameEntry::pad_of(c)); };
+    auto is = [&](const char* text) { return std::string(e.text, e.length) == text && e.length == std::strlen(text); };
+    begin(); type("DRUM"); CHECK(is("Drum") && e.word && e.reading == 0);
+    tap(1); type("SNARE"); CHECK(is("Drum Snare"));                    // 0: the word taken, a space
+    begin("", 11, true); type("CHORUS"); CHECK(is("CHORUS"));          // a marker: capitals
+    // Every key: where it is, and each of its characters a reading away, its digit the last. The set is all there.
+    static constexpr struct { unsigned pad; const char* types; } keypad[] {
+        {12, "-_.&'()1"}, {13, "ABC2"}, {14, "DEF3"}, {8, "GHI4"}, {9, "JKL5"}, {10, "MNO6"}, {4, "PQRS7"}, {5, "TUV8"}, {6, "WXYZ9"}, {1, " 0"}};
+    std::string reached;
+    for (const auto& key : keypad) {
+        for (auto letters : {LetterCase::Capitals, LetterCase::Small}) {
+            begin(); e.letter_case = letters; tap(key.pad);
+            CHECK(e.length == 1 && e.readings == std::strlen(key.types));
+            std::string seen;
+            for (unsigned k = 0; k < e.readings; ++k) { seen += NameEntry::upper(e.text[0]); reached += e.text[0]; tap(NameEntry::next_pad); }
+            CHECK(seen.back() == key.types[std::strlen(key.types) - 1]);
+            for (const char* c = key.types; *c; ++c) CHECK(seen.find(*c) != std::string::npos);
+            CHECK(NameEntry::upper(e.text[0]) == seen[0]); // round to the first
+            tap(NameEntry::before_pad); CHECK(e.text[0] == key.types[std::strlen(key.types) - 1]);
+        }
+        begin(); typer.press(e, key.pad, now); typer.tick(e, now + 499); CHECK(e.length == 1 && e.held >= 0);
+        typer.tick(e, now + 500); CHECK(e.length == 1 && e.text[0] == NameEntry::pad_digit(key.pad) && e.held < 0); // held: its digit
+        now += 1000;
+        begin(); tap(NameEntry::digits_pad); tap(key.pad); tap(key.pad); // 123: the digits alone
+        CHECK(is(std::string(2, NameEntry::pad_digit(key.pad)).c_str()));
+    }
+    for (const char* c = NameEntry::charset; *c; ++c) CHECK(reached.find(*c) != std::string::npos);
+    begin("Kick"); tap(3); tap(7); CHECK(is("Kick")); // no job there
+    // Any name can be typed, in no list: at each letter the right one is a few readings away, and what was picked stays.
+    for (const char* name : {"WUBBY", "SKANKY", "YAGMUR", "QXZJ", "AAA", "BOOMBAP", "FEED"}) {
+        begin(); e.letter_case = LetterCase::Capitals;
+        for (const char* c = name; *c; ++c) {
+            tap(NameEntry::pad_of(*c));
+            const std::string want(name, size_t(c - name) + 1);
+            unsigned n = 0;
+            while (!is(want.c_str()) && n++ < e.readings) tap(NameEntry::next_pad);
+            CHECK(is(want.c_str()));
+        }
+    }
+    // Kept: the first from then on, after the same taps.
+    begin(); type("DRUM"); const std::string drum = e.text;
+    typer.book.learn("ESTN"); begin(); type("DRUM"); CHECK(is("Estn"));
+    typer.book.learn("My Drum 2"); begin(); type("DRUM"); CHECK(is(drum.c_str()));
+    CHECK(typer.book.find(WordBook::keys_of("ESTN"), {}, false, 9).size() >= 2);
+    // K1: longer words that start like it, then the next letter goes on from there.
+    begin(); type("STR");
+    const auto strings = std::find(typer.choices.begin(), typer.choices.end(), "STRINGS");
+    CHECK(strings != typer.choices.end() && strings - typer.choices.begin() >= e.readings);
+    typer.choose(e, unsigned(strings - typer.choices.begin())); CHECK(is("Strings") && e.word);
+    typer.choose(e, 0); CHECK(e.length == 3); // and back
+    typer.choose(e, unsigned(strings - typer.choices.begin())); CHECK(is("Strings"));
+    tap(1); type("PAD"); CHECK(is("Strings Pad"));
+    begin("", 5); type("STR"); for (const auto& w : typer.choices) CHECK(w.size() <= 5); // no room for them
+    for (unsigned n = 0; n < 9; ++n) type("A");
+    CHECK(e.length == 5);
+    // Delete opens the word again; held, it goes on, then word by word.
+    begin(); type("DRUM"); tap(1); tap(NameEntry::delete_pad); CHECK(is("Drum") && e.readings > 1 && e.word);
+    tap(NameEntry::delete_pad); CHECK(is("Dru") && e.readings > 1);
+    type("M"); CHECK(is("Drum"));
+    begin("One two three four five"); typer.press(e, NameEntry::delete_pad, now); CHECK(is("One two three four fiv"));
+    typer.tick(e, now + 400); CHECK(is("One two three four fiv"));
+    typer.tick(e, now + 500); CHECK(is("One two three four fi"));
+    typer.tick(e, now + 1500); CHECK(is("One two three four "));
+    typer.tick(e, now + 1820); CHECK(is("One two three "));
+    typer.release(e, NameEntry::delete_pad); typer.tick(e, now + 3000); CHECK(is("One two three "));
+    now += 4000;
+    // Held after other letters of a word: the letter goes, the digit stands, and the next word starts after it.
+    begin(); type("KICK"); tap(1); typer.press(e, 13, now); typer.tick(e, now + 600); now += 700; CHECK(is("Kick 2"));
+    type("ON"); CHECK(is("Kick 2on"));
+    // B2: capitals at each word's start, all, none; the open word with it.
+    begin(); type("DRUM"); typer.next_case(e); CHECK(is("DRUM")); typer.next_case(e); CHECK(is("drum"));
+    typer.next_case(e); CHECK(is("Drum")); tap(1); type("KIT"); CHECK(is("Drum Kit"));
+    // A cursor put into a word: letters there are guessed, the rest stays.
+    begin("Kck"); e.move(-2); type("I"); CHECK(e.length == 4 && !e.word && e.text[0] == 'K' && e.text[2] == 'c');
+    // A character changed another way closes the word.
+    begin(); type("DRUM"); e.set_char(1); CHECK(!e.readings && !e.choices); tap(NameEntry::next_pad); CHECK(is("DruA"));
+    // The words kept: the last last, once each, the oldest gone when there is no room.
+    CHECK(kept_words("", "Dusty Drum 2", 99) == "DUSTY DRUM" && kept_words("DUSTY DRUM KICK", "dusty a", 99) == "DRUM KICK DUSTY");
+    CHECK(kept_words("AAAA BBBB", "CCCC", 9) == "BBBB CCCC" && kept_words("", "12 a", 9).empty());
+    Settings set, back;
+    std::string("DUSTY DRUM").copy(set.name_words.data(), set.name_words.size() - 1);
+    back.read(set.text()); CHECK(std::string(back.name_words.data()) == "DUSTY DRUM");
+}
+
+void names() {
+    // The Name sheet's text and cursor.
+    NameEntry e;
+    e.start(NameTarget::ProjectSave, "BAd 2", 31, false);
+    e.erase();
     CHECK(std::string(e.text) == "BAd " && e.length == 4);
     e.move(-2);
     e.erase();                 // the A
@@ -1266,16 +1407,59 @@ void names() {
     NameEntry m;
     m.start(NameTarget::Marker, "verse/two:", 11, true);
     CHECK(std::string(m.text) == "VERSETWO");
-    for (unsigned k = 0; k < 10; ++k) m.pad(4, 10000 + k * 1000);
-    CHECK(m.length == 11);
-    m.lower = true; m.clear(); m.pad(0, 50000);
-    CHECK(std::string(m.text) == "A"); // markers stay capitals
+    typing();
     // K1's ready names: the marker list after the marker's own.
     std::array<const char*, max_suggestions> names {};
     NameEntry k;
     k.start(NameTarget::Marker, "VERSE", 11, true);
     unsigned count = name_suggestions(k, names);
-    CHECK(count == 1 + Song::marker_name_count && std::string(names[0]) == "VERSE" && std::string(names[1]) == "INTRO");
+    CHECK(count == 2 + Song::marker_name_count && std::string(names[0]) == "VERSE" && std::string(names[1]) == "VERSE 2" && std::string(names[2]) == "INTRO");
+    auto counted = [&](const char* name, unsigned limit) { k.start(NameTarget::ProjectSave, name, limit, false); return std::string(k.next_number); };
+    CHECK(counted("Kick 2", 31) == "Kick 3" && counted("TAKE 09", 31) == "TAKE 10" && counted("Loop9", 31) == "Loop10" && counted("Kick", 31) == "Kick 2");
+    CHECK(counted("808", 31).empty() && counted("", 31).empty() && counted("Kick 9", 6).empty()); // no name, or no room
+    // Issue 168: where a project is saved, K3 on its Name sheet: the top, every folder, then a new one.
+    {
+        NameEntry p;
+        SaveFolders to;
+        p.start(NameTarget::ProjectSaveAs, "Song", 31, false);
+        CHECK(!p.picks_folder());
+        to.offer(p, {"Live", "Live/Set 1", "Songs"}, "Live/Set 1");
+        CHECK(p.picks_folder() && p.folder_count() == 5 && p.folder == 2 && to.picked(p) == "Live/Set 1" && !p.new_folder());
+        p.folder = 0; CHECK(to.picked(p).empty() && !p.new_folder());
+        p.folder = 4; CHECK(p.new_folder());
+        to.offer(p, {}, "Gone"); // no folders yet, or the one asked for gone: the top
+        CHECK(p.folder_count() == 2 && p.folder == 0);
+        p.start(NameTarget::Marker, "A", 11, true); CHECK(!p.picks_folder());
+        CHECK(folder_name("  Live ") == "Live" && folder_name("..") == "" && folder_name(".hidden") == "hidden" && folder_name("A.") == "A");
+    }
+    // Issue 94: FIND in the project list. Names that start with the text, then a word that does, then anywhere; the
+    // newest first in each; capitals do not matter; no text: every project.
+    {
+        const std::vector<ProjectFound> all {
+            {"/p/a.mldp", "", "Night Drive", 50}, {"/p/b.mldp", "Live", "drive home", 40}, {"/p/c.mldp", "Live/Set 1", "Overdrive", 60},
+            {"/p/d.mldp", "", "DRIVER 2", 45}, {"/p/e.mldp", "Songs", "Rain", 90}};
+        CHECK((find_projects(all, "drive") == std::vector<uint32_t> {3, 1, 0, 2}));
+        CHECK((find_projects(all, "") == std::vector<uint32_t> {4, 2, 0, 3, 1}));
+        CHECK((find_projects(all, " rain ") == std::vector<uint32_t> {4}));
+        CHECK(find_projects(all, "zebra").empty() && find_projects({}, "a").empty());
+        // By keys, one tap a letter: any of a key's characters fits; one or two keys find the starts of words alone.
+        auto keyed = [](std::string_view word) { std::string by; for (char c : word) by += char(NameEntry::pad_of(c) + 1); return FindQuery(std::string(word.size(), '?'), by); };
+        CHECK((find_projects(all, keyed("DR")) == std::vector<uint32_t> {3, 1, 0}));   // 3 7: not Overdrive
+        CHECK((find_projects(all, keyed("DRI")) == std::vector<uint32_t> {3, 1, 0})); // the list only gets shorter
+        CHECK((find_projects(all, keyed("VERD")) == std::vector<uint32_t> {2}) && find_projects(all, keyed("VE")).empty()); // no word starts so: inside one, from three keys on
+        CHECK((find_projects(all, keyed("ER")) == std::vector<uint32_t> {3, 1, 0}));   // the same keys
+        CHECK((find_projects(all, keyed("R 2")) == std::vector<uint32_t> {3}));         // the space and the digit too
+        NameTyper typer; // on the sheet: its letters are the best match's
+        NameEntry f;
+        f.start(NameTarget::ProjectFind, "", 31, true);
+        for (unsigned pad : {14u, 4u}) { typer.press(f, pad, 1000); typer.release(f, pad); }
+        const auto mark = asked_mark(f);
+        CHECK((find_projects(all, asked(f)) == std::vector<uint32_t> {3, 1, 0}) && !f.readings);
+        show_letters(f, "Night Drive"); CHECK(std::string(f.text) == "DR" && asked_mark(f) == mark);
+        show_letters(f, "Erase"); CHECK(std::string(f.text) == "ER" && asked_mark(f) == mark);
+        show_letters(f, "Rain"); CHECK(std::string(f.text) == "ER");
+        CHECK(find_in("Night Drive", keyed("DRI")).at == 6 && find_in("Night Drive", FindQuery("  drive ")).rank == 1 && FindQuery("  drive ").lead == 2);
+    }
     // A sound of one's own: its file keeps the engine, the name, the values and the routes.
     auto track = std::make_unique<Track>();
     load_sound(*track, EngineKind::Midi, 0);
@@ -1375,6 +1559,14 @@ void parity_basics() {
     CHECK(page_bindings(*project, ui, pattern, false)[2].kind == Binding::Kind::Layout);    // Shift + wheel after a plain turn
     auto second = shift_bindings(*project, ui, pattern);
     CHECK(!second[0].bound() && !second[1].bound() && second[2].bound());
+    // Only the cards that change the pads: Chromatic has no SCALE, Drums (notes 36 up) neither ROOT nor SCALE.
+    ui.shift = false;
+    project->tracks[0].layout = PadLayout::Chromatic;
+    auto chromatic = page_bindings(*project, ui, pattern);
+    CHECK(chromatic[0].kind == Binding::Kind::Root && !chromatic[1].bound() && chromatic[2].kind == Binding::Kind::Layout);
+    project->tracks[0].layout = PadLayout::Drums;
+    auto drums = page_bindings(*project, ui, pattern);
+    CHECK(!drums[0].bound() && !drums[1].bound() && drums[2].kind == Binding::Kind::Layout && drums[2].value == int(PadLayout::Drums));
 }
 
 // Phase 1b: Shift + Pad 1-16 as printed, their toggles and lights, and the
@@ -1395,6 +1587,8 @@ void shift_pads() {
     CHECK(shift_pad_job(4).kind == K::Open);                                   // Compressor (phase 7)
     CHECK(shift_pad_job(8).kind == K::Open);                                   // Fader (phase 8)
     CHECK(shift_pad_job(7).kind == K::Open);                                   // MIDI Config (phase 9): all sixteen built
+    // A new project's empty track in hand: Shift + Pad 16 (Project) and Shift + Pad 8 (Settings) still open (step 3).
+    for (unsigned n = 0; n < 16; ++n) CHECK(shift_pad_passes_lock(n) == (n == 15 || n == 7));
 
     UiState ui;
     CHECK(!ui.settings.full_level() && !ui.settings.count_in && ui.settings.rec_quantize);
@@ -1441,7 +1635,15 @@ void button_remap() {
     ui.page = PageId::Patterns;
     auto cards = page_bindings(*project, ui, pattern);
     CHECK(cards[0].kind == Binding::Kind::PatternLength && pattern_lengths[cards[0].value] == 3); // every bar to 16 (issue 52)
-    CHECK(cards[1].kind == Binding::Kind::Division && cards[2].kind == Binding::Kind::Swing);
+    CHECK(cards[1].kind == Binding::Kind::Division && cards[2].kind == Binding::Kind::FeelSwing); // D2-A: the pattern's swing
+    pattern.feel.swing = 62;
+    CHECK(page_bindings(*project, ui, pattern)[2].value == 62);
+    app_profile().stock_sequencer = true; // the stock profile keeps the project's swing there
+    CHECK(page_bindings(*project, ui, pattern)[2].kind == Binding::Kind::Swing);
+    app_profile() = AppProfile {};
+    pattern.feel = Feel {};
+    ui.page = PageId::Tempo; // the project's swing: on Tempo alone
+    CHECK(page_bindings(*project, ui, pattern)[1].kind == Binding::Kind::Swing);
     ui.page = PageId::InputConfig; ui.settings.input.threshold = -24;
     cards = page_bindings(*project, ui, pattern);
     CHECK(cards[0].kind == Binding::Kind::RecSource && cards[1].kind == Binding::Kind::RecLength);
@@ -1453,7 +1655,7 @@ void button_remap() {
     // Seq held, on any page: K1-K3 the pattern's length, Q and swing; Shift as on Patterns; before Knob FX's.
     ui.page = PageId::Mixer; ui.seq_held = true;
     cards = page_bindings(*project, ui, pattern);
-    CHECK(cards[0].kind == Binding::Kind::PatternLength && cards[1].kind == Binding::Kind::Division && cards[2].kind == Binding::Kind::Swing);
+    CHECK(cards[0].kind == Binding::Kind::PatternLength && cards[1].kind == Binding::Kind::Division && cards[2].kind == Binding::Kind::FeelSwing);
     cards = page_bindings(*project, ui, pattern, true);
     CHECK(cards[0].kind == Binding::Kind::PatternSteps && cards[1].kind == Binding::Kind::TimeSignature && cards[2].kind == Binding::Kind::TrackSpeed);
     project->knob_fx.on = true; project->knob_fx.kind = 1;
@@ -1480,14 +1682,15 @@ void button_remap() {
         UiState j; j.track = 0;
         auto job = [&] { return std::string(pad_job(*project, j)); };
         j.page = PageId::Stage; CHECK(job().empty());
-        j.page = PageId::Scenes; CHECK(job() == "SEQUENCES");
-        j.page = PageId::StepEdit; CHECK(job().empty()); j.step_pads = true; CHECK(job() == "STEPS"); j.step_pads = false;
-        j.page = PageId::Roll; j.seq_held = true; CHECK(job() == "PATTERNS"); // Seq held: the track's patterns
-        j.shift = true; CHECK(job() == "SEQUENCES");                          // + Shift: the sequences, every track
-        j.erase = true; CHECK(job() == "PATTERNS"); j.erase = false;          // Erase + pad clears the track's pattern
-        j.seq_print = true; CHECK(job() == "PATTERNS"); j.seq_print = false;  // freezing: the track's patterns
-        j.page = PageId::Patterns; CHECK(job() == "SEQUENCES"); j.shift = false; // on Patterns too
-        CHECK(job() == "PATTERNS");
+        j.page = PageId::Scenes; CHECK(job() == "SCENES");
+        j.page = PageId::StepEdit; CHECK(job().empty()); j.set_step_pads(true); CHECK(job() == "STEPS"); j.set_step_pads(false);
+        j.page = PageId::Roll; j.seq_held = true; CHECK(job() == "CLIPS"); // Seq held: the track's patterns
+        j.shift = true; CHECK(job() == "CLIPS");                           // Sequences Off: Shift too
+        j.settings.sequences = true; CHECK(job() == "SCENES");             // On, + Shift: the sequences, every track
+        j.erase = true; CHECK(job() == "CLIPS"); j.erase = false;          // Erase + pad clears the track's pattern
+        j.seq_print = true; CHECK(job() == "CLIPS"); j.seq_print = false;  // freezing: the track's patterns
+        j.page = PageId::Patterns; CHECK(job() == "SCENES"); j.shift = false; // on Patterns too
+        CHECK(job() == "CLIPS");
         j.page = PageId::Roll;
         j.pad_bank = true; CHECK(job() == "TRACKS"); // Pad Bank held wins
         j.menu = menu_go_view; CHECK(job().empty()); // a sheet draws its own pads
@@ -1495,9 +1698,9 @@ void button_remap() {
     }
     // Sequences first (shell/sequences.h): Seq held's pads are the track's patterns, the sequences with Shift held;
     // a launch takes every used track; an empty kept pattern takes the sequence's length; a track off what the
-    // sequence in hand keeps for it is marked.
+    // sequence in hand keeps for it is marked. Settings > SEQ > Sequences On; Off (the default) at the end.
     {
-        UiState q; q.track = 0; q.page = PageId::Stage;
+        UiState q; q.track = 0; q.page = PageId::Stage; q.settings.sequences = true;
         CHECK(!sequences_on_pads(q));
         q.seq_held = true; CHECK(!sequences_on_pads(q) && !sequences_lit(q));
         q.shift = true; CHECK(sequences_on_pads(q) && sequences_lit(q));
@@ -1518,11 +1721,11 @@ void button_remap() {
         q.seq_held = false; q.settings.seq_pads_sequences = false;
         {
             Settings fresh;
-            CHECK(!fresh.seq_pads_sequences && fresh.value_text(Settings::SeqPads) == "Patterns" &&
+            CHECK(!fresh.seq_pads_sequences && fresh.value_text(Settings::SeqPads) == "Clips" &&
                   std::string(Settings::row_name(Settings::SeqPads)) == "Seq + pad");
             Settings swapped = fresh;
             swapped.step(Settings::SeqPads, 1);
-            CHECK(swapped.seq_pads_sequences && swapped.value_text(Settings::SeqPads) == "Sequences");
+            CHECK(swapped.seq_pads_sequences && swapped.value_text(Settings::SeqPads) == "Scenes");
             Settings back; back.read(swapped.text());
             CHECK(back.seq_pads_sequences);
             Settings old; old.read("note_mutes=1\n"); // a file from before the row: Patterns
@@ -1544,6 +1747,15 @@ void button_remap() {
         p->tracks[0].off = true; CHECK(own_pattern(*p, q, 0));                                   // off where it keeps P4
         p->tracks[0].in_scene[3] = scene_off; CHECK(!own_pattern(*p, q, 0));                      // kept off
         p->tracks[0].off = false; CHECK(own_pattern(*p, q, 0));                                   // playing where it keeps off
+        { // Sequences Off: patterns only, nothing marked, no pad launches a sequence; a file without the row: Off
+            UiState off = q; off.settings.sequences = false; off.seq_held = true; off.shift = true; off.settings.seq_pads_sequences = false;
+            CHECK(!sequences_on(off) && !own_pattern(*p, off, 0) && !pad_launches_sequence(off) && !sequences_on_pads(off) && !sequences_lit(off));
+            off.shift = false; off.settings.seq_pads_sequences = true; CHECK(!pad_launches_sequence(off));
+            Settings old; old.read("note_mutes=1\n"); CHECK(!old.sequences);
+            Settings on; on.sequences = true; Settings back; back.read(on.text()); CHECK(back.sequences);
+            CHECK(on.value_text(Settings::Sequences) == "On" && old.value_text(Settings::Sequences) == "Off");
+            old.step(Settings::Sequences, 1); CHECK(old.sequences);
+        }
         p->tracks[0].in_scene[3] = 4; p->tracks[1].in_scene[3] = 4; p->tracks[1].pattern = 3;
         // The length: the selected track's kept pattern, else the longest kept with notes, else the fallback.
         for (unsigned t = 0; t < 3; ++t) p->tracks[t].in_scene[4] = 5; // SEQ 5 keeps P5 on each
@@ -1555,6 +1767,13 @@ void button_remap() {
         CHECK(sequence_length(*p, *b, 0, 4, 1920) == 480);
         p->tracks[2] = Track {}; b->at[0][4] = Pattern {}; // an unused track's pattern does not count
         CHECK(sequence_length(*p, *b, 0, 4, 1920) == 960);
+        // Issue 132: follow actions moved the tracks: the sequence they now play. SEQ 4 keeps P4 on tracks 0-1,
+        // SEQ 5 keeps P5 there; the one in hand while it fits, else the next that does.
+        p->scene = 3; p->tracks[0].pattern = 3; p->tracks[1].pattern = 3;
+        CHECK(sequence_playing(*p, 0) == 3);
+        p->tracks[0].pattern = 4; CHECK(sequence_playing(*p, 0) == -1);  // half way: none
+        p->tracks[1].pattern = 4; CHECK(sequence_playing(*p, 0) == 4);   // NEXT on both: SEQ 5
+        p->tracks[1].in_scene[4] = scene_off; CHECK(sequence_playing(*p, 0) == -1 && sequence_playing(*p, 2) == 4); // kept off: stopped
     }
     // The stock app's settings file shared (shell/stock_settings.h): the entries both apps have read and written in
     // place; nothing added, the line ends and every other entry as the stock app wrote them.
@@ -1591,6 +1810,24 @@ void button_remap() {
         CHECK(one.midi.out_channel == 1 && !stock_settings::write(factory, one) && factory.find("val=\"0\"") != std::string::npos);
         one.midi.out_channel = 16;
         CHECK(stock_settings::write(factory, one) && factory.find("val=\"16\"") != std::string::npos);
+        // CV/Sync Base and Division: the file's 0-based values as 1-8 and 1-24, written back the same way; a value
+        // out of that range is not read and stays.
+        {
+            std::string cv = "  <VALUE name=\"AC5xMidiProperties.CVBase\" val=\"0\"/>\r\n"
+                             "  <VALUE name=\"AC5xMidiProperties.CVDivision\" val=\"23\"/>\r\n";
+            Settings cs;
+            stock_settings::read(cv, cs);
+            CHECK(cs.midi.cv_base == 1 && cs.midi.cv_division == 24 && cs.midi.cv_ppqn() == 24);
+            std::string same = cv;
+            CHECK(!stock_settings::write(same, cs) && same == cv);
+            cs.midi.cv_base = 4; cs.midi.cv_division = 1;
+            CHECK(stock_settings::write(cv, cs) && cv.find("CVBase\" val=\"3\"") != std::string::npos
+                  && cv.find("CVDivision\" val=\"0\"") != std::string::npos);
+            std::string odd = "  <VALUE name=\"AC5xMidiProperties.CVBase\" val=\"9\"/>\r\n";
+            Settings os;
+            stock_settings::read(odd, os);
+            CHECK(os.midi.cv_base == Settings {}.midi.cv_base && !stock_settings::write(odd, os) && odd.find("val=\"9\"") != std::string::npos);
+        }
         // Sample Record's entries (stock_record), one of them broken before val as the stock app writes it: read, and
         // written in place only where a value changed (the threshold as "-40.0").
         {
@@ -1678,6 +1915,10 @@ void button_remap() {
         CHECK(!full_features(f) && !looper_shown(f) && page_hidden(PageId::Roll) && !page_hidden(PageId::Stage));
         app_profile() = AppProfile {};
         CHECK(full_features(f) && !page_hidden(PageId::Roll));
+        // Melodee's own: its releases for card updates, its key, its web page and its boot animation.
+        CHECK(app_profile().card_updates && std::string(app_profile().update_package) == "melodee" &&
+              std::string(app_profile().update_app) == "melodee" && !app_profile().release_key &&
+              app_profile().web_page && app_profile().boot_animation);
         { // The stock app's button map (stock_controls): Melodee's rules unchanged without it.
             UiState s; s.track = 0; s.page = PageId::Patterns; s.mute_latch = true;
             Project p; p.tracks[0].repeat = true;
@@ -1703,6 +1944,21 @@ void button_remap() {
                 CHECK(page_bindings(kp, u, kpat)[0].kind == Binding::Kind::Level && std::string(pad_job(kp, u)) == "TRACKS");
                 app_profile().stock_controls = true;
             }
+            app_profile() = AppProfile {};
+        }
+        { // D1-A, one confirmation rule: Melodee does what undo restores at once (a notice with the undo keys); the
+          // stock profile asks first. Files, Looper audio, settings and leaving a project ask in both.
+            using A = UiState::Ask;
+            CHECK(!asks_before_undoable());
+            for (A k : {A::EraseKeyEvents, A::EraseLane, A::ClearPattern, A::ErasePunches, A::ClearTrack, A::ReplacePlugin, A::Rechop})
+                CHECK(acts_at_once(k, asks_before_undoable()) && !acts_at_once(k, true));
+            for (A k : {A::DeleteFile, A::ClearLoop, A::LooperOff, A::ResetSettings, A::NewProject, A::TakeCardBack, A::InstallUpdate,
+                        A::Unfreeze, A::LoadProject, A::MissingSamples, A::OverwriteMixdown, A::Flatten,
+                        A::DeleteProject, A::RevertProject, A::LoadLoses}) // the Project list's (step 12: the Ask sheet, no PRESS AGAIN)
+                CHECK(!acts_at_once(k, asks_before_undoable()) && !undo_restores(k));
+            app_profile().stock_sequencer = true; CHECK(asks_before_undoable());
+            app_profile() = AppProfile {};
+            app_profile().stock_controls = true; CHECK(asks_before_undoable());
             app_profile() = AppProfile {};
         }
         { // The stock app's Sample mode (stage_groups, stock_sample_mode): its groups and cards; Melodee's unchanged.
@@ -1818,7 +2074,7 @@ void button_remap() {
         std::array<MenuItem, menu_here_max> items {};
         f.page = PageId::Scenes;
         unsigned n = menu_here(*project, f, items);
-        CHECK(n == 5); // CAPTURE, NAME, COLOUR, LAUNCH, CLEAR
+        CHECK(n == 6); // INSERT INTO SONG, CAPTURE, NAME, COLOUR, LAUNCH, CLEAR
         for (unsigned k = 0; k < n; ++k) CHECK(items[k].job != MenuJob::SequenceFollowAll);
         f.page = PageId::Mixer; n = menu_here(*project, f, items);
         for (unsigned k = 0; k < n; ++k) CHECK(items[k].job != MenuJob::Looper && items[k].job != MenuJob::Freeze);
@@ -1833,11 +2089,11 @@ void button_remap() {
         // A new track: every type, MIDI and Audio too.
         CHECK(new_pick_count(f) == 5 && NewType(4) == NewType::Audio);
         { UiState pick = f; pick.new_pick = 3; new_pick_turn(pick, 1, 1000); CHECK(pick.new_pick == 4); } // on to Audio, the end
-        // Stage: a kit pad has the stock app's seven pages; SENDS goes on any track.
+        // Stage: a kit pad has the stock app's seven pages and its FX; SENDS goes on any track.
         Track kit; kit.engine = EngineKind::Sampler;
         const auto& g = stage_groups(EngineKind::Sampler);
         StageSkip skip = stage_skip(*project, f, kit);
-        CHECK(stage_shown(g, 0, skip) == 3 && stage_shown(g, 1, skip) == 1 && stage_shown(g, 2, skip) == 3);
+        CHECK(stage_shown(g, 0, skip) == 3 && stage_shown(g, 1, skip) == 1 && stage_shown(g, 2, skip) == 4);
         UiState full_ui = f; full_ui.settings.full_features = true;
         StageSkip none = stage_skip(*project, full_ui, kit);
         CHECK(stage_shown(g, 0, none) == 4 && stage_shown(g, 1, none) == 4 && stage_shown(g, 2, none) == 5);
@@ -1846,9 +2102,20 @@ void button_remap() {
         stage_press(st, kit, 0, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::AmpEnv);
         stage_press(st, kit, 0, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::Trim);
         stage_press(st, kit, 2, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::PadMix);
-        stage_press(st, kit, 2, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::Filter); // MIX, then FILTER: SENDS is passed over
+        stage_press(st, kit, 2, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::Fx); // MIX, then FX: SENDS is passed over
+        stage_press(st, kit, 2, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::Filter);
         stage_press(st, kit, 2, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::FiltEnv);
-        stage_press(st, kit, 2, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::PadMix); // KIT FILT too
+        stage_press(st, kit, 2, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::PadMix);
+        { // FILTER in Basic: the pad's filter, no Shift row (the kit's filter is Full's)
+            auto fpp = std::make_unique<Project>(); auto& fp = *fpp;
+            Pattern none; UiState fu = f; fu.track = 1;
+            load_sound(fp.tracks[1], EngineKind::Sampler, 0);
+            stage_go(fu, 2, 3);
+            CHECK(stage_page_now(fu, fp.tracks[1], stage_skip(fp, fu, fp.tracks[1])).kind == StageKind::Filter);
+            for (const auto& b : shift_bindings(fp, fu, none)) CHECK(!b.bound());
+            fu.settings.full_features = true;
+            CHECK(shift_bindings(fp, fu, none)[0].kind == Binding::Kind::Param && shift_bindings(fp, fu, none)[0].id == sampler::Filter);
+        }
         stage_go(st, 1, 3); CHECK(stage_page_now(st, kit, none).kind == StageKind::Cloud && stage_page_now(st, kit, skip).kind == StageKind::Play); // left on CLOUD in Full: PLAY in Basic
         // The cards: Settings' K1 FEATURES and K2 USAGE LOG on the doors; Sequences has the pattern's length, Q and swing.
         Pattern pat;
@@ -2021,13 +2288,32 @@ void button_remap() {
         CHECK(encoder_tick(e, 2000 + menu_hold_ms) && !encoder_tick(e, 9000)); // held: the MENU, once
         CHECK(!encoder_release(e) && !encoder_release(e)); // its release is no tap
         CHECK(menu_tile_of(PageId::Mixer) == 8 && menu_tile_of(PageId::Scenes) == 4 && menu_tile_of(PageId::Master) == 10 && menu_tile_of(PageId::Edit) == 0);
-        CHECK(menu_tile_of(PageId::Patterns) == 4 && menu_places()[4].page == PageId::Scenes && std::string(menu_places()[4].name) == "SEQUENCE"); // Seq's home
+        CHECK(menu_tile_of(PageId::Patterns) == 4 && menu_places()[4].page == PageId::Scenes && std::string(menu_places()[4].name) == "SCENES"); // Seq's home
         CHECK(menu_tile_turn(12, 1) == 13 && menu_tile_turn(15, 1) == 8 && menu_tile_turn(8, -1) == 15); // across a row, then the row below
         CHECK(menu_tile_turn(12, -1) == 12 && menu_tile_turn(3, 1) == 3 && menu_tile_turn(12, 15) == 3); // clamped at both ends
         std::array<MenuItem, menu_here_max> items {};
         UiState m; m.track = 0;
         m.page = PageId::Scenes;
-        CHECK(menu_here(*project, m, items) == 6 && items[0].job == MenuJob::SequenceCapture && items[2].job == MenuJob::SequenceColour && items[5].danger);
+        CHECK(menu_here(*project, m, items) == 7 && items[0].job == MenuJob::SequenceToSong && items[1].job == MenuJob::SequenceCapture);
+        CHECK(items[3].job == MenuJob::SequenceColour && items[6].job == MenuJob::SequenceClear && items[6].danger);
+        CHECK(std::string(items[0].name) == "INSERT INTO SONG" && !items[0].key[0] && !items[0].danger);
+        app_profile().stock_song = true; // the stock app's Song is a list of sequences already
+        CHECK(menu_here(*project, m, items) == 6 && items[0].job == MenuJob::SequenceCapture);
+        app_profile() = AppProfile {};
+        // Song (issue 129): COPY PART alone, with a clip to copy, on the timeline only.
+        {
+            auto sung = std::make_unique<Project>();
+            m.page = PageId::Song;
+            CHECK(std::string(menu_page_name(PageId::Song)) == "SONG" && menu_here(*sung, m, items) == 0);
+            CHECK(sung->song.place({0, 0, 0, 4, false}));
+            CHECK(menu_here(*sung, m, items) == 1 && items[0].job == MenuJob::SongCopyPart);
+            CHECK(std::string(items[0].name) == "COPY PART" && !items[0].key[0] && !items[0].danger);
+            m.song_export = true; CHECK(menu_here(*sung, m, items) == 0); m.song_export = false;
+            m.jam_sheet = true; CHECK(menu_here(*sung, m, items) == 0); m.jam_sheet = false;
+            app_profile().stock_song = true;
+            CHECK(menu_here(*sung, m, items) == 0);
+            app_profile() = AppProfile {};
+        }
         m.page = PageId::Mixer;
         unsigned count = menu_here(*project, m, items);
         CHECK(count >= 4 && items[0].job == MenuJob::TrackMove && items[count - 1].job == MenuJob::TrackClear);
@@ -2149,13 +2435,13 @@ void button_remap() {
         song.place({1, 2, 2, 4, false});  // T2 bars 3-6
         song.step_marker(4);
         song.tempo.set(6, 1300, false);
-        auto section = song_copy_range(song, 2, 6, song_lanes(false, 0)); // T1's bars 3-6
+        auto section = song_copy_range(song, 2, 6, song_lanes(false, 0), 1200); // T1's bars 3-6
         CHECK(section.bars == 4 && section.clips.size() == 2 && section.clips[0].bar == 0 && section.clips[0].bars == 2 &&
               section.clips[1].bar == 2 && section.clips[1].bars == 2 && section.clips[1].pattern == 1);
-        auto every = song_copy_range(song, 2, 6, song_all_lanes);
+        auto every = song_copy_range(song, 2, 6, song_all_lanes, 1200);
         CHECK(every.clips.size() == 3 && every.lanes == song_all_lanes);
         Song one = song;
-        CHECK(song_paste(one, section, 2)); // T1 alone: what is at bar 3 on moves 4 bars on, cut where the cursor is
+        CHECK(song_paste(one, section, 2, 1200)); // T1 alone: what is at bar 3 on moves 4 bars on, cut where the cursor is
         CHECK(one.clip_at(0, 1) >= 0 && one.clips[size_t(one.clip_at(0, 1))].bars == 2);              // bars 1-2 stay
         CHECK(one.clip_at(0, 2) >= 0 && one.clips[size_t(one.clip_at(0, 2))].pattern == 0);           // the paste's first part
         CHECK(one.clip_at(0, 4) >= 0 && one.clips[size_t(one.clip_at(0, 4))].pattern == 1);           // its second
@@ -2163,8 +2449,10 @@ void button_remap() {
         CHECK(one.clip_at(1, 2) >= 0 && one.clips[size_t(one.clip_at(1, 2))].bar == 2);               // T2 not moved
         CHECK(one.markers[0].bar == 4 && one.tempo.points[0].bar == 6);                              // one lane: markers stay
         Song all = song;
-        CHECK(song_paste(all, every, 2));
-        CHECK(all.clip_at(1, 6) >= 0 && all.clips[size_t(all.clip_at(1, 6))].bar == 6 && all.markers[0].bar == 8 && all.tempo.points[0].bar == 10);
+        CHECK(song_paste(all, every, 2, 1200));
+        CHECK(all.clip_at(1, 6) >= 0 && all.clips[size_t(all.clip_at(1, 6))].bar == 6 && all.markers[0].bar == 8);
+        CHECK(all.tempo.count == 3 && (all.tempo.points[0] == TempoPoint {2, 1200, false}) && (all.tempo.points[1] == TempoPoint {6, 1200, false}) && // no point set its tempo: its own
+              (all.tempo.points[2] == TempoPoint {10, 1300, false}));
         Song out = song;
         CHECK(song_remove_bars(out, 2, 6, song_all_lanes)); // bars 3-6 out of every lane
         CHECK(out.length() == 4 && out.clip_at(0, 0) >= 0 && out.clips[size_t(out.clip_at(0, 0))].bars == 2);
@@ -2172,7 +2460,7 @@ void button_remap() {
         CHECK(out.clip_at(1, 2) < 0 && out.marker_count == 0 && out.tempo.points[0].bar == 2);
         Song full;
         for (unsigned n = 0; n < song_clips; ++n) full.place({uint8_t(n % 16), 0, uint16_t(n / 16 * 2), 2, false});
-        CHECK(!song_paste(full, every, 1)); // no room: nothing done
+        CHECK(!song_paste(full, every, 1, 1200)); // no room: nothing done
         std::array<uint64_t, 2> used {};
         used[0] = (1u << 0) | (1u << 3); used[1] = uint64_t(1) << (70 - 64);
         auto list = song_pattern_list(used, 0);
@@ -2224,15 +2512,20 @@ void button_remap() {
         m.settings.full_features = true;
         std::snprintf(kit->samples.edit(0).path, sizeof(SampleRef::path), "/card/Samples/PIANO.sfz");
         CHECK(!offered() && !button_has_shift_job(*kit, m, SurfaceButton::TopRight, true)); // an instrument: nothing to separate
-        // A job's room (shell/stems_room.h): four empty pads after the pad. How many samples the project holds is
-        // no part of it: 61, three short of the 64 a project once held, leave room.
+        // A job's room (shell/stems_room.h): an empty pad after the pad for each file. How many samples the project
+        // holds is no part of it: 61, three short of the 64 a project once held, leave room.
         auto room = stems_room(*kit, 0, 0);
-        CHECK(room.pads == 4 && room.enough());
+        CHECK(room.pads == 4 && room.enough(4) && room.enough(1));
         for (unsigned n = 1; n < 61; ++n) std::snprintf(kit->samples.edit(n).path, sizeof(SampleRef::path), "/card/Samples/S%u.wav", n);
-        CHECK(stems_room(*kit, 0, 0).enough());
+        CHECK(stems_room(*kit, 0, 0).enough(4));
         for (unsigned n = 1; n < sampler_pads - 3; ++n) track.pads[n].sample = 0;
         room = stems_room(*kit, 0, 0);
-        CHECK(room.pads == 3 && !room.enough()); // three empty pads left on the track
+        CHECK(room.pads == 3 && !room.enough(4) && room.enough(2)); // three empty pads left on the track
+        for (unsigned n = 1; n < sampler_pads - 1; ++n) track.pads[n].sample = 0;
+        room = stems_room(*kit, 0, 0);
+        CHECK(room.pads == 1 && !room.enough(2) && room.enough(1)); // one: for one file alone
+        for (unsigned n = 1; n < sampler_pads; ++n) track.pads[n].sample = 0;
+        CHECK(!stems_room(*kit, 0, 0).enough(1)); // none
         for (unsigned n = 1; n < sampler_pads; ++n) track.pads[n] = PadSound {};
         CHECK(stem_count == 4 && std::string(stem_name(0)) == "DRUMS" && std::string(stem_name(1)) == "BASS" && std::string(stem_name(2)) == "MUSIC" && std::string(stem_name(3)) == "VOCALS");
     }
@@ -2254,6 +2547,20 @@ void button_remap() {
         f.last_try = f.now - autosave_retry_ms;
         CHECK(autosave_due(f));
         f.enabled = false; CHECK(!autosave_due(f)); // Settings > SEQ > Autosave Off (issue 18): only SAVE writes it
+    }
+    // NEW, or LOAD of another project: Autosave On saves the open project to its file first; Autosave Off, or no file
+    // yet, loses its changes (LOAD says CHANGES LOST and asks once more). Nothing changed: neither.
+    {
+        const std::string file = "/card/Melodee/Projects/Beat.mldp";
+        CHECK(saves_before_leaving(true, true, file) && !leaving_loses_changes(true, true, file));
+        CHECK(!saves_before_leaving(true, false, file) && !leaving_loses_changes(true, false, file));
+        CHECK(!saves_before_leaving(true, true, "") && leaving_loses_changes(true, true, ""));
+        CHECK(!saves_before_leaving(false, true, file) && leaving_loses_changes(false, true, file));
+        CHECK(!saves_before_leaving(false, false, file) && !leaving_loses_changes(false, false, file));
+        app_profile().stock_projects = true; // Purist: only SAVE writes a project
+        CHECK(!saves_before_leaving(true, true, "/media/Beat.xpj") && leaving_loses_changes(true, true, "/media/Beat.xpj"));
+        CHECK(!saves_before_leaving(true, true, file) && leaving_loses_changes(true, true, file));
+        app_profile() = AppProfile {};
     }
     // Issue 18: the Autosave row, On unless the file says Off; Reset Factory Settings turns it back On.
     {
@@ -2305,6 +2612,34 @@ void button_remap() {
         CHECK(old_on.mute_quantize);
         off.reset_factory();
         CHECK(off.mute_quantize);
+    }
+    { // CONTROL (a game controller, melodee/console/): the right stick's gesture, the key repeat, the hint bar, kept
+        Settings fresh;
+        CHECK(fresh.stick_gesture == 0 && fresh.key_repeat == 1 && fresh.hint_bar && fresh.value_text(Settings::StickGesture) == "Circle"
+              && fresh.value_text(Settings::KeyRepeat) == "Normal" && fresh.choices(Settings::KeyRepeat) == 3 && fresh.choices(Settings::HintBar) == 2
+              && std::string(Settings::row_name(Settings::HintBar)) == "Hint bar");
+        Settings set = fresh;
+        set.step(Settings::StickGesture, 1);
+        set.step(Settings::KeyRepeat, 1);
+        set.step(Settings::HintBar, 1);
+        Settings back; back.read(set.text());
+        CHECK(back.stick_gesture == 1 && back.key_repeat == 2 && !back.hint_bar && back.value_text(Settings::StickGesture) == "Push, hold"
+              && back.value_text(Settings::KeyRepeat) == "Fast" && back.choice(Settings::KeyRepeat) == 2);
+    }
+    // Settings > SEQ > Launch (shell/launch_at.cpp): Pattern end, the stock app's, unless the file says Next bar.
+    {
+        Settings fresh;
+        CHECK(fresh.launch_at_end && fresh.value_text(Settings::Launch) == "Clip end" && fresh.choice(Settings::Launch) == 1 &&
+              std::string(Settings::row_name(Settings::Launch)) == "Launch" && fresh.choices(Settings::Launch) == 2);
+        Settings next = fresh;
+        next.step(Settings::Launch, 1);
+        CHECK(!next.launch_at_end && next.value_text(Settings::Launch) == "Next bar");
+        Settings back; back.read(next.text());
+        CHECK(!back.launch_at_end);
+        Settings old; old.read("mute_quantize=1\n"); // before the row
+        CHECK(old.launch_at_end);
+        next.set_choice(Settings::Launch, 1);
+        CHECK(next.launch_at_end);
     }
     // Settings > SEQ > Note preview (shell/note_preview.h): On unless the file says Off; how long a note sounds and
     // which of a list are heard.
@@ -2374,7 +2709,7 @@ void button_remap() {
     // Seq, the SEQUENCE hub (docs/HUBS_PLAN.md): a tap opens the hub's page last open on the track (Patterns until
     // another is), per track; inside the hub home, Patterns; Step Edit goes back to the page under it.
     {
-        UiState q; q.track = 0;
+        UiState q; q.track = 0; q.settings.sequences = true;
         q.page = PageId::Stage; CHECK(seq_tap_page(q) == PageId::Scenes); // Seq's home: Sequences, every track
         q.page = PageId::Song; CHECK(seq_tap_page(q) == PageId::Scenes);
         remember_editor(q, PageId::Motion);
@@ -2382,10 +2717,16 @@ void button_remap() {
         q.track = 1; CHECK(seq_tap_page(q) == PageId::Scenes); // each track its own
         q.track = 0; remember_editor(q, PageId::Stage); CHECK(seq_editor_page(q) == PageId::Motion); // only the hub's pages count
         q.page = PageId::Motion; CHECK(seq_tap_page(q) == PageId::Scenes); // home
-        q.page = PageId::Patterns; CHECK(seq_tap_page(q) == PageId::Scenes && seq_home == PageId::Scenes);
+        q.page = PageId::Patterns; CHECK(seq_tap_page(q) == PageId::Scenes && seq_home(q) == PageId::Scenes);
         q.page = PageId::ModPage; CHECK(seq_tap_page(q) == PageId::Scenes && menu_tile_of(PageId::ModPage) == 7); // MOD and MACRO: Motion's next pages, in the hub
         q.page = PageId::StepEdit; CHECK(seq_tap_page(q) == PageId::Motion);
         CHECK(seq_editor(PageId::Roll) && !seq_editor(PageId::StepEdit) && seq_editor(PageId::Patterns));
+        // Sequences Off (the default): home is Patterns, and a track last on Sequences comes back to Patterns.
+        UiState o; o.track = 0;
+        o.page = PageId::Stage; CHECK(seq_home(o) == PageId::Patterns && seq_tap_page(o) == PageId::Patterns);
+        o.page = PageId::Roll; CHECK(seq_tap_page(o) == PageId::Patterns);
+        remember_editor(o, PageId::Scenes); o.page = PageId::Stage; CHECK(seq_editor_page(o) == PageId::Patterns);
+        o.settings.sequences = true; CHECK(seq_editor_page(o) == PageId::Scenes);
     }
     // A full stack drops its oldest page.
     for (unsigned n = 0; n < 40; ++n) go(n % 2 ? PageId::Tempo : PageId::Project), go(PageId(unsigned(PageId::Samples) + n % 3));
@@ -2442,15 +2783,25 @@ void parity_1c() {
     CHECK(arp_swing_ticks(4, 1, 75) == 12.0 && arp_swing_ticks(4, 2, 75) == 0 && arp_swing_ticks(5, 1, 75) == 0 && arp_swing_ticks(4, 1, 50) == 0);
     auto project = std::make_unique<Project>();
     UiState ui;
-    ui.page = PageId::Keys;
+    ui.page = PageId::Roll;
     CHECK(!repeat_keys(*project, ui));
     project->tracks[0].repeat = true;
-    CHECK(repeat_keys(*project, ui));
+    CHECK(repeat_keys(*project, ui)); // latched on Roll: the rates
+    ui.page = PageId::StepEdit; CHECK(repeat_keys(*project, ui)); // Step Edit, pads on PLAY
+    ui.set_step_pads(true); CHECK(!repeat_keys(*project, ui)); ui.set_step_pads(false); // pads on the steps: Step Edit's keys
     ui.page = PageId::Stage; // latched, Stage keeps its buttons; held, they are the rates
     CHECK(!repeat_keys(*project, ui));
     ui.repeat_held = true; CHECK(repeat_keys(*project, ui)); ui.repeat_held = false;
+    // Latched, a list page keeps BACK on B1 and a hub page its row; held, the rates come there too.
+    for (PageId page : {PageId::Samples, PageId::Project, PageId::SettingsPage, PageId::System, PageId::Patterns, PageId::Mixer,
+                        PageId::Motion, PageId::Plugins, PageId::Keys, PageId::Pads}) {
+        ui.page = page;
+        CHECK(!repeat_keys(*project, ui));
+        ui.repeat_held = true; CHECK(repeat_keys(*project, ui)); ui.repeat_held = false;
+    }
     ui.page = PageId::Song;
     CHECK(!repeat_keys(*project, ui)); // its own keys stay on Song
+    ui.repeat_held = true; CHECK(!repeat_keys(*project, ui)); ui.repeat_held = false;
     Arp arp; arp.top = int(sampler_last_key);
     arp.press(150, 90);
     int velocity = 0;
@@ -2556,6 +2907,52 @@ void parity_1c() {
         CHECK(!pad_muted_now(drums, p, 9 * sixteenth_ticks, 4) && !pad_muted_now(drums, p, 5 * sixteenth_ticks, 5));
         drums.set_pad_muted(4, true);
         CHECK(pad_muted_now(drums, p, 0, 4) && pad_muted_now(drums, p, -1, 4) && !pad_muted_now(drums, p, 9 * sixteenth_ticks, 4));
+    }
+    { // Issue 179: a track's own mute lane, on any kind of track: Motion lists it as TRACK MUTE, its card turns the
+      // track's mute.
+        auto lanes_project = std::make_unique<Project>();
+        auto& keys = lanes_project->tracks[0];
+        for (EngineKind kind : {EngineKind::Plugin, EngineKind::Audio, EngineKind::Sampler, EngineKind::Midi}) {
+            keys.engine = kind;
+            keys.mix.mute = true;
+            Pattern p;
+            MotionPoint on; on.tick = 4 * sixteenth_ticks; on.param = uint8_t(motion_track_mute); on.value = 1;
+            CHECK(p.write_motion(on));
+            UiState mui; mui.page = PageId::Motion;
+            const int lane = motion_lane(motion_track_mute);
+            CHECK(motion_lanes(*lanes_project, mui, p)[0] == lane && lane_name(keys, lane) == "TRACK MUTE");
+            auto card = page_bindings(*lanes_project, mui, p)[0];
+            CHECK(card.kind == Binding::Kind::MotionLane && card.id == lane && card.min == 0 && card.max == 1 && card.value == 1);
+            CHECK(lane_binding(keys, 0, lane, lanes_project.get(), true).kind == Binding::Kind::TrackMute);
+        }
+    }
+    { // Issue 123: a move recorded over an older one takes its place. Every point the control passed while it moved
+      // goes; another lane's, a lock, and what plays while the control rests stay; over the pattern's end and backwards too.
+        Pattern p; p.length = 16 * sixteenth_ticks;
+        auto put = [&](uint32_t tick, int value, unsigned pad = 4, uint32_t hold = 0) {
+            MotionPoint m; m.tick = tick; m.param = uint8_t(motion_pad_mute); m.pad = uint8_t(pad); m.value = int16_t(value); m.hold = hold;
+            CHECK(p.write_motion(m));
+        };
+        auto fill = [&] { p.motion.clear(); for (uint32_t n = 0; n < 64; ++n) put(n * 60 + 30, 1); put(95, 5, 5); put(100, 6, 4, 60); };
+        auto left = [&](uint32_t from, uint32_t to) { return std::count_if(p.motion.begin(), p.motion.end(), [&](const MotionPoint& m) { return m.pad == 4 && !m.lock() && m.value == 1 && m.tick >= from && m.tick < to; }); };
+        const unsigned param = motion_pad_mute;
+        fill();
+        MotionSweep sweep;
+        uint32_t now = 1000;
+        for (uint32_t tick = 0; tick <= 480; tick += 48, now += 25) { sweep.pass(p, 0, 7, param, 4, tick, now); put(tick, 2); }
+        CHECK(left(0, 480) == 0 && left(480, p.length) == 56);                 // only the new move where it moved
+        CHECK(p.motion.size() == 56 + 11 + 2);                                  // its 11 points, the other pad's and the lock
+        now += MotionSweep::rest_ms + 1;                                        // rested: what played meanwhile stays
+        CHECK(sweep.pass(p, 0, 7, param, 4, 900, now) == 0 && left(480, 900) == 7);
+        CHECK(sweep.pass(p, 0, 8, param, 4, 1000, now + 10) == 0);              // another lane's write begins its own move
+        CHECK(sweep.pass(p, 1, 8, param, 4, 1100, now + 20) == 0);              // and another clip's
+        fill(); sweep = {};
+        sweep.pass(p, 0, 7, param, 4, p.length - 100, now);
+        CHECK(sweep.pass(p, 0, 7, param, 4, 100, now + 100) == 4);              // over the end
+        fill(); sweep = {};
+        sweep.pass(p, 0, 7, param, 4, 400, now);
+        CHECK(sweep.pass(p, 0, 7, param, 4, 200, now + 100) == 4 && left(200, 400) == 0); // backwards
+        CHECK(sweep.pass(p, 0, 7, param, 4, 200 + MotionSweep::reach + 1, now + 200) == 0); // a jump clears nothing
     }
     { // Motion's point cursor: the encoder walks the lane in hand's points (locks too, other lanes passed over), held
       // at either end; Erase takes out the point under it and the cursor goes on to the next, past the last the one before.
@@ -2908,6 +3305,65 @@ void timing() {
         if (!(lasted[0] > 0.03 && std::fabs(lasted[0] - lasted[1]) < 0.002)) std::fprintf(stderr, "click %g s / %g s\n", lasted[0], lasted[1]);
         CHECK(lasted[0] > 0.03 && std::fabs(lasted[0] - lasted[1]) < 0.002);
     }
+    // Its sounds (engine/click_sounds.h): each heard on every beat, the bar's first its own hit, over within a beat, as
+    // loud as each other, at any device rate; picked in Settings, heard once, and silent with the metronome off.
+    {
+        auto loudest = [](const std::vector<float>& x, double from, double to, float rate) { // a 10 ms run's level
+            const size_t run = size_t(rate / 100);
+            double most = 0;
+            for (size_t at = size_t(from * rate); at + run < std::min(x.size(), size_t(to * rate)); at += run / 4) {
+                double sum = 0;
+                for (size_t n = at; n < at + run; ++n) sum += double(x[n]) * x[n];
+                most = std::max(most, std::sqrt(sum / double(run)));
+            }
+            return most;
+        };
+        for (float rate : {44100.0f, 48000.0f, 96000.0f}) {
+            dsp::device_rate.store(rate);
+            std::vector<std::vector<float>> bars;
+            for (unsigned sound = 0; sound < click_sound_count; ++sound) {
+                auto host = host_with(Pattern {});
+                host->send({Command::Type::Click, uint8_t(sound), 0, 50, 1});
+                host->send({Command::Type::Play});
+                auto x = render(*host, unsigned(1.2f * rate) / 128); // 120 BPM: beats at 0, 0.5 and 1 s
+                const double first = loudest(x, 0, 0.1, rate), second = loudest(x, 0.49, 0.6, rate);
+                CHECK(first > 0.03 && first < 0.3 && second > 0.03 && second <= first * 1.05);
+                CHECK(loudest(x, 0.46, 0.49, rate) < first * 0.02); // rung out before the next beat
+                for (float v : x) CHECK(std::fabs(v) < 0.6f);
+                bars.push_back(std::move(x));
+            }
+            for (unsigned a = 0; a < bars.size(); ++a)
+                for (unsigned b = a + 1; b < bars.size(); ++b) CHECK(bars[a] != bars[b]);
+        }
+        dsp::device_rate.store(44100.0f);
+        auto host = host_with(Pattern {});
+        host->send({Command::Type::Click, uint8_t(ClickSound::Cowbell), 0, 50, 0});
+        CHECK(loudest(render(*host, 100), 0, 0.2, 44100) == 0); // off, stopped: nothing
+        host->send({Command::Type::Click, uint8_t(ClickSound::Cowbell), 1, 50, 0});
+        CHECK(loudest(render(*host, 200), 0, 0.2, 44100) > 0.03); // picked: heard once
+        CHECK(loudest(render(*host, 200), 0.3, 0.5, 44100) == 0);
+        host->send({Command::Type::Click, 200, 0, 50, 1}); // a sound this build does not have: Beep
+        host->send({Command::Type::Play});
+        CHECK(loudest(render(*host, 40), 0, 0.1, 44100) > 0.03);
+        // The count-in plays it too.
+        auto counted = host_with(Pattern {});
+        counted->send({Command::Type::Click, uint8_t(ClickSound::Claves), 0, 50, 0});
+        counted->send({Command::Type::Play, 1});
+        auto beeped = host_with(Pattern {});
+        beeped->send({Command::Type::Click, 0, 0, 50, 0});
+        beeped->send({Command::Type::Play, 1});
+        CHECK(render(*counted, 40) != render(*beeped, 40));
+        Settings fresh;
+        CHECK(fresh.click_sound == 0 && fresh.value_text(Settings::MetronomeSound) == "Beep" && fresh.choices(Settings::MetronomeSound) == click_sound_count &&
+              std::string(Settings::row_name(Settings::MetronomeSound)) == "Metronome");
+        fresh.step(Settings::MetronomeSound, 1);
+        CHECK(fresh.value_text(Settings::MetronomeSound) == "Woodblock");
+        fresh.set_choice(Settings::MetronomeSound, unsigned(ClickSound::Pendulum));
+        Settings back; back.read(fresh.text());
+        CHECK(back.click_sound == unsigned(ClickSound::Pendulum) && back.choice(Settings::MetronomeSound) == 7);
+        back.read("click_sound=99\n");
+        CHECK(back.click_sound == 0);
+    }
     // Time signature 3/4: a queued pattern starts after three beats, not four.
     {
         auto host = host_with(Pattern {});
@@ -2979,19 +3435,25 @@ void timing() {
         Pattern seven; seven.length = 7 * sixteenth_ticks; seven.free = false; // 7/16 against a bar on another track
         CHECK(page_bindings(project, ui, seven, true)[0].value == 7 && pattern_lengths[page_bindings(project, ui, seven, false)[0].value] == 1);
         CHECK(shifted[1].kind == Binding::Kind::TimeSignature && shifted[1].value == int(common_time));
+        project.seq_tempo = true; project.pattern_signature[0] = 13; // issue 93: P1 in 7/8 under BPM per pattern
+        CHECK(page_bindings(project, ui, five, true)[1].value == 12 && project.bar_ticks(0) == 7 * ticks_per_quarter / 2
+              && project.bar_ticks(1) == 4 * ticks_per_quarter && project.beat_ticks(0) == ticks_per_quarter / 2);
+        project.seq_tempo = false; // off: every pattern in the project's
+        CHECK(project.bar_ticks(0) == 4 * ticks_per_quarter && page_bindings(project, ui, five, true)[1].value == int(common_time));
+        project.pattern_signature[0] = 0;
         project.tracks[0].engine = EngineKind::Sampler; // a used track: its speed on Shift + K3 since the mixer (the click level is on Tempo)
         CHECK(page_bindings(project, ui, five, true)[2].kind == Binding::Kind::TrackSpeed);
         project.tracks[0].engine = EngineKind::None;
         ui.page = PageId::TimeCorrect; five.feel.strength = 70; five.feel.swing = 60; five.feel.humanize = 20;
-        auto tc = page_bindings(project, ui, five, false); // time-correct C: Q, then the strength and swing heard live
-        CHECK(tc[0].kind == Binding::Kind::Division && tc[1].kind == Binding::Kind::FeelStrength && tc[1].value == 70
+        auto tc = page_bindings(project, ui, five, false); // time-correct C: the strength, Q on K2 as on Patterns, the swing
+        CHECK(tc[1].kind == Binding::Kind::Division && tc[0].kind == Binding::Kind::FeelStrength && tc[0].value == 70
               && tc[2].kind == Binding::Kind::FeelSwing && tc[2].value == 60);
         auto tc_shift = page_bindings(project, ui, five, true); // Shift: humanize, its velocity, the groove's amount
         CHECK(tc_shift[0].kind == Binding::Kind::FeelHumanize && tc_shift[0].value == 20 && tc_shift[1].kind == Binding::Kind::FeelVelocity
               && tc_shift[2].kind == Binding::Kind::GrooveAmount);
         int start = -1; // Erase + pot on a feel card: back to a new pattern's
-        CHECK(feel_reset_value(tc[2], start) && start == 50 && feel_reset_value(tc[1], start) && start == 0);
-        CHECK(feel_reset_value(tc_shift[2], start) && start == 100 && erase_resets(tc_shift[0]) && !feel_reset_value(tc[0], start));
+        CHECK(feel_reset_value(tc[2], start) && start == 50 && feel_reset_value(tc[0], start) && start == 0);
+        CHECK(feel_reset_value(tc_shift[2], start) && start == 100 && erase_resets(tc_shift[0]) && !feel_reset_value(tc[1], start));
         CHECK(shift_pad_job(1).kind == ShiftPadJob::Kind::Action && shift_pad_job(13).kind == ShiftPadJob::Kind::Open);
     }
 }
@@ -3447,10 +3909,11 @@ void zoom_and_fine_edit() {
     CHECK(page_bindings(project, trim, none, true)[0].max == zoom_top);
 }
 
-// Samples' trim sheet (shell/browse_trim.h): K2 START and K3 END on an audio file under the cursor, none on a folder
-// or a kit; not read yet, cards that move nothing; read, START and END in frames across the whole file, the view about
-// follow_view round the end turned last and going along with it; Shift + K2 / K3 a zoom of one's own, and then the
-// pot turns across the view; the file's end kept as 0; what a moved end plays once.
+// Samples' trim sheet (shell/browse_trim.h): on the list K1 JUMP and K2 END on an audio file under the cursor, none on
+// a folder or a kit; the sheet up, K1 START, K2 END, K3 JUMP (D9-A, as TRIM); not read yet, cards that move nothing;
+// read, START and END in frames across the whole file, the view about follow_view round the end turned last and going
+// along with it; Shift + K1 / K2 a zoom of one's own, and then the pot turns across the view; the file's end kept as
+// 0; what a moved end plays once.
 void browse_trim_sheet() {
     using K = Binding::Kind;
     Project project;
@@ -3462,8 +3925,8 @@ void browse_trim_sheet() {
     CHECK(cards[0].kind == K::FileJump && !cards[1].bound() && !cards[2].bound()); // a folder or a kit: K1 alone
     ui.files_audio = true;
     cards = page_bindings(project, ui, none, false);
-    CHECK(cards[1].kind == K::BrowseStart && cards[1].id == 1 && cards[2].kind == K::BrowseEnd && cards[2].id == 1);
-    CHECK(page_bindings(project, ui, none, true)[1].kind == K::BrowseZoom && page_bindings(project, ui, none, true)[2].id == 1);
+    CHECK(cards[0].kind == K::FileJump && cards[1].kind == K::BrowseEnd && cards[1].id == 1 && !cards[2].bound()); // K2 raises it
+    CHECK(page_bindings(project, ui, none, true)[0].kind == K::BrowseZoom && page_bindings(project, ui, none, true)[1].id == 1);
     ui.sheet_open = true; // LOAD KIT's cards over the list: no trim
     CHECK(!page_bindings(project, ui, none, false)[1].bound());
     ui.sheet_open = false;
@@ -3472,8 +3935,9 @@ void browse_trim_sheet() {
     CHECK(!browse_set(ui.browse, project, K::BrowseStart, 100) && !browse_view(project, ui.browse).width());
     project.samples.edit(5).frames = 441000; std::snprintf(project.samples.edit(5).path, sizeof(SampleRef::path), "/x.wav");
     cards = page_bindings(project, ui, none, false);
-    CHECK(cards[1].kind == K::BrowseStart && cards[1].id == 0 && cards[1].min == 0 && cards[1].max == 440999 && cards[1].value == 0);
-    CHECK(cards[2].kind == K::BrowseEnd && cards[2].min == 1 && cards[2].max == 441000 && cards[2].value == 441000);
+    CHECK(cards[0].kind == K::BrowseStart && cards[0].id == 0 && cards[0].min == 0 && cards[0].max == 440999 && cards[0].value == 0);
+    CHECK(cards[1].kind == K::BrowseEnd && cards[1].min == 1 && cards[1].max == 441000 && cards[1].value == 441000);
+    CHECK(cards[2].kind == K::FileJump); // JUMP on K3 while the sheet is up
     FrameView view = browse_view(project, ui.browse);
     CHECK(view.from == 0 && view.width() == zoom_width(441000, zoom_for_width(441000, follow_view)));
     CHECK(browse_set(ui.browse, project, K::BrowseStart, 22050) && ui.browse.start == 22050);
@@ -3483,19 +3947,19 @@ void browse_trim_sheet() {
     CHECK(browse_set(ui.browse, project, K::BrowseEnd, 500000) && ui.browse.end == 0); // the file's end: kept as 0
     CHECK(!browse_set(ui.browse, project, K::BrowseEnd, 441000));
     CHECK(browse_set(ui.browse, project, K::BrowseEnd, 300000) && browse_set(ui.browse, project, K::BrowseStart, 400000) && ui.browse.start == 299999);
-    CHECK(focus_handle(ui, page_bindings(project, ui, none, false)[2]) && ui.browse.focus == 1);
+    CHECK(focus_handle(ui, page_bindings(project, ui, none, false)[1]) && ui.browse.focus == 1);
     view = browse_view(project, ui.browse);
     CHECK(view.from < 300000 && view.to > 300000); // round END now
-    CHECK(!focus_handle(ui, page_bindings(project, ui, none, false)[2]));
-    CHECK(focus_handle(ui, page_bindings(project, ui, none, true)[1]) && ui.browse.focus == 0);
+    CHECK(!focus_handle(ui, page_bindings(project, ui, none, false)[1]));
+    CHECK(focus_handle(ui, page_bindings(project, ui, none, true)[0]) && ui.browse.focus == 0);
     CHECK(handle_kind(K::BrowseStart) && handle_kind(K::BrowseEnd) && !handle_kind(K::BrowseZoom));
 
-    // Shift + K2: a zoom of one's own; the pot then turns across the view on screen, kept while START moves inside it.
+    // Shift + K1: a zoom of one's own; the pot then turns across the view on screen, kept while START moves inside it.
     CHECK(browse_set(ui.browse, project, K::BrowseEnd, 441000) && ui.browse.end == 0);
     ui.browse.own_zoom = true; ui.browse.zoom = zoom_top; ui.browse.view = {};
     view = browse_view(project, ui.browse);
     cards = page_bindings(project, ui, none, false);
-    CHECK(view.width() == zoom_closest && cards[1].min == int(view.from) && cards[1].max == int(view.to));
+    CHECK(view.width() == zoom_closest && cards[0].min == int(view.from) && cards[0].max == int(view.to));
     CHECK(browse_set(ui.browse, project, K::BrowseStart, int(view.from) + 3) && browse_view(project, ui.browse).from == view.from);
     CHECK(browse_set(ui.browse, project, K::BrowseStart, int(view.to) + 100)); // past its edge: the view goes along
     CHECK(browse_view(project, ui.browse).to >= ui.browse.start && browse_view(project, ui.browse).from > view.from);
@@ -3570,6 +4034,28 @@ void auto_chop_kinds() {
     // SLICES 8: every other beat; 64 asks for more than eighths give, and gets the eighths.
     CHECK(auto_chop(groove.autos, 8, 0, groove.frames, groove.frames, groove.hits, groove.count, groove.grid).count == 8);
     CHECK(auto_chop(groove.autos, 64, 0, groove.frames, groove.frames, groove.hits, groove.count, groove.grid).count == 32);
+    // Five bars (20 beats): no beat stride gives 8 or 16 slices, yet SLICES 8 and 16 give 8 and 16, each cut still on
+    // a kick or snare (issue 104: 10 and 20).
+    {
+        const uint32_t noise_was = noise; // the sounds after this one stay as they were
+        std::vector<float> five(size_t(20 * beat * 44100), 0.0f);
+        std::vector<double> five_strong;
+        for (unsigned b = 0; b < 20; ++b) {
+            if (b % 2 == 0) add_kick(five, b * beat); else add_noise(five, b * beat, 0.5, 0.05);
+            add_noise(five, b * beat, 0.15, 0.008);
+            add_noise(five, (b + 0.5) * beat, 0.15, 0.008);
+            add_noise(five, (b + 0.75) * beat, 0.03, 0.02);
+            if (b) five_strong.push_back(b * beat);
+        }
+        auto bars = analysed(five);
+        CHECK(bars.autos.kind == SoundKind::Drums);
+        for (unsigned want : {8u, 16u}) {
+            const Slices t = auto_chop(bars.autos, want, 0, bars.frames, bars.frames, bars.hits, bars.count, bars.grid);
+            CHECK(t.count == want);
+            for (unsigned n = 1; n < t.count; ++n) CHECK(near_one(t.start[n], five_strong));
+        }
+        noise = noise_was;
+    }
     // HITS keeps 150 ms between cuts.
     AutoRead as_hits = groove.autos;
     as_hits.kind = SoundKind::Hits;
@@ -3778,6 +4264,30 @@ void input_taken() {
     CHECK(!R::adc_taken(InputSource::RearR, R::need_line | R::need_mic) && !R::adc_taken(InputSource::Rear, R::need_line));
     for (auto s : {InputSource::Usb, InputSource::UsbL, InputSource::UsbR, InputSource::Resample, InputSource::Track})
         CHECK(!R::adc_taken(s, R::need_line | R::need_mic | R::need_usb));
+
+    // Who gets it: a loop holds its side while it waits for, records or overdubs a take; one that rests gives way to
+    // the input source, to a take on it and to a MIDI track, and takes its side again in hand on the Looper.
+    LooperSettings lp; lp.on = true;
+    lp.loops[0].source = looper::source_of(InputSource::RearL);
+    LoopClaim claim; claim.source = InputSource::Mic;
+    CHECK(loop_input_needs(lp, claim) == 0 && loop_yields(lp, claim));                    // all rest: the mic is free
+    claim.busy = 1;
+    CHECK(loop_input_needs(lp, claim) == R::need_line && !loop_yields(lp, claim));        // L1 records the rear
+    CHECK(loop_holding(lp, claim, InputSource::Mic) == 0 && loop_holding(lp, claim, InputSource::Rear) == -1 && loop_holding(lp, claim, InputSource::Usb) == -1);
+    claim.busy = 2; // L2 plays along, on the input source
+    CHECK(loop_input_needs(lp, claim) == 0 && loop_holding(lp, claim, InputSource::Rear) == 1);
+    claim.busy = 0; claim.in_hand = 0;
+    CHECK(loop_input_needs(lp, claim) == R::need_line);                                   // L1 in hand on the Looper
+    claim.in_hand = 1;
+    CHECK(loop_input_needs(lp, claim) == 0);                                              // L2 in hand, on the input source: the mic
+    claim.in_hand = 0; claim.held = R::need_mic;
+    CHECK(loop_input_needs(lp, claim) == 0);                                              // a take runs on the mic: not pulled from it
+    claim.held = 0; claim.in_hand = -1; claim.source = InputSource::Usb;
+    CHECK(loop_input_needs(lp, claim) == R::need_line && !loop_yields(lp, claim));        // nothing else wants the ADC: heard as Monitor says
+    lp.loops[1].source = looper::source_of(InputSource::UsbR); claim.source = InputSource::Mic;
+    CHECK(loop_input_needs(lp, claim) == R::need_usb);                                    // USB-C is no part of it
+    lp.on = false; claim.busy = 1;
+    CHECK(loop_input_needs(lp, claim) == 0 && loop_holding(lp, claim, InputSource::Mic) == -1);
 
     auto project = std::make_unique<Project>();
     auto bank = std::make_unique<PatternBank>();
@@ -4200,6 +4710,15 @@ void performance_effects() {
     CHECK(std::string(knob_fx_entry(0).name) == "Delay" && std::string(knob_fx_entry(27).name) == "Tape Emulator");
     CHECK(knob_fx_entry(8).kind == EffectKind::Filter && knob_fx_entry(8).param == 2 && knob_fx_entry(8).value == 2); // HP Filter
     for (unsigned e = 0; e < knob_fx_count(); ++e) CHECK(effect_info(knob_fx_entry(e).kind).built);
+    // D12-A: Knob FX shows the chain picker's names, a filter entry with its type, each name once; the stock profile
+    // keeps the MPC's.
+    CHECK(knob_fx_name(4) == "Room" && knob_fx_name(6) == "Reverb" && knob_fx_name(8) == "Filter HPF2" && knob_fx_name(9) == "Filter LPF2"
+          && knob_fx_name(11) == "Compressor" && knob_fx_name(15) == "Gate" && knob_fx_name(0) == "Echo");
+    for (unsigned e = 0; e < knob_fx_count(); ++e)
+        for (unsigned o = e + 1; o < knob_fx_count(); ++o) CHECK(knob_fx_name(e) != knob_fx_name(o));
+    app_profile().stock_knob_fx = true;
+    CHECK(knob_fx_name(4) == "Reverb Small" && knob_fx_name(8) == "HP Filter");
+    app_profile().stock_knob_fx = false;
     // New formats.
     ParamInfo ms {"LEFT", 0, 250, 0, Format::Ms}, hz {"LOW CUT", 20, 1000, 0, Format::Hertz}, sec {"TIME", 10, 100, 0, Format::Seconds};
     CHECK(show(ms, 12).value == "12" && show(ms, 12).unit == "ms" && show(hz, 1000).unit == "kHz" && show(sec, 25).value == "2.5");
@@ -4630,6 +5149,19 @@ void fader_and_takeover() {
         CHECK(binding_lane(plug, b) == motion_lane(motion_bend) && lane_name(plug, motion_lane(motion_bend)) == "PITCH BEND"
               && lane_binding(plug, 0, motion_lane(motion_bend)).kind == Kind::PitchBend);
         CHECK(!motion_param(synth, motion_lane(motion_bend)).info && lane_name(synth, motion_lane(motion_bend)) == "PITCH BEND"); // a MIDI track bends by its BEND lane; this one is named by its place
+        { // Flex Beat's lanes, on any track: the pads by name with no card of their own, the mix by its card
+            auto flexed = std::make_unique<Project>();
+            flexed->flex.mix = 40;
+            for (const Track* t : {&kit, &plug, &synth}) {
+                auto m = motion_param(*t, motion_flex, flexed.get());
+                CHECK(m.info && m.value == 0 && m.info->max == 15 && std::string(m.info->choices[3]) == "Half Speed" && lane_name(*t, motion_flex) == "FLEX BEAT");
+                CHECK(!lane_binding(*t, 0, motion_flex, flexed.get()).bound());
+                auto card = motion_card(*t, 0, motion_flex, flexed.get());
+                CHECK(card.kind == Kind::MotionLane && card.min == 0 && card.max == 15);
+                auto mix = lane_binding(*t, 0, motion_flex_mix, flexed.get());
+                CHECK(mix.kind == Kind::FlexMix && mix.value == 40 && turned_lane(*flexed, 0, mix) == int(motion_flex_mix) && lane_name(*t, motion_flex_mix) == "FLEX MIX");
+            }
+        }
         // Seq Record's pressure lane: a PLUGIN and a MIDI track show it by its key; no card turns it; a kit takes none.
         const int pressed = motion_lane(motion_pressure, 60);
         CHECK(plug.engine == EngineKind::Plugin && motion_param(plug, pressed).info && motion_param(synth, pressed).info && !motion_param(kit, pressed).info);
@@ -4852,6 +5384,45 @@ void fader_and_takeover() {
         kit.last_pad = 8; kit.fader_learned = {};
     }
 
+    { // The stock app's fader takeover (shell/stock_fader.h), as stock run fd measured it (sample-purist FINDINGS, "The fader").
+        auto led = [](float v) { return int(stock_fader_channel(0xffffff, 0, v)); }; // a white target's light
+        Pot f; float x = 0;
+        float v = 99 / 127.0f; // Kit Volume 99, Pickup, the fader's first move 69 then 74: nothing
+        CHECK(!stock_takeover_move(Takeover::Pickup, f, -1, 69, v, x) && !stock_takeover_move(Takeover::Pickup, f, 69, 74, v, x));
+        CHECK(!stock_takeover_move(Takeover::Pickup, f, 74, 95, v, x));                   // up, short of it
+        CHECK(stock_takeover_move(Takeover::Pickup, f, 95, 101, v, x) && f.engaged && std::lround(x * 127) == 101); // crossed
+        f = {}; v = 0.71f; // A02 at 90 (0.7079): first 86 (up, under: nothing), then 85 down under it, inside 8: taken
+        CHECK(!stock_takeover_move(Takeover::Pickup, f, 71, 86, 0.7079457f, x));
+        CHECK(stock_takeover_move(Takeover::Pickup, f, 86, 85, 0.7079457f, x) && std::lround(x * 127) == 85);
+        f = {}; // 0.91 under the fader at 120, up to 122: inside 8, taken; 0.79 under 123, up to 124: 16 away, not
+        CHECK(stock_takeover_move(Takeover::Pickup, f, 120, 122, 0.91f, x) && std::lround(x * 127) == 122);
+        f = {};
+        CHECK(!stock_takeover_move(Takeover::Pickup, f, 123, 124, 0.79f, x) && !stock_takeover_move(Takeover::Pickup, f, 124, 105, 0.79f, x));
+        CHECK(stock_takeover_move(Takeover::Pickup, f, 105, 99, 0.79f, x) && std::lround(x * 127) == 99);
+        f = {}; v = 99 / 127.0f; // Scaled from 99: 20 nothing (no place before), 30 102, 60 110, 50 91, 127 127 (the light)
+        CHECK(!stock_takeover_move(Takeover::Scaled, f, -1, 20, v, x));
+        const int steps[][2] {{20, 30}, {30, 60}, {60, 50}, {50, 127}};
+        const int lights[] {102, 110, 91, 127};
+        for (unsigned n = 0; n < 4; ++n) {
+            CHECK(stock_takeover_move(Takeover::Scaled, f, steps[n][0], steps[n][1], v, x));
+            CHECK(led(x) == lights[n]);
+        }
+        f = {}; // A02 0.39 after another pad (the carried place gone), the fader 127 to 100, then 90: 0.3071, 0.2764
+        CHECK(stock_takeover_move(Takeover::Scaled, f, 127, 100, 0.39f, x) && led(x) == 39);
+        CHECK(stock_takeover_move(Takeover::Scaled, f, 100, 90, 0.39f, x) && led(x) == 35);
+        CHECK(stock_takeover_move(Takeover::Instant, f, 3, 64, 0.0f, x) && x == 64 / 127.0f);
+        // Values: Tune cut toward 0, Pan turned over, Volume at its nearest hundredth.
+        const Binding tune {Kind::PadPitch, 0, -24, 24, 0}, pan {Kind::PadPan, 0, -50, 50, 0}, volume {Kind::PadStep, 0, 0, 100, 50};
+        const int tunes[][2] {{0, -24}, {1, -23}, {32, -11}, {60, -1}, {61, 0}, {66, 0}, {67, 1}, {90, 10}, {127, 24}};
+        for (const auto& t : tunes) CHECK(stock_fader_value(unsigned(FaderTarget::PadTune), tune, t[0] / 127.0f) == t[1]);
+        CHECK(stock_fader_value(unsigned(FaderTarget::PadPan), pan, 100 / 127.0f) == -29 && stock_fader_value(unsigned(FaderTarget::PadPan), pan, 0) == 50);
+        CHECK(stock_fader_value(unsigned(FaderTarget::PadVolume), volume, 99 / 127.0f) == 78);
+        // Lights: Tune's ends a third, Pan's middle full; Attack's colour.
+        CHECK(stock_fader_channel(stock_fader_colour(2), 16, stock_fader_brightness(2, Binding {Kind::PadPitch, 0, -24, 24, 24})) == 26);
+        CHECK(stock_fader_channel(stock_fader_colour(2), 0, stock_fader_brightness(2, Binding {Kind::PadPitch, 0, -24, 24, -1})) == 124);
+        CHECK(stock_fader_channel(stock_fader_colour(3), 16, 1.0f) == 31 && stock_fader_channel(stock_fader_colour(3), 8, 1.0f) == 9);
+    }
+
     // Takeover: Pickup waits until the control reaches the value, Instant jumps, Scaled moves along and meets it.
     Binding b {Kind::Level, 0, 0, 127, 100};
     Pot pot; int out = -1;
@@ -4983,7 +5554,7 @@ void midi_and_sync() {
         CHECK(midi_row_value(set, track, ProgramChangeRow) == "Off" && std::string(midi_row_name(ResetRow)) == "Reset factory settings");
         // Receive program change: Off, Sequence, Plug-in, round; K1's list the same three.
         CHECK(midi_row_choices(ProgramChangeRow) == 3);
-        midi_row_step(set, track, ProgramChangeRow, 1); CHECK(midi_row_value(set, track, ProgramChangeRow) == "Sequence");
+        midi_row_step(set, track, ProgramChangeRow, 1); CHECK(midi_row_value(set, track, ProgramChangeRow) == "Scene");
         midi_row_step(set, track, ProgramChangeRow, 1); CHECK(midi_row_value(set, track, ProgramChangeRow) == "Plug-in");
         CHECK(midi_row_choice(set, track, ProgramChangeRow) == 2);
         midi_row_step(set, track, ProgramChangeRow, 1); CHECK(set.midi.program_change == program_off);
@@ -5079,6 +5650,14 @@ void midi_and_sync() {
         CHECK(note_tracks(config, own, 0, 2, 3, false) == 0);       // nobody listens, not MIDI Config's port
         CHECK(note_tracks(config, own, 0, 2, 3, true) == (1u << 2)); // MIDI Config's port: the selected track
         CHECK(note_tracks(config, own, heard, 2, 1, false) == 0);
+        // A program change launches a scene only with Receive program change on Scene, on MIDI Config's port and In
+        // channel; any other goes on to the tracks (a MIDI track sends it out).
+        MidiConfig programs;
+        CHECK(!program_launches(programs, 1, true));
+        programs.program_change = program_plugin; CHECK(!program_launches(programs, 1, true));
+        programs.program_change = program_sequence;
+        CHECK(program_launches(programs, 1, true) && program_launches(programs, 16, true) && !program_launches(programs, 1, false));
+        programs.in_channel = 3; CHECK(program_launches(programs, 3, true) && !program_launches(programs, 4, true));
         // Receive program change, Plug-in: the place in the preset list, past 128 with the Bank Select CCs before it.
         ProgramBanks banks;
         CHECK(banks.place(1, 0) == 0 && banks.place(1, 127) == 127);
@@ -5177,6 +5756,20 @@ void midi_and_sync() {
         CHECK(remote_cc(remote, 16, 64, 0).kind == RemoteJob::Kind::Ignored && remote_cc(remote, 16, 64, 63).kind == RemoteJob::Kind::Ignored);
         CHECK(remote_cc(remote, 16, 65, 127).kind == RemoteJob::Kind::Record && remote_cc(remote, 16, 65, 0).kind == RemoteJob::Kind::Ignored);
         CHECK(remote_cc(remote, 15, 64, 127).kind == RemoteJob::Kind::None); // another channel: the tracks' sustain pedal
+        // The Looper's (issue 151): Off until learned, a press each.
+        CHECK(remote_cc(MidiConfig {}, 0, 0, 127).kind == RemoteJob::Kind::None);
+        remote.loop_record_cc = 20; remote.loop_play_cc = 21; remote.loop_undo_cc = 22; remote.loop_next_cc = 23;
+        CHECK(remote_cc(remote, 16, 20, 127).kind == RemoteJob::Kind::LoopRecord && remote_cc(remote, 16, 21, 64).kind == RemoteJob::Kind::LoopPlay);
+        CHECK(remote_cc(remote, 16, 22, 127).kind == RemoteJob::Kind::LoopUndo && remote_cc(remote, 16, 23, 127).kind == RemoteJob::Kind::LoopNext);
+        CHECK(remote_cc(remote, 16, 20, 0).kind == RemoteJob::Kind::Ignored && remote_cc(remote, 15, 20, 127).kind == RemoteJob::Kind::None);
+        {   // A CC learned twice does the last job only: CC 102 is the track row's first.
+            Settings set; const Track track;
+            CHECK(set.midi.track_cc == 102 && midi_row_learns(LoopRecordCcRow) && midi_row_learns(LoopNextCcRow));
+            midi_row_learned(set, track, LoopRecordCcRow, 102);
+            CHECK(set.midi.loop_record_cc == 102 && set.midi.track_cc == 0 && set.midi.pattern_cc == 103);
+            midi_row_learned(set, track, PlayCcRow, 102);
+            CHECK(set.midi.play_cc == 102 && set.midi.loop_record_cc == 0);
+        }
         remote.track_cc = 0;
         CHECK(remote_cc(remote, 16, 0, 3).kind == RemoteJob::Kind::None); // a CC row Off
         std::ostringstream text;
@@ -5240,7 +5833,7 @@ void midi_and_sync() {
         }
         CHECK(clocks.size() == 28 && clocks[0] == 1000 && clocks[24] == 1000 + 22050); // 25600 frames: pulses 0..27
         for (size_t n = 1; n < clocks.size(); ++n) CHECK(clocks[n] - clocks[n - 1] >= 918 && clocks[n] - clocks[n - 1] <= 919);
-        CHECK(highs.size() == 3 && highs[1] - highs[0] == 11025 && lows[0] - highs[0] >= 220 && lows[0] - highs[0] <= 221); // 2 PPQN, 5 ms high
+        CHECK(highs.size() == 3 && highs[1] - highs[0] == 11025 && lows[0] - highs[0] == 5513); // 2 PPQN, high half the period
         CHECK(quarters.size() == 59 && quarters[1] - quarters[0] == 441);
         CHECK(SyncOut::mtc_nibble(25 * 61 + 3, 0) == 3 && SyncOut::mtc_nibble(25 * 61 + 3, 2) == 1 && SyncOut::mtc_nibble(25 * 61 + 3, 4) == 1 &&
               SyncOut::mtc_nibble(0, 7) == 2); // 0:01:01:03; 25 fps in the hours piece
@@ -5474,6 +6067,16 @@ void key_pick() {
     CHECK(card_sheet_top(0, 8) == 0 && card_sheet_top(5, 8) == 0);          // a project's eight: rows 1-3 ...
     CHECK(card_sheet_top(6, 8) == 1 && card_sheet_top(7, 8) == 1);          // ... then 2-4 for the last two
     CHECK(card_sheet_top(2, 8) == 0);                                         // back up: the top again
+    // The pads' grid (ui/pad_grid.h): pad 1 bottom left, pad 16 top right, as the panel.
+    constexpr ui::PadGrid grid {10, 50, 20, 10, 4, 2};
+    CHECK(grid.at(0).x == 10 && grid.at(0).y == 50 + 3 * 12);   // pad 1
+    CHECK(grid.at(3).x == 10 + 3 * 24 && grid.at(3).y == 86);    // pad 4: the bottom row's right end
+    CHECK(grid.at(12).x == 10 && grid.at(12).y == 50);           // pad 13: top left
+    CHECK(grid.at(15).x == 82 && grid.at(15).y == 50);           // pad 16
+    // VARY's target: the next empty pattern after the one in hand, round to the first; none: -1.
+    CHECK(next_empty_pattern(5, [](unsigned n) { return n == 2 || n == 9; }) == 9);
+    CHECK(next_empty_pattern(9, [](unsigned n) { return n == 2 || n == 9; }) == 2);
+    CHECK(next_empty_pattern(0, [](unsigned) { return false; }) == -1);
 }
 
 void card_access() {
@@ -5514,6 +6117,16 @@ void card_access() {
     change = card_follow(ui, back);
     CHECK(change.back && !change.left && ui.ask == UiState::Ask::None && !card_away(ui.card));
     CHECK(!card_follow(ui, back).back); // once
+    // A card that would not unmount goes out and home without the computer ever having it: not "ejected".
+    CardView going = back; going.state = 1;
+    CHECK(card_follow(ui, going).left);
+    going.state = 3; going.note = CardNote::InUse; card_follow(ui, going);
+    going.state = 0; going.returns = 2;
+    change = card_follow(ui, going);
+    CHECK(change.refused && !change.back && std::string(card_title(ui.card)) == "The card is in use");
+    going.state = 2; card_follow(ui, going); going.state = 3; card_follow(ui, going); going.state = 0; going.returns = 3;
+    change = card_follow(ui, going);
+    CHECK(change.back && !change.refused); // and lent the next time, back as ever
 
     // The lights: only the transport (and B1, unlit) has a job while the card is away; no Shift jobs.
     Project project;
@@ -5522,6 +6135,198 @@ void card_access() {
     CHECK(!button_has_shift_job(project, ui, B::Seq, false));
     CardView none; none.note = CardNote::NoCard;
     CHECK(std::string(card_title(none)) == "No card");
+}
+
+// Issue 109: a kit's pads bring the buses they send to and the submixes they play into.
+void kit_sends() {
+    auto from = std::make_unique<Project>();
+    auto patterns = std::make_unique<PatternBank>();
+    load_sound(from->tracks[6], EngineKind::Sampler, 0);
+    auto& kit = from->tracks[6];
+    std::snprintf(from->samples.edit(0).path, sizeof(SampleRef::path), "/card/TOM.wav");
+    std::snprintf(from->samples.edit(0).name, sizeof(SampleRef::name), "TOM");
+    const auto reverb = uint8_t(EffectKind::Reverb), echo = uint8_t(EffectKind::Echo), comp = uint8_t(EffectKind::Compressor);
+    for (unsigned n : {0u, 1u, 2u, 16u}) kit.pads[n].sample = 0;
+    kit.pads[0].sends[0] = 60;                           // A01 to bus A, a reverb
+    kit.pads[1].out = out_sub(2);                        // A02 into submix 3, which sends to bus B
+    kit.pads[16].sends[3] = 20;                          // B01 to bus D, a plug-in alone
+    kit.pads[5].sends[2] = 90;                           // no sample: bus C is not needed
+    from->buses[0].fx.slots[0] = {reverb, false, {70, 50, 40, 50, 0, 0}};
+    from->buses[0].level = 88; from->buses[0].strip.trim = -30; from->buses[0].mute = true;
+    from->buses[1].fx.slots[0] = {echo, false, {10, 20, 30, 0, 0, 0}};
+    from->buses[2].fx.slots[0] = {echo, false, {1, 1, 1, 0, 0, 0}};
+    from->buses[3].fx.slots[0] = {plugin_effect_kind, false, {4, 0, 0, 0, 0, 0}};
+    auto& sub = from->subs[2];
+    std::snprintf(sub.name, sizeof(sub.name), "TOMS");
+    sub.mix.level = 90; sub.mix.sends[1] = 35; sub.mix.solo = true;
+    sub.fx.slots[0] = {plugin_effect_kind, false, {2, 0, 0, 0, 0, 0}};
+    sub.fx.slots[1] = {comp, false, {20, 0, 0, 0, 0, 0}, fx_key_track(6)};
+    sub.fx.slots[2] = {comp, false, {30, 0, 0, 0, 0, 0}, fx_key_track(1)};
+    KitPads all; all.set();
+
+    // What travels: only what the kit's filled pads use, without plug-ins, mutes and solos.
+    auto fx = kit_effects(*from, 6, all);
+    CHECK(fx.any() && fx.has_buses == 0b0011 && fx.has_subs == 0b100 && fx.bare_buses == 0b1000 && fx.lost == 2);
+    CHECK(fx.buses[0].level == 88 && fx.buses[0].strip.trim == -30 && !fx.buses[0].mute && fx.buses[0].fx.slots[0].kind == reverb);
+    CHECK(fx.subs[2].fx.count() == 2 && fx.subs[2].fx.slots[0].kind == comp && fx.subs[2].fx.slots[0].key == fx_key_track(0)
+          && fx.subs[2].fx.slots[1].key == 0 && !fx.subs[2].mix.solo);
+    KitPads first; first.set(2);
+    CHECK(!kit_effects(*from, 6, first).any()); // A03 uses none
+
+    auto to = std::make_unique<Project>();
+    auto load = [&](Project& p, const KitEffects& e) {
+        Track into = kit;
+        auto placed = place_kit_effects(e, p, *patterns, 2, into, all, all);
+        p.tracks[2] = into;
+        return placed;
+    };
+    // An empty project: each keeps its number.
+    auto placed = load(*to, fx);
+    CHECK(placed.changed && placed.dry == 1); // B01: its bus had a plug-in alone
+    CHECK(to->buses[0].level == 88 && to->buses[0].strip.trim == -30 && to->buses[0].fx.slots[0].kind == reverb && to->buses[1].fx.slots[0].kind == echo);
+    CHECK(!to->buses[2].fx.count() && !to->buses[3].fx.count() && to->subs[2].mix.sends[1] == 35 && std::string(to->subs[2].name) == "TOMS");
+    CHECK(to->subs[2].fx.slots[0].key == fx_key_track(2)); // its own track, where it is now
+    CHECK(to->tracks[2].pads[0].sends[0] == 60 && to->tracks[2].pads[1].out == out_sub(2) && to->tracks[2].pads[16].sends[3] == 0);
+    // Again onto another track: the same buses and submix but for the key, which is that track's.
+    {
+        Track into = kit;
+        auto again = place_kit_effects(fx, *to, *patterns, 4, into, all, all);
+        CHECK(again.changed && into.pads[0].sends[0] == 60 && !to->buses[2].fx.count() && into.pads[1].out == out_sub(0));
+        CHECK(to->subs[0].fx.slots[0].key == fx_key_track(4));
+        Track same = kit; // onto track 3 once more: nothing new
+        again = place_kit_effects(fx, *to, *patterns, 2, same, all, all);
+        CHECK(!again.changed && same.pads[1].out == out_sub(2) && same.pads[0].sends[0] == 60);
+    }
+    // Bus A and submix 3 taken: the next free ones, the pads and the submix's send renumbered; what is there stays.
+    to = std::make_unique<Project>();
+    to->buses[0].fx.slots[0] = {echo, false, {9, 9, 9, 0, 0, 0}};
+    to->tracks[0].mix.sends[1] = 10;
+    to->tracks[0].mix.out = out_sub(2);
+    placed = load(*to, fx);
+    CHECK(to->buses[0].fx.slots[0].kind == echo && to->buses[0].level == 70 && !to->buses[1].fx.count());
+    CHECK(to->tracks[2].pads[0].sends[0] == 0 && to->tracks[2].pads[0].sends[2] == 60 && to->buses[2].fx.slots[0].kind == reverb);
+    CHECK(to->buses[3].fx.slots[0].kind == echo && to->tracks[2].pads[1].out == out_sub(0) && to->subs[0].mix.sends[3] == 35 && to->subs[0].mix.sends[1] == 0);
+    CHECK(to->subs[2].plain());
+    // None free: the project's own stay, the pads dry.
+    to = std::make_unique<Project>();
+    for (unsigned b = 0; b < bus_count; ++b) to->buses[b].fx.slots[0] = {echo, false, {int16_t(b), 5, 5, 0, 0, 0}};
+    for (unsigned n = 0; n < sub_count; ++n) to->subs[n].mix.level = uint8_t(50 + n);
+    placed = load(*to, fx);
+    CHECK(!placed.changed && placed.dry == 3 && to->tracks[2].pads[0].sends == PadSound {}.sends && to->tracks[2].pads[1].out == out_master);
+    CHECK(to->buses[0].fx.slots[0].params[0] == 0 && to->subs[2].mix.level == 52);
+
+    // Buses all in use and a submix free: the submix comes without its send, and its pad counts as dry too.
+    to = std::make_unique<Project>();
+    for (unsigned b = 0; b < bus_count; ++b) to->buses[b].fx.slots[0] = {echo, false, {int16_t(b), 5, 5, 0, 0, 0}};
+    placed = load(*to, fx);
+    CHECK(placed.changed && placed.dry == 3 && to->tracks[2].pads[1].out == out_sub(2) && to->subs[2].mix.sends == Mix {}.sends);
+    // A pad whose sample found no slot is not there: what it alone used does not come.
+    to = std::make_unique<Project>();
+    {
+        Track into = kit;
+        into.pads[1] = PadSound {}; // A02, the one in submix 3
+        placed = place_kit_effects(fx, *to, *patterns, 2, into, all, all);
+        CHECK(placed.changed && to->buses[0].fx.count() == 1 && !to->buses[1].fx.count() && to->subs[2].plain());
+        for (auto& pad : into.pads) pad = PadSound {};
+        *to = Project {};
+        CHECK(!place_kit_effects(fx, *to, *patterns, 2, into, all, all).changed);
+    }
+
+    // A bus and a submix that are as they come (an MPC program's) are not effects: nothing travels, the pads keep their
+    // numbers as before, and what does travel does not land on those numbers.
+    {
+        auto bare = std::make_unique<Project>();
+        load_sound(bare->tracks[0], EngineKind::Sampler, 0);
+        auto& pads = bare->tracks[0].pads;
+        for (unsigned n : {0u, 1u}) pads[n].sample = 0;
+        pads[0].sends[0] = 60; pads[0].out = out_sub(0);
+        CHECK(!kit_effects(*bare, 0, all).any());
+        pads[1].sends[1] = 40; pads[1].out = out_sub(1);
+        bare->buses[1].fx.slots[0] = {echo, false, {10, 20, 30, 0, 0, 0}};
+        bare->subs[1].mix.level = 33;
+        const auto some = kit_effects(*bare, 0, all);
+        CHECK(some.has_buses == 0b10 && some.has_subs == 0b10);
+        to = std::make_unique<Project>();
+        to->buses[1].fx.slots[0] = {reverb, false, {1, 2, 3, 0, 0, 0}};
+        to->subs[1].mix.level = 44;
+        Track into = bare->tracks[0];
+        place_kit_effects(some, *to, *patterns, 2, into, all, all);
+        CHECK(into.pads[0].sends[0] == 60 && into.pads[0].out == out_sub(0));
+        CHECK(!to->buses[0].fx.count() && to->buses[2].fx.slots[0].kind == echo && into.pads[1].sends[2] == 40);
+        CHECK(to->subs[0].plain() && to->subs[2].mix.level == 33 && into.pads[1].out == out_sub(2));
+    }
+
+    // Free: nothing feeds it, hears it or moves it.
+    const Track none;
+    const KitPads no_pads;
+    auto takes = [&](unsigned b, auto&& change) { // `change` makes bus b busy
+        auto p = std::make_unique<Project>();
+        auto motion = std::make_unique<PatternBank>();
+        const bool before = bus_free(*p, *motion, b, 9, none, no_pads);
+        change(*p, *motion);
+        return before && !bus_free(*p, *motion, b, 9, none, no_pads);
+    };
+    auto lane = [](PatternBank& m, unsigned param) { MotionPoint x; x.param = uint8_t(param); m.at[5][77].motion.push_back(x); };
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.buses[1].mute = true; }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.buses[1].strip.width = 50; }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.tracks[3].mix.sends[1] = 1; }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.tracks[3].pads[90].sends[1] = 1; }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.subs[7].mix.sends[1] = 1; }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.loop_mix[3].bus = 1; p.loop_mix[3].send = 1; }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.master_strip.comp_key = fx_key_bus(1); }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.tracks[8].fx.slots[0] = {uint8_t(EffectKind::Gate), false, {}, fx_key_bus(1)}; }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.modulators[2].kind = ModKind::Follower; p.modulators[2].source = 17; }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.modulators[2].targets[1] = {0, uint8_t(motion_send(1))}; }));
+    CHECK(takes(1, [](Project& p, PatternBank&) { p.macros[0].targets[0] = {0, uint8_t(motion_return(1))}; }));
+    CHECK(takes(1, [&](Project&, PatternBank& m) { lane(m, motion_send(1)); }));
+    CHECK(takes(1, [&](Project&, PatternBank& m) { lane(m, motion_return(1)); }));
+    CHECK(takes(1, [&](Project&, PatternBank& m) { lane(m, motion_pad_param(PadParam::SendB)); }));
+    CHECK(!takes(0, [&](Project& p, PatternBank& m) { lane(m, motion_send(1)); p.tracks[3].mix.sends[1] = 1; p.loop_mix[0].bus = 0; })); // B's, not A's
+    auto sub_takes = [&](auto&& change) {
+        auto p = std::make_unique<Project>();
+        const bool before = sub_free(*p, 4, 9, none, no_pads);
+        change(*p);
+        return before && !sub_free(*p, 4, 9, none, no_pads);
+    };
+    CHECK(sub_takes([](Project& p) { p.tracks[0].mix.out = out_sub(4); }) && sub_takes([](Project& p) { p.tracks[0].pads[3].out = out_sub(4); }));
+    CHECK(sub_takes([](Project& p) { p.subs[4].strip.trim = 5; }) && sub_takes([](Project& p) { p.subs[4].name[0] = 'X'; }));
+    CHECK(sub_takes([](Project& p) { p.input_strip.comp_key = fx_key_sub(4); }));
+    // The track's own pads: those the kit replaces do not count, those that stay do.
+    {
+        Project& p = *to;
+        p = Project {};
+        Track into;
+        into.pads[20].sends[0] = 5; into.pads[20].out = out_sub(1);
+        KitPads replaced; replaced.set(20);
+        CHECK(!bus_free(p, *patterns, 0, 2, into, no_pads) && bus_free(p, *patterns, 0, 2, into, replaced));
+        CHECK(!sub_free(p, 1, 2, into, no_pads) && sub_free(p, 1, 2, into, replaced));
+        p.tracks[2].pads[40].sends[0] = 5; // as the track was: `into` stands for it
+        CHECK(bus_free(p, *patterns, 0, 2, into, replaced));
+    }
+
+    // Saved banks carry them, each bank what its own pads use; a project without any writes none.
+    auto set = banks_of(*from, 6, 0b11, "TOMS");
+    BankSet back;
+    CHECK(load_banks(save_banks(set), back) && back.banks.size() == 2);
+    const auto& a = back.banks[0].bank.effects;
+    CHECK(a.has_buses == 0b0011 && a.has_subs == 0b100 && !a.bare_buses && a.buses[0].level == 88 && a.buses[0].strip.trim == -30);
+    CHECK(a.subs[2].fx.slots[0].key == fx_key_track(0) && std::string(a.subs[2].name) == "TOMS" && a.subs[2].mix.sends[1] == 35 && a.lost == 1);
+    CHECK(back.banks[1].bank.effects.has_buses == 0 && back.banks[1].bank.effects.bare_buses == 0b1000);
+    auto plain = bank_of(*from, 6, 0, "X");
+    const auto with = save_bank(plain).size();
+    plain.effects = KitEffects {};
+    CHECK(save_bank(plain).size() < with);
+    BankFile old;
+    CHECK(load_bank(save_bank(plain), old) && !old.effects.any() && old.pads[0].sends[0] == 60); // a file from before: the sends as they are
+
+    // Which pads an import put in.
+    Track onto; onto.engine = EngineKind::Sampler;
+    auto slot = [](const SampleRef&) { return 3; };
+    auto got = import_kit_bank(*from, 6, 0, 3, onto, slot);
+    CHECK(got.loaded.count() == 3 && got.loaded[48] && got.loaded[49] && got.loaded[50]);
+    got = import_bank(plain, 1, onto, slot);
+    CHECK(got.loaded.count() == bank_pads && got.loaded[16] && got.loaded[31]);
+    CHECK(import_kit(*from, 6, onto, slot).loaded.all());
 }
 
 void projects_and_polish() {
@@ -5563,7 +6368,40 @@ void projects_and_polish() {
     CHECK(scope(K::Tempo).kind == S::Tempo && scope_name(project, ui, scope(K::Tempo)) == "Tempo"); // K1 on TEMPO: one step a turn
     project.tempo = 1200; project.pattern_tempo[3] = 900; project.seq_tempo = true;
     CHECK((tempo_of(project) == TempoState {1200, project.pattern_tempo, true}));
-    CHECK(scope(K::ClickLevel).none() && scope(K::PatternLength).none() && scope(K::FileJump).none());
+    CHECK(scope(K::ClickLevel).none() && scope(K::RollZoom).none() && scope(K::FileJump).none());
+    // Issue 172: the pattern's length and Q, and an audio track's take, are the pattern's: a step each, as its notes;
+    // a frozen track's prints hold the same ones. Time Correct's own settings and the project's swing are no pattern's.
+    project.tracks[2].pattern = 5;
+    for (K kind : {K::PatternLength, K::PatternSteps, K::Division, K::RegionGain, K::RegionStart, K::RegionEnd, K::RegionFadeIn,
+                   K::RegionFadeOut, K::RegionReverse, K::RegionWarp, K::RegionBpm, K::RegionSemi, K::RegionFine}) {
+        CHECK(scope(kind) == (UndoScope {S::Pattern, 2, 5}));
+        Binding b; b.kind = kind;
+        CHECK(freeze_scope(project, ui, b) == scope(kind));
+    }
+    CHECK(scope(K::Swing).none() && scope(K::TcSwing).none() && scope(K::TcShift).none());
+    // Roll's cards, every row (NOTE, TRIG, marked notes, a pad held; Shift too): all the pattern's but the view's zoom.
+    {
+        UiState roll;
+        roll.track = 2; roll.page = PageId::Roll; roll.roll_key = uint8_t(sampler_first_note);
+        Pattern notes;
+        for (unsigned n = 0; n < 2; ++n) { Event e; e.tick = n * notes.q(); e.length = notes.q(); e.key = uint8_t(sampler_first_note); e.velocity = 100; notes.add(e); }
+        for (unsigned view = 0; view < 4; ++view) {
+            roll.trig_cards = view == 1;
+            roll.roll_marked = 0;
+            if (view == 2) roll_remark(roll, notes.events), roll.roll_mark_track = 2, roll.roll_mark_pattern = 5;
+            roll.held_note = view == 3 ? 0 : -1;
+            unsigned seen = 0;
+            for (bool shift : {false, true})
+                for (const auto& b : page_bindings(project, roll, notes, shift)) {
+                    if (b.kind == K::None) continue;
+                    ++seen;
+                    if (b.kind == K::RollZoom) CHECK(binding_scope(project, roll, b).none());
+                    else CHECK(binding_scope(project, roll, b) == (UndoScope {S::Pattern, 2, 5}));
+                }
+            CHECK(seen >= 3);
+        }
+    }
+    project.tracks[2].pattern = 0;
     ui.track = 0; // a synth track has no kit pad
     CHECK(scope(K::PadLevel).none());
     using B = SurfaceButton;
@@ -5597,8 +6435,13 @@ void projects_and_polish() {
     CHECK(press_scope(project, ui, B::Play, false).none()); // the transport is not an edit
     CHECK(scope(K::StepVelocity) == (UndoScope {S::Pattern, 2, 3}) && scope(K::StepLength).kind == S::Pattern);
     CHECK(scope(K::StepChance).kind == S::Pattern && scope(K::EventVelocity).kind == S::Pattern && scope(K::EventLength).kind == S::Pattern);
-    CHECK(scope(K::Division).none()); // the grid moves no note
-    CHECK(scope_name(project, ui, pattern_scope(project, ui)) == "T3 P4");
+    CHECK(scope(K::Division) == (UndoScope {S::Pattern, 2, 3})); // the grid moves no note, but it is the pattern's and its feel plays by it
+    CHECK(scope_name(project, ui, pattern_scope(project, ui)) == "T3 A4");
+    // D4-A: a pattern is named by its bank and pad on every screen and notice; the stock profile keeps P1-P128.
+    CHECK(pattern_name(0) == "A1" && pattern_name(17) == "B2" && pattern_name(127) == "H16" && pattern_cell_name(17) == "B2");
+    app_profile().stock_sequencer = true;
+    CHECK(pattern_name(17) == "P18" && pattern_cell_name(17) == "18" && scope_name(project, ui, pattern_scope(project, ui)) == "T3 P4");
+    app_profile() = AppProfile {};
     ui.page = PageId::Patterns; CHECK(press_scope(project, ui, B::Count, true).none()); // a pad there launches, it writes nothing
     ui.page = PageId::Roll; ui.seq_held = true; // Seq held: a pad launches, B1-B3 open editors; nothing is written
     CHECK(press_scope(project, ui, B::Count, true).none() && press_scope(project, ui, B::TopMiddle, false).none());
@@ -5646,7 +6489,8 @@ void projects_and_polish() {
         t.chord_type = 5;
         CHECK(chord_notes(*p, t, 0, keys) == 4 && keys[3] == 74); // Dia 9
     }
-    // The project's key on a kit: Shift + K1 / K2 on Pads and Tempo; 16 Levels of type Scale on K2 / K3, even on an empty pad.
+    // The project's key on a kit: 16 Levels of type Scale on K2 / K3, even on an empty pad. Pads and Tempo only show it
+    // (D3: its two homes are Keys and 16 Levels SCALE), so their Shift row has none.
     {
         auto p = std::make_unique<Project>();
         auto bank = std::make_unique<PatternBank>();
@@ -5658,7 +6502,7 @@ void projects_and_polish() {
         for (PageId page : {PageId::Pads, PageId::Tempo}) {
             ui.page = page;
             auto shifted = page_bindings(*p, ui, pattern, true);
-            CHECK(shifted[0].kind == K::Root && shifted[1].kind == K::Scale && shifted[1].max == int(scales().size()) - 1);
+            for (const auto& b : shifted) CHECK(b.kind != K::Root && b.kind != K::Scale);
         }
         // 16 Levels held, on any page (no page of its own): K1 the type; of type Scale K2 the root and K3 the scale,
         // of the others the two ends. Let go, the page's own cards; of type Loop, none of its own.
@@ -5767,6 +6611,8 @@ void projects_and_polish() {
     Track same = mine;
     in = import_kit_bank(*from, 6, 1, 0, same, [&](const SampleRef&) { return 70; }); // an empty bank of the kit
     CHECK(in.pads == 0 && in.replaced == 0 && same.pads[0].sample == 53);
+
+    kit_sends(); // issue 109
 
     // Erase + an empty pad: the pads after it move down one through its bank and the next; the bank after stays.
     {
@@ -6379,6 +7225,11 @@ void midi_tracks() {
     {
         Settings set; Track track;
         CHECK(std::string(midi_row_name(PanicRow)) == "MIDI panic" && PanicRow + 1 == ResetRow);
+        // Step 8: the page lists neither the takeover rows (Settings > KNOBS) nor Reset (Settings > SYSTEM); the rows stay.
+        CHECK(midi_rows_shown == 29 && midi_shown_row(midi_rows_shown - 1) == PanicRow && midi_shown_row(0) == MidiPortRow);
+        for (unsigned row : {unsigned(KnobTakeoverRow), unsigned(KnobFxTakeoverRow), unsigned(FaderTakeoverRow), unsigned(ResetRow)}) CHECK(!midi_row_shown(row));
+        for (unsigned n = 0; n < midi_rows_shown; ++n) CHECK(midi_row_shown(midi_shown_row(n)) && midi_shown_index(midi_shown_row(n)) == n);
+        CHECK(midi_shown_index(FaderTakeoverRow) == midi_shown_index(CvDivisionRow)); // a row not listed: the one before it
         MidiConfig before = set.midi;
         midi_row_step(set, track, PanicRow, 1);
         CHECK(set.midi == before && midi_row_value(set, track, PanicRow).empty());
@@ -6629,6 +7480,14 @@ void stage() {
         CHECK(plugin_screen_place(*project, ui, frozen).entry == int(own));
         frozen[0].state = FreezeState::Frozen; // its own: Stage draws the print, no screen in view (freeze plan F2c)
         CHECK(plugin_screen_place(*project, ui, frozen).entry < 0);
+        { // Knob FX on: its screen in full page keeps K1-K3 for itself, Knob FX has them back off it (issue 130)
+            project->knob_fx.on = true; project->knob_fx.kind = 1;
+            CHECK(cards(false)[0].kind == K::KnobParam);             // the panel not yet its own screen
+            ui.plugin_panel.screen = true; CHECK(cards(false)[0].kind != K::KnobParam);
+            ui.settings.plugin_skins = false; CHECK(cards(false)[0].kind == K::KnobParam); // Plug-in screens off: Melodee's page
+            ui.settings.plugin_skins = true; ui.plugin_panel.screen = false;
+            project->knob_fx.on = false; project->knob_fx.kind = 0;
+        }
         stage_press(ui, project->tracks[0], 0, stage_skip(*project, ui, project->tracks[0])); CHECK(key() == "PRESETS");
         stage_press(ui, project->tracks[0], 1, stage_skip(*project, ui, project->tracks[0])); CHECK(key() == "ARP");
         stage_press(ui, project->tracks[0], 0, stage_skip(*project, ui, project->tracks[0])); CHECK(key() == "PANEL"); // B1 from elsewhere: its first page
@@ -6729,8 +7588,8 @@ void stage() {
     CHECK(cards(false)[0].kind == K::FxParam && cards(false)[0].id == 0 * 64 + 0 * 8 + 0);
     CHECK(!cards(true)[0].bound() || cards(true)[0].id == 3);
 
-    // A kit, on the last pad hit: B1 TRIM LAYERS TUNE AMP ENV, B2 PLAY FOLLOW CLOUD, B3 MIX SENDS FILTER FILT ENV
-    // KIT FILT. TRIM start, end, loop, zoom on Shift; MIX K2 the kit's volume;
+    // A kit, on the last pad hit: B1 TRIM LAYERS TUNE AMP ENV, B2 PLAY FOLLOW CLOUD, B3 MIX SENDS FX FILTER FILT ENV
+    // (F4-B). TRIM start, end, loop, zoom on Shift; MIX K2 the kit's volume;
     // AMP ENV Shift + K2 Decay From; TUNE Shift + K3 # Beats; PLAY Shift + K2 Pad Link.
     ui.track = 1;
     auto& kit = project->tracks[1];
@@ -6744,17 +7603,30 @@ void stage() {
     CHECK(key() == "MIX" && cards(false)[0].kind == K::PadLevel && cards(false)[1].kind == K::Param && cards(false)[1].id == sampler::Level && cards(false)[2].kind == K::PadPan);
     stage_go(ui, 0, 3);
     CHECK(key() == "AMP ENV" && cards(false)[0].kind == K::PadAttack && cards(true)[1].kind == K::PadDecayFrom);
+    // Shift + K1 sustain, Shift + K3 the other of decay and release (One shot: release; Note On: decay), as Amp Env's
+    // row 2; a pad with no sample has none.
+    kit.pads[5].play = PadPlay::OneShot;
+    CHECK(cards(false)[1].kind == K::PadDecay && cards(true)[0].kind == K::PadSustain && cards(true)[2].kind == K::PadRelease);
+    kit.pads[5].play = PadPlay::Gate; kit.pads[5].sustain = 40;
+    CHECK(cards(false)[1].kind == K::PadRelease && cards(true)[2].kind == K::PadDecay && cards(true)[0].value == 40);
+    kit.last_pad = 6;
+    CHECK(!cards(true)[0].bound() && !cards(true)[2].bound());
+    kit.last_pad = 5;
     stage_go(ui, 0, 2);
     CHECK(key() == "TUNE" && cards(false)[0].kind == K::PadPitch && cards(true)[2].kind == K::PadBeats);
     stage_go(ui, 1, 0);
     CHECK(key() == "PLAY" && cards(false)[0].kind == K::PadMono && cards(true)[1].kind == K::PadLink);
     stage_go(ui, 2, 1);
     CHECK(key() == "SENDS" && cards(false)[1].kind == K::SendBus);
-    stage_go(ui, 2, 2);
-    CHECK(key() == "FILTER" && cards(false)[2].kind == K::PadFilterType);
     stage_go(ui, 2, 3);
+    CHECK(key() == "FILTER" && cards(false)[2].kind == K::PadFilterType);
+    stage_go(ui, 2, 4);
     CHECK(key() == "FILT ENV" && cards(false)[2].kind == K::PadFAmount);
-    // B2 PLAY -> COLOUR -> FOLLOW -> CLOUD -> PLAY; B3 ends on KIT FILT.
+    CHECK(cards(false)[1].kind == K::PadFRelease && cards(true)[0].kind == K::PadFSustain && cards(true)[1].kind == K::PadDecayFrom
+          && cards(true)[2].kind == K::PadFDecay); // Note On: Shift + K3 the decay
+    kit.pads[5].play = PadPlay::OneShot; kit.pads[5].sustain = PadSound {}.sustain; // as it was
+    CHECK(cards(false)[1].kind == K::PadFDecay && cards(true)[2].kind == K::PadFRelease);
+    // B2 PLAY -> COLOUR -> FOLLOW -> CLOUD -> PLAY.
     stage_go(ui, 1, 0);
     stage_press(ui, kit, 1, false); CHECK(key() == "COLOUR" && cards(false)[0].kind == K::PadColour && !cards(false)[1].bound() && cards(true)[0].kind == K::PadColour);
     stage_press(ui, kit, 1, false); CHECK(key() == "FOLLOW" && cards(false)[0].id == sampler::Follow && cards(false)[1].id == sampler::FollowHow);
@@ -6781,12 +7653,48 @@ void stage() {
     const auto& kit_groups = stage_groups(EngineKind::Sampler);
     CHECK(stage_shown(kit_groups, 0, true) == 3 && stage_shown(kit_groups, 0, false) == 4 && stage_shown_at(kit_groups, 0, 2, true) == 1);
     kit.pads[7] = PadSound {}; project->samples.edit(1) = SampleRef {};
-    stage_go(ui, 2, 4);
-    CHECK(key() == "KIT FILT" && cards(false)[0].id == sampler::Filter && cards(false)[2].id == sampler::FilterType);
-    kit.last_pad = 6; // a pad without a sample: nothing to turn, but the kit's own values still are
-    CHECK(cards(false)[0].bound() && cards(false)[0].id == sampler::Filter);
+    // FILTER (F4-B): the pad's filter on K1-K3, the kit's one filter after every pad on Shift + K1-K3 (its types named as
+    // a pad's); no KIT FILT page. A pad without a sample: nothing to turn, but the kit's own values still are.
+    for (unsigned g = 0; g < 3; ++g)
+        for (unsigned n = 0; n < kit_groups.groups[g].count; ++n) CHECK(kit_groups.groups[g].pages[n].kind != StageKind::KitFilter);
     stage_go(ui, 2, 3);
+    CHECK(key() == "FILTER" && cards(true)[0].kind == K::Param && cards(true)[0].id == sampler::Filter
+          && cards(true)[1].id == sampler::Resonance && cards(true)[2].id == sampler::FilterType);
+    CHECK(show(track_param_info(EngineKind::Sampler, kit.params, sampler::FilterType), 0).value == "LPF2");
+    kit.last_pad = 6;
+    CHECK(!cards(false)[0].bound() && cards(true)[0].bound() && cards(true)[0].id == sampler::Filter);
+    stage_go(ui, 2, 4);
     CHECK(!cards(false)[0].bound());
+    kit.last_pad = 5;
+    // FX: the last pad's own chain (the PadFx page's), not the track's; its first row and (Shift) its second.
+    stage_go(ui, 2, 2);
+    CHECK(key() == "FX" && !cards(false)[0].bound());
+    const unsigned kit_chain = pad_chain(1, 5);
+    project->chain(kit_chain).slots[0].kind = uint8_t(EffectKind::Echo);
+    CHECK(cards(false)[0].kind == K::FxParam && cards(false)[0].id == int(kit_chain * 64));
+    kit.last_pad = 6;
+    CHECK(!cards(false)[0].bound()); // pad 7's chain is empty
+    project->chain(kit_chain) = Chain {}; kit.last_pad = 5;
+    // The sampler map's row 2 left in view (Play's Note On / Reverse / Loop) leaves Stage PLAY's Shift + K2 Pad Link.
+    ui.sampler_row = 1;
+    stage_go(ui, 1, 0);
+    CHECK(key() == "PLAY" && cards(true)[1].kind == K::PadLink);
+    ui.sampler_row = 0;
+    {   // A keygroup's AMP ENV and FILT ENV have a kit's Shift row: sustain, Decay From, the other of decay and release
+        // (the map's Envelope row 2); its FILTER has none.
+        auto& kg = project->tracks[2];
+        load_sound(kg, EngineKind::Keygroup, 0);
+        kg.pads[0].sample = 0; kg.last_pad = 0; kg.pads[0].play = PadPlay::OneShot;
+        ui.track = 2;
+        CHECK(stage_go(ui, EngineKind::Keygroup, StageKind::AmpEnv));
+        CHECK(cards(true)[0].kind == K::PadSustain && cards(true)[1].kind == K::PadDecayFrom && cards(true)[2].kind == K::PadRelease);
+        CHECK(stage_go(ui, EngineKind::Keygroup, StageKind::FiltEnv));
+        CHECK(cards(true)[0].kind == K::PadFSustain && cards(true)[1].kind == K::PadDecayFrom && cards(true)[2].kind == K::PadFRelease);
+        CHECK(stage_go(ui, EngineKind::Keygroup, StageKind::Filter));
+        CHECK(cards(false)[2].kind == K::PadFilterType);
+        for (const auto& b : shift_bindings(*project, ui, pattern)) CHECK(!b.bound());
+        synth(kg, 2); ui.track = 1;
+    }
     // The old sampler pages keep the same groups (shell/sampler_map.h).
     CHECK(sampler_next(PageId::Trim, 0) == PageId::LayersPage && sampler_next(PageId::LayersPage, 0) == PageId::PadPage);
     CHECK(sampler_next(PageId::Trim, 1) == PageId::PlayPage && sampler_next(PageId::CloudPage, 1) == PageId::PlayPage);
@@ -6925,23 +7833,54 @@ void stage() {
     }
 }
 
+// A normalized pad's waveform is drawn as loud as the pad plays (shell/wave_gain.h): its file's peaks by its gain.
+void waveform_follows_normalize() {
+    Overview wave {};
+    wave[0] = 64; wave[1] = 128; wave[2] = 200; // the loudest at half scale: +6 dB brings it to full
+    const Overview file = wave;
+    raise_wave(wave, 0);
+    CHECK(wave == file);                                    // not normalized: the file's
+    raise_wave(wave, -300);
+    CHECK(wave == file);                                    // a cut keeps the file's: a peak over 0 dB is full scale there already
+    raise_wave(wave, 600);
+    CHECK(wave[0] >= 127 && wave[0] <= 128 && wave[1] == 255);
+    CHECK(wave[2] == 255 && wave[3] == 0);                  // past full scale (outside the region): full; silence stays
+    // A recorded take normalized: the gain Normalize gives its loudest column takes it to the top.
+    Overview take {};
+    take[10] = 26; take[11] = 13;
+    raise_wave(take, int(std::lround(-2000.0 * std::log10(26 / 255.0))));
+    CHECK(take[10] >= 254 && take[11] >= 126 && take[11] <= 128);
+}
+
 // Roll R1 (shell/roll.h): the cursor, the note in focus and the view, on the pattern's events.
-// Roll opening on a line whose notes all lie outside the rows in view (a bass in octave 2 under a cursor on C4):
-// the cursor's pitch goes to the note nearest its step, so the notes are in view; a note in view leaves it.
+// Roll opening on a line whose notes all lie outside the rows in view (a bass in octave 2 under a cursor on E5, too
+// far for the rows to fit both): the cursor's pitch goes to the note nearest its step, so the notes are in view; a
+// note in view leaves it.
 void roll_opens_on_notes() {
     Pattern p;
     p.length = 16 * sixteenth_ticks;
     auto add = [&](unsigned step, uint8_t key) { Event e; e.tick = step * sixteenth_ticks; e.key = key; CHECK(p.add(e)); };
     add(0, 38); add(4, 41); add(9, 45);
     UiState ui;
-    ui.step_cursor = 8; ui.roll_key = 62; ui.roll_top = 65; // F4 down to A#3 in view: none of the notes
+    ui.step_cursor = 8; ui.roll_key = 76; ui.roll_top = 79; // G5 down to C3 in view: none of the notes
+    CHECK(!roll_fit(p, ui).all);
     roll_open(p, ui);
-    CHECK(ui.roll_key == 45 && ui.roll_top >= 46 && ui.roll_top - int(roll_rows) + 1 <= 45); // step 9's A2, the nearest
+    CHECK(ui.roll_key == 45 && roll_fit(p, ui).all && ui.roll_top >= 46 && ui.roll_top - int(roll_fit(p, ui).rows) + 1 <= 38); // step 9's A2, the nearest
     CHECK(roll_focus(p, ui) < 0);                                                              // the step stays: no focus forced
     unsigned top = ui.roll_top; ui.roll_key = 44;
     roll_open(p, ui); CHECK(ui.roll_key == 44 && ui.roll_top == top);                         // notes in view: as left
     Pattern empty; ui.roll_key = 80; ui.roll_top = 85;
     roll_open(empty, ui); CHECK(ui.roll_key == 80 && ui.roll_top == 85);                      // nothing to find
+}
+
+// wheel_gain (shell/zoom_view.h), as Roll uses it: slow turns a step a detent, fast ones more, a pause starts again.
+void wheel_pace_checks() {
+    WheelPace pace;
+    CHECK(wheel_gain(pace, 1000, 1) == 1 && wheel_gain(pace, 1200, 1) == 1); // 5 a second
+    unsigned most = 1;
+    for (uint32_t t = 1205; t < 1300; t += 5) most = std::max(most, wheel_gain(pace, t, 1)); // 200 a second
+    CHECK(most > 4);
+    CHECK(wheel_gain(pace, 2000, 1) == 1);                                  // after a pause
 }
 
 void roll() {
@@ -6955,10 +7894,33 @@ void roll() {
     roll_pitch(p, ui, 1); CHECK(ui.roll_key == 64);                           // Minus / Plus: the chord in the step first
     roll_pitch(p, ui, 1); CHECK(ui.roll_key == 65 && roll_focus(p, ui) < 0);  // then a semitone
     roll_pitch(p, ui, -1); CHECK(ui.roll_key == 64);                          // and back onto the chord's top
-    roll_step(p, ui, 2); CHECK(ui.step_cursor == 8 && ui.roll_key == 57);     // the wheel: past the chord's top, a step on; onto step 8's note
-    roll_step(p, ui, 1); CHECK(ui.step_cursor == 9 && ui.roll_key == 57 && roll_focus(p, ui) < 0); // an empty step keeps the pitch
-    roll_step(p, ui, 31); CHECK(ui.step_cursor == 40 && ui.roll_key == 69);   // a detent a step over empty bars
-    roll_step(p, ui, 100); CHECK(ui.step_cursor == 63 && ui.roll_key == 69);  // stops at the pattern's end
+    const uint32_t q = sixteenth_ticks, quarter = q / roll_quarters;
+    roll_step(p, ui, 1); // the wheel: past the chord's top, a quarter of the step on; no note there keeps the pitch
+    CHECK(ui.step_cursor == 6 && ui.roll_at == int32_t(6 * q + quarter) && ui.roll_key == 64 && roll_focus(p, ui) < 0);
+    roll_step(p, ui, 7); CHECK(ui.step_cursor == 8 && ui.roll_at == int32_t(8 * q) && ui.roll_key == 57); // onto step 8's note
+    roll_step(p, ui, 1); CHECK(ui.step_cursor == 8 && ui.roll_key == 57 && roll_focus(p, ui) < 0);
+    roll_step(p, ui, 127); CHECK(ui.step_cursor == 40 && ui.roll_key == 69);  // a detent a quarter step over empty bars
+    roll_step(p, ui, 1000); CHECK(ui.step_cursor == 63 && ui.roll_at == int32_t(63 * q + 3 * quarter) && ui.roll_key == 69); // stops at the end
+    { // A note off the grid is a stop of its own between the quarters; a pad writes on the cursor's tick.
+        Pattern off;
+        off.length = p.length;
+        Event late; late.tick = 20 * q + 5; late.key = 50; CHECK(off.add(late));
+        UiState at; at.step_cursor = 20; at.roll_key = 50;
+        CHECK(roll_tick(off, at) == 20 * q + 5 && roll_focus(off, at) == 0); // from another page: onto the step's note
+        roll_put_tick(off, at, 20 * q);
+        CHECK(roll_focus(off, at) < 0 && roll_stop(off, 20 * q, 1) == 20 * q + 5 && roll_stop(off, 20 * q + 5, 1) == 20 * q + quarter);
+        CHECK(roll_stop(off, 20 * q + quarter, -1) == 20 * q + 5 && roll_stop(off, 20 * q, -1) == 19 * q + 3 * quarter);
+        CHECK(roll_stop(off, 0, -1) < 0 && roll_stop(off, off.length - quarter, 1) < 0);
+        roll_step(off, at, 1); CHECK(at.roll_at == int32_t(20 * q + 5) && roll_focus(off, at) == 0);
+        roll_step(off, at, 1); CHECK(at.roll_at == int32_t(20 * q + quarter) && at.roll_key == 50 && roll_focus(off, at) < 0);
+        roll_step(off, at, -2); CHECK(at.roll_at == int32_t(20 * q) && at.step_cursor == 20);
+        // Turned fast (wheel_gain): a detent crosses empty stops, halting on the first with a note.
+        roll_put_tick(off, at, 0); at.roll_key = 50;
+        roll_step(off, at, 1, -1, 64); CHECK(at.roll_at == int32_t(16 * q) && at.roll_key == 50); // 64 empty quarters on
+        roll_step(off, at, 1, -1, 64); CHECK(at.roll_at == int32_t(20 * q + 5) && roll_focus(off, at) == 0); // never past the note
+        roll_step(off, at, 1, -1, 3); CHECK(at.roll_at == int32_t(20 * q + 3 * quarter));
+        wheel_pace_checks();
+    }
     { // Round 2: NUDGE on Shift + K1, the note in focus off its nearest grid line (1/16: -120 .. 119 ticks).
         Pattern n;
         n.length = p.length;
@@ -6983,24 +7945,57 @@ void roll() {
         CHECK(second[0].kind == Binding::Kind::PatternLength && second[1].kind == Binding::Kind::Division && second[2].kind == Binding::Kind::TimeSignature);
     }
     // The wheel through a chord a note at a time: in on its lowest going on, its highest going back.
-    ui.step_cursor = 5; ui.roll_key = 70;
+    roll_put_tick(p, ui, 5 * q + 3 * quarter); ui.roll_key = 70;
     roll_step(p, ui, 1); CHECK(ui.step_cursor == 6 && ui.roll_key == 60 && roll_focus(p, ui) >= 0);
     roll_step(p, ui, 1); CHECK(ui.step_cursor == 6 && ui.roll_key == 64 && roll_focus(p, ui) >= 0);
-    roll_step(p, ui, 1); CHECK(ui.step_cursor == 7 && ui.roll_key == 64 && roll_focus(p, ui) < 0);
-    roll_step(p, ui, 1); CHECK(ui.step_cursor == 8 && ui.roll_key == 57);
+    roll_step(p, ui, 1); CHECK(ui.step_cursor == 6 && ui.roll_key == 64 && roll_focus(p, ui) < 0);
+    roll_step(p, ui, 7); CHECK(ui.step_cursor == 8 && ui.roll_key == 57);
     roll_step(p, ui, -1); CHECK(ui.step_cursor == 7 && ui.roll_key == 57);
-    roll_step(p, ui, -1); CHECK(ui.step_cursor == 6 && ui.roll_key == 64);
+    roll_step(p, ui, -7); CHECK(ui.step_cursor == 6 && ui.roll_key == 64);
     roll_step(p, ui, -1); CHECK(ui.step_cursor == 6 && ui.roll_key == 60);
     roll_step(p, ui, -1); CHECK(ui.step_cursor == 5 && ui.roll_key == 60 && roll_focus(p, ui) < 0);
-    roll_step(p, ui, -5); CHECK(ui.step_cursor == 0 && ui.roll_key == 62);
+    roll_step(p, ui, -23); CHECK(ui.step_cursor == 0 && ui.roll_at == 0 && ui.roll_key == 62);
     roll_step(p, ui, -1); CHECK(ui.step_cursor == 0 && ui.roll_key == 62);    // stops at the start
     // The view scrolls a step at a time, the cursor two steps from either edge, inside the pattern.
     ui.step_cursor = 40; ui.roll_view = 0; roll_follow(p, ui); CHECK(ui.roll_view == 27 && roll_first(p, ui) == 27);
     ui.step_cursor = 63; roll_follow(p, ui); CHECK(ui.roll_view == 48);
     ui.step_cursor = 30; roll_follow(p, ui); CHECK(ui.roll_view == 28);
     ui.step_cursor = 0; roll_follow(p, ui); CHECK(ui.roll_view == 0);
-    ui.roll_key = 80; ui.roll_top = 65; roll_follow(p, ui); CHECK(ui.roll_top == 81); // a row above the cursor's key
-    ui.roll_key = 40; roll_follow(p, ui); CHECK(ui.roll_top == 50);                   // and one below
+    { // Roll's zoom (Shift + K3): its stops, the view's width and margin per track, the card's names.
+        Project zp;
+        const unsigned bar = zp.bar_ticks(), beat = zp.beat_ticks();
+        Pattern z; z.length = 8 * bar; // 8 bars at Q 1/16: 128 steps
+        CHECK(z.q() * 4 == beat && z.steps() == 128);
+        auto stops = roll_zoom_stops(z, bar, beat); // 8 bars is the whole pattern: ALL only
+        CHECK(stops.size() == 6 && stops[0] == beat && stops[1] == 2 * beat && stops[2] == bar && stops[4] == 4 * bar && stops[5] == roll_all);
+        UiState zu; zu.track = 2;
+        CHECK(roll_view_steps(z, zu) == 16 && roll_zoom_stop(z, zu, bar, beat) == 2); // unset: 16 steps of Q, 1 bar
+        zu.roll_span[2] = 4 * bar;
+        CHECK(roll_view_steps(z, zu) == 64 && roll_view_margin(64) == 8 && roll_zoom_stop(z, zu, bar, beat) == 4);
+        zu.step_cursor = 70; zu.roll_view = 0; roll_follow(z, zu); CHECK(roll_first(z, zu) == 15); // 8 steps from the right edge
+        zu.roll_span[2] = roll_all; CHECK(roll_view_steps(z, zu) == 128 && roll_first(z, zu) == 0 && roll_zoom_stop(z, zu, bar, beat) == 5);
+        zu.roll_span[2] = beat; CHECK(roll_view_steps(z, zu) == 4 && roll_view_margin(4) == 0);
+        roll_follow(z, zu); CHECK(roll_first(z, zu) == 67);  // the cursor on the view's last step
+        zu.track = 3; CHECK(roll_view_steps(z, zu) == 16);   // another track keeps its own
+        CHECK(roll_zoom_name(z, beat, bar, beat).value == "1" && roll_zoom_name(z, beat, bar, beat).unit == "beat");
+        CHECK(roll_zoom_name(z, 2 * bar, bar, beat).value == "2" && roll_zoom_name(z, 2 * bar, bar, beat).unit == "bars");
+        CHECK(roll_zoom_name(z, roll_all, bar, beat).value == "ALL" && roll_zoom_name(z, roll_all, bar, beat).unit == "8 bars");
+        Pattern quarter = z; quarter.division = Division::Quarter; // Q 1/4: 1 beat is a step across, 4 bars 16 as before
+        UiState qu; qu.roll_span[0] = beat; CHECK(roll_zoom_stops(quarter, bar, beat).front() == beat && roll_view_steps(quarter, qu) == 1);
+        qu.roll_span[0] = 0; CHECK(roll_zoom_stop(quarter, qu, bar, beat) == 4);
+        Pattern one = z; one.length = bar; CHECK(roll_zoom_stops(one, bar, beat).size() == 3); // 1 beat, 2 beats, ALL
+        UiState zr; zr.page = PageId::Roll; zr.track = 0;
+        auto shift = shift_bindings(zp, zr, z);
+        CHECK(shift[2].kind == Binding::Kind::RollZoom && shift[2].min == 0 && shift[2].max == 5 && shift[2].value == 2);
+    }
+    // The rows: every note from the lowest to the highest and the cursor's key, a row spare each side, centred.
+    ui.roll_key = 62; CHECK(roll_fit(p, ui).rows == 15 && roll_fit(p, ui).all);
+    roll_follow(p, ui); CHECK(ui.roll_top == 70);
+    ui.roll_key = 80; ui.roll_top = 65; roll_follow(p, ui); CHECK(ui.roll_top == 81 && roll_fit(p, ui).rows == 26); // the cursor's key too
+    { Pattern few; few.length = p.length; Event e; e.key = 60; CHECK(few.add(e)); UiState f; f.roll_key = 60;
+      CHECK(roll_fit(few, f).rows == roll_rows && roll_fit(few, f).all); roll_follow(few, f); CHECK(f.roll_top == 65); } // 12 rows at least
+    ui.roll_key = 40; roll_follow(p, ui); // past the floor's 31 rows: the view keeps the cursor's key a row from the bottom
+    CHECK(!roll_fit(p, ui).all && roll_fit(p, ui).rows == roll_rows_max && ui.roll_top == 40 + int(roll_rows_max) - 2);
     // Step Edit's selection follows the focus, so its cards, fader and erase act on the note in focus.
     ui.step_cursor = 6; ui.roll_key = 64; roll_select(p, ui);
     CHECK(selected_event(p, ui) == roll_focus(p, ui) && p.events[size_t(selected_event(p, ui))].key == 64);
@@ -7026,12 +8021,12 @@ void roll_marks() {
     add(0, 62); add(6, 60); add(6, 64); add(8, 57); add(10, 64);
     const uint32_t s = sixteenth_ticks;
     UiState ui;
-    ui.track = 3; ui.step_cursor = 5; ui.roll_key = 70;
+    ui.track = 3; ui.roll_key = 70; roll_put_tick(p, ui, 5 * s + 3 * s / roll_quarters);
     roll_mark_walk(p, ui, 1, 2);                                  // nothing at the start; onto step 6's C4
     CHECK(ui.roll_marking && ui.roll_marked == 1 && ui.roll_mark_track == 3 && ui.roll_mark_pattern == 2);
-    roll_mark_walk(p, ui, 2, 2);                                  // E4, then the empty step 7
-    CHECK(ui.roll_marked == 2 && ui.step_cursor == 7);
-    roll_mark_walk(p, ui, 1, 2);                                  // step 8's A3
+    roll_mark_walk(p, ui, 2, 2);                                  // E4, then the empty quarter after it
+    CHECK(ui.roll_marked == 2 && ui.step_cursor == 6 && ui.roll_at == int32_t(6 * s + s / roll_quarters));
+    roll_mark_walk(p, ui, 7, 2);                                  // step 8's A3
     CHECK(ui.roll_marked == 3 && roll_marked_events(p, ui).size() == 3);
     CHECK(roll_selection(ui, 2) && !roll_selected(ui, 2));        // still marking
     CHECK(!roll_selection(ui, 1));                                // another pattern: none
@@ -7054,6 +8049,80 @@ void roll_marks() {
     CHECK(roll_marks_pitch(p, ui, 1, -1, 127));
     { auto m = roll_marked_events(p, ui); CHECK(m.size() == 3); int sum = 0; for (auto n : m) sum += p.events[n].key; CHECK(sum == 61 + 65 + 58); }
     CHECK(!roll_marks_pitch(p, ui, 200, -1, 127));
+    // Shift + K1 NUDGE with notes marked: all of them the same ticks, the cursor along; none when one would leave
+    // the pattern or land on a note of its key and pitch.
+    {
+        auto m = roll_marked_events(p, ui);
+        const uint32_t first = p.events[m.front()].tick;
+        const int32_t cursor = int32_t(roll_tick(p, ui));
+        CHECK(roll_marks_shift(p, ui, 7) && ui.roll_at == cursor + 7);
+        m = roll_marked_events(p, ui);
+        CHECK(m.size() == 3 && p.events[m.front()].tick == first + 7 && p.events.size() == 5);
+        CHECK(roll_marks_shift(p, ui, -7) && p.events[roll_marked_events(p, ui).front()].tick == first);
+        CHECK(!roll_marks_shift(p, ui, -int64_t(first) - 1));    // before the pattern's start: nothing moves
+        Event block = p.events[roll_marked_events(p, ui).front()]; block.tick += 3; CHECK(p.add(block)); // unmarked
+        CHECK(!roll_marks_shift(p, ui, 3));                       // onto it: nothing moves
+        CHECK(roll_marks_shift(p, ui, 2));
+        CHECK(p.events.size() == 6 && roll_marked_events(p, ui).size() == 3);
+        CHECK(roll_marks_shift(p, ui, -2));
+        for (size_t n = 0; n < p.events.size(); ++n)
+            if (p.events[n].tick == block.tick && p.events[n].key == block.key) { p.events.erase(p.events.begin() + long(n)); break; }
+        // The NUDGE card reads the note in focus when it is marked, else the first marked note.
+        Project project;
+        project.tracks[3].pattern = 2;
+        UiState look = ui; look.page = PageId::Roll; look.roll_key = 0; // the cursor on no note
+        const int lead = roll_marks_lead(p, look);
+        CHECK(lead == int(roll_marked_events(p, look).front()));
+        auto card = shift_bindings(project, look, p)[0];
+        CHECK(card.kind == Binding::Kind::EventNudge && card.value == int(p.events[size_t(lead)].tick) - int(nudge_base(p, p.events[size_t(lead)])));
+    }
+    // Pads held, then Shift (issue 110): every note of the held pads' keys marked, added to the marks; again, unmarked.
+    // A chopped pad: the slice in focus first, then all its notes, then none.
+    {
+        Pattern k;
+        k.length = p.length;
+        auto hit = [&](unsigned step, int key, uint8_t slice) { Event e; e.tick = step * s; e.key = uint8_t(key); e.slice = slice; CHECK(k.add(e)); };
+        hit(0, 36, 0); hit(4, 36, 0); hit(8, 36, 0);  // A01
+        hit(2, 42, 0); hit(6, 42, 0);                 // A07
+        hit(1, 40, 1); hit(3, 40, 2); hit(5, 40, 1); // A05 chopped: slices 1 and 2
+        UiState m; m.track = 1; m.roll_mark_track = 1; m.roll_mark_pattern = 9; m.roll_marked = 1; // a mark of another pattern
+        auto r = roll_mark_keys(k, m, 4, {36});
+        CHECK(r.on && r.notes == 3 && !r.slice && m.roll_marked == 3 && m.roll_mark_pattern == 4 && roll_selected(m, 4));
+        r = roll_mark_keys(k, m, 4, {42});            // another pad: added
+        CHECK(r.on && r.notes == 2 && m.roll_marked == 5);
+        r = roll_mark_keys(k, m, 4, {36});            // A01 again: its notes out, A07's stay
+        CHECK(!r.on && r.notes == 3 && m.roll_marked == 2);
+        for (auto n : roll_marked_events(k, m)) CHECK(k.events[n].key == 42);
+        r = roll_mark_keys(k, m, 4, {36, 42});        // two pads: A07's marked already, A01's not: all marked
+        CHECK(r.on && r.notes == 5 && m.roll_marked == 5);
+        m.roll_marked = 0;
+        r = roll_mark_keys(k, m, 4, {40}, 1);         // the slice in focus: slice 1's two hits
+        CHECK(r.on && r.slice && r.notes == 2 && m.roll_marked == 2);
+        for (auto n : roll_marked_events(k, m)) CHECK(k.events[n].slice == 1);
+        r = roll_mark_keys(k, m, 4, {40}, 1);         // again: the whole pad
+        CHECK(r.on && !r.slice && r.notes == 3 && m.roll_marked == 3);
+        r = roll_mark_keys(k, m, 4, {40}, 1);         // again: none
+        CHECK(!r.on && m.roll_marked == 0);
+        r = roll_mark_keys(k, m, 4, {40, 36}, 1);     // two pads: no slice of its own
+        CHECK(r.on && !r.slice && r.notes == 6);
+        CHECK(roll_mark_keys(k, m, 4, {50}).notes == 0); // a pad with no notes: nothing
+        // SELECT: two Shift taps within roll_double_tap_ms turn it on with the marks the first tap cleared; Push marks
+        // or unmarks the note in focus; a tap leaves it, the marks kept. A slow second tap is a tap of its own.
+        const unsigned marked = m.roll_marked;
+        CHECK(marked == 6);
+        CHECK(roll_shift_tap(m, 4, 1000) == RollShiftTap::Cleared && m.roll_marked == 0);
+        CHECK(roll_shift_tap(m, 4, 1300) == RollShiftTap::SelectOn && m.roll_select && m.roll_marked == marked);
+        m.roll_key = 42; roll_put_tick(k, m, 2 * s);   // A07 on step 2, not marked
+        CHECK(roll_toggle_mark(k, m, 4) == 1 && m.roll_marked == marked + 1);
+        CHECK(roll_toggle_mark(k, m, 4) == -1 && m.roll_marked == marked);
+        m.roll_key = 36; roll_put_tick(k, m, 4 * s);   // A01 on step 4, marked
+        CHECK(roll_toggle_mark(k, m, 4) == -1 && m.roll_marked == marked - 1);
+        m.roll_key = 50;
+        CHECK(roll_toggle_mark(k, m, 4) == 0);         // no note there
+        CHECK(roll_shift_tap(m, 4, 5000) == RollShiftTap::SelectOff && !m.roll_select && m.roll_marked == marked - 1);
+        CHECK(roll_shift_tap(m, 4, 9000) == RollShiftTap::Cleared && m.roll_marked == 0);
+        CHECK(roll_shift_tap(m, 4, 9000 + roll_double_tap_ms + 1) == RollShiftTap::None && !m.roll_select); // too slow
+    }
     // Mute: all on, then all off.
     CHECK(roll_marks_mute(p, ui));
     for (auto n : roll_marked_events(p, ui)) CHECK(p.events[n].flags & step_mute);
@@ -7077,9 +8146,9 @@ void roll_marks_velocity_shift() {
     add(0, 60, 60); add(2, 62, 85); add(4, 64, 100); add(6, 65, 40); // the last one stays unmarked
     UiState ui;
     ui.page = PageId::Roll; ui.track = 0; ui.step_cursor = 0; ui.roll_key = 60;
-    roll_mark_walk(p, ui, 1, 0);                  // C4, then the empty step 1
-    roll_mark_walk(p, ui, 2, 0);                  // D4, the empty step 3
-    roll_mark_walk(p, ui, 1, 0);                  // E4
+    roll_mark_walk(p, ui, 1, 0);                  // C4, then the empty quarter after it
+    roll_mark_walk(p, ui, 7, 0);                  // D4 on step 2
+    roll_mark_walk(p, ui, 8, 0);                  // E4 on step 4
     ui.roll_marking = false;
     CHECK(roll_marked_events(p, ui).size() == 3);
     auto velocities = [&] { std::vector<int> v; for (const auto& e : p.events) v.push_back(e.velocity); return v; };
@@ -7140,11 +8209,11 @@ void roll_levels() {
     roll_pitch(p, ui, 1, lane); CHECK(ui.roll_key == 64);         // the chord up
     roll_pitch(p, ui, 1, lane); CHECK(ui.roll_key == 67);
     roll_pitch(p, ui, 1, lane); CHECK(ui.roll_key == 68 && roll_focus(p, ui, lane) < 0); // then a semitone
-    roll_step(p, ui, 4, lane); CHECK(ui.step_cursor == 4 && ui.roll_key == 62); // onto step 4's D4
-    roll_step(p, ui, 5, lane); CHECK(ui.step_cursor == 9 && ui.roll_key == 55);
-    roll_step(p, ui, 1, lane); CHECK(ui.step_cursor == 10 && ui.roll_key == 55);
-    roll_step(p, ui, -6, lane); CHECK(ui.step_cursor == 4 && ui.roll_key == 62);
-    roll_step(p, ui, -4, lane); CHECK(ui.step_cursor == 0 && ui.roll_key == 67); // the chord's top going back
+    roll_step(p, ui, 16, lane); CHECK(ui.step_cursor == 4 && ui.roll_key == 62); // onto step 4's D4, four quarters a step
+    roll_step(p, ui, 20, lane); CHECK(ui.step_cursor == 9 && ui.roll_key == 55);
+    roll_step(p, ui, 4, lane); CHECK(ui.step_cursor == 10 && ui.roll_key == 55);
+    roll_step(p, ui, -24, lane); CHECK(ui.step_cursor == 4 && ui.roll_key == 62);
+    roll_step(p, ui, -16, lane); CHECK(ui.step_cursor == 0 && ui.roll_key == 67); // the chord's top going back
     roll_step(p, ui, -1, lane); CHECK(ui.step_cursor == 0 && ui.roll_key == 64); // then down through it
     roll_select(p, ui, lane);
     CHECK(selected_event(p, ui) == roll_focus(p, ui, lane));      // Step Edit's selection: the note in focus
@@ -7526,6 +8595,18 @@ static void song_buttons() {
     CHECK(song.step_marker(16) && song.step_marker(12) && song.next_marker(8) == 12);
     song.markers[size_t(song.marker_at(8))].bar = 2; // now the next is past the clip's end
     CHECK(song.next_marker(4) == 12 && job(B::NoteRepeat));
+    { // a section in hand (issue 129): K2 and K3 edit the clip under the cursor, and have no job off the clips
+        const Pattern pattern;
+        UiState at = ui;
+        at.copying = UiState::Copying::Bars;
+        auto cards = page_bindings(*project, at, pattern);
+        CHECK(cards[0].bound() && cards[1].id == 0 && cards[2].bound());
+        at.song_cursor = 40;
+        cards = page_bindings(*project, at, pattern);
+        CHECK(cards[0].bound() && cards[1].kind == Binding::Kind::None && cards[2].kind == Binding::Kind::None);
+        at.copying = UiState::Copying::Off;
+        CHECK(page_bindings(*project, at, pattern)[2].bound());
+    }
     ui.song_export = true; // the export sheet: the page's rules, not the clip's
     CHECK(!job(B::Erase));
     ui.song_export = false;
@@ -7538,7 +8619,7 @@ static void song_buttons() {
     ui.shift = false;
     project->tracks[2].repeat = true;
     CHECK(!repeat_keys(*project, ui));
-    ui.page = PageId::Patterns;
+    ui.page = PageId::Roll;
     CHECK(repeat_keys(*project, ui));
 }
 
@@ -8504,6 +9585,28 @@ void card_plugin_paths() {
     fs::remove_all(top);
 }
 
+// A device's own sound folders (shell/device_places.h), as melodee-move names Ableton Move's: the innermost place a path
+// is in says whether it may be written; the card's files always may, though a place holds the card; none, none.
+void places_off_the_card() {
+    const std::string card = "/data/UserData/melodee-card";
+    CHECK(!place_of("/data/CoreLibrary/Samples/Kick.wav") && !in_read_only_place("/data/CoreLibrary/Samples/Kick.wav", card) && !device_places().kits());
+    DevicePlaces move;
+    move.rows = {{"MY SAMPLES", "/data/UserData/UserLibrary/Samples", true}, {"CORE LIBRARY", "/data/CoreLibrary", false}, {"ALL USER DATA", "/data/UserData", false}};
+    move.ableton = {"/data/CoreLibrary", "/data/UserData/UserLibrary"};
+    set_device_places(move);
+    CHECK(device_places().kits());
+    CHECK(place_of("/data/CoreLibrary") && place_of("/data/CoreLibrary")->name == "CORE LIBRARY");
+    CHECK(!place_of("/data/CoreLibrary2/Kick.wav") && !place_of("/data") && !place_of(""));
+    CHECK(place_of("/data/UserData/UserLibrary/Samples/Take.wav")->name == "MY SAMPLES");
+    CHECK(place_of("/data/UserData/UserLibrary/Track Presets/Kit.json")->name == "ALL USER DATA");
+    CHECK(in_read_only_place("/data/CoreLibrary/Samples/Kick.wav", card));
+    CHECK(in_read_only_place("/data/UserData/UserLibrary/Track Presets/Kit.json", card));
+    CHECK(!in_read_only_place("/data/UserData/UserLibrary/Samples/Take.wav", card));
+    CHECK(!in_read_only_place(card + "/Melodee/Samples/Take.wav", card));
+    CHECK(!in_read_only_place("/media/card/Take.wav", "/media/card"));
+    set_device_places({});
+}
+
 // Files saved on another card (shell/card_paths.h, issue 72): a card mounts at /media/<its volume id>, so a project,
 // bank or settings file from another card names its files under a folder that is not there. They are looked for at
 // the same place on the card in now. A path on this card, off the mounts, relative, or still there stays as saved.
@@ -9306,7 +10409,7 @@ void pad_lights() {
     ui.copying = UiState::Copying::Off; ui.copy_from = -1; ui.seq_held = false;
     // Step Edit's pads on the steps, on a kit: the last pad's lane only, by velocity; past the pattern's end faint as
     // an empty step while a step there would make it longer (shell/spare_bar.h), dark at 128 bars.
-    ui.page = PageId::StepEdit; ui.step_pads = true; light(plays);
+    ui.page = PageId::StepEdit; ui.set_step_pads(true); light(plays);
     CHECK(is(0, Hue::Track, 4) && is(2, Hue::Track, 1) && is(1, Hue::Track, 1));
     p.length = 12 * sixteenth_ticks; light(plays);
     CHECK(is(12, Hue::Track, 1) && is(11, Hue::Track, 1));
@@ -9323,7 +10426,7 @@ void pad_lights() {
     CHECK(!clear_lane(p, 5, 37));
     CHECK(move_lane(p, 0, 37, 38) && step_velocity(p, 0, 38) == 127 && step_velocity(p, 0, 37) == 0 && move_lane(p, 0, 38, 37));
     // Step Edit: the chosen event white, a pad with nothing on the step Faint.
-    ui.page = PageId::StepEdit; ui.step_pads = false; ui.step_cursor = 0; light({});
+    ui.page = PageId::StepEdit; ui.set_step_pads(false); ui.step_cursor = 0; light({});
     CHECK(is(1, Hue::White, 4) && is(0, Hue::Track, 1) && is(12, Hue::None, 0));
     // Roll: the note in focus white, notes elsewhere Dim, none Faint.
     ui.page = PageId::Roll; ui.roll_key = 37; light({});
@@ -9475,9 +10578,11 @@ void pad_lights() {
     ui.copy_track = 3; light(plays); // picked on another kit (issue 48): every pad here is a place it can go
     CHECK(is(4, Hue::Red, 1) && is(0, Hue::Red, 1) && is(12, Hue::Track, 1));
     ui.copying = UiState::Copying::Off; ui.copy_from = -1; ui.copy_track = 0;
-    // The Name sheet: keys white, delete red, the one just typed bright for the retap window.
+    // The Name sheet: keys white, delete red, the one just typed bright for the retap window; a pad with no key dark.
     ui.name.start(NameTarget::ProjectSave, "", 12, false); ui.name.last_pad = 6; ui.name.last_at = 900; light({}, 1000);
-    CHECK(is(0, Hue::White, 2) && is(15, Hue::Red, 2) && is(6, Hue::White, 4));
+    CHECK(is(1, Hue::White, 2) && is(11, Hue::White, 2) && is(15, Hue::Red, 2) && is(6, Hue::White, 4));
+    CHECK(is(0, Hue::White, 2) && is(2, Hue::White, 2) && !looks[3].lit() && !looks[7].lit());
+    ui.name.digits = true; light({}, 1000); CHECK(is(11, Hue::White, 4));
     ui.name = NameEntry {};
     // A question: what it is about flashes red, the rest dark; Exit: every pad dark.
     ui.ask = UiState::Ask::ClearPattern; ui.ask_target = 2; ui.seq_held = true; light({}, 1000);
@@ -9512,6 +10617,17 @@ void pad_lights() {
     PadFacts card; card.card = true; ui.exit_open = true;
     CHECK(pad_context(ui, kit, card, 0) == PadContext::Page); // SD card access: the pads only play
     ui.exit_open = false;
+
+    // Issue 99: a plug-in that lights its own pads: its colours, a 0 dark; left to Melodee, its keys again; MUTE held
+    // keeps Melodee's mute lights.
+    ui.track = 0; ui.page = PageId::Stage; ui.held_pads = 0;
+    ui.plugin_pads = {}; ui.plugin_pads[2] = 0x00FF00; ui.plugin_pads_on = true;
+    light(plays);
+    CHECK(looks[2].colour == 0x00FF00 && rung(looks[2].level) == 4 && !looks[0].lit() && !looks[3].lit());
+    ui.mute = true; light(plays); CHECK(looks[2].colour != 0x00FF00); ui.mute = false;
+    ui.plugin_pads_on = false; light(plays);
+    CHECK(looks[2].colour != 0x00FF00 && looks[0].lit()); // pad 1 the key's root
+    ui.track = 1;
 }
 
 // Track move (shell/track_swap.h, shell/pad_bank.h): two tracks trade places whole, and what names a track by its
@@ -9573,9 +10689,9 @@ void erase_copy_everywhere() {
     ui.page = PageId::Patterns; CHECK(copy_here(*project, ui, true, false) == C::Patterns); // the page's patterns before the kit's pads
     ui.page = PageId::Scenes; CHECK(copy_here(*project, ui, true, false) == C::Scenes); // Sequences: a sequence
     ui.scene_capture = true; CHECK(copy_here(*project, ui, true, false) == C::None); ui.scene_capture = false; // CAPTURE waits for its pad
-    ui.page = PageId::StepEdit; ui.step_pads = true; CHECK(copy_here(*project, ui, false, false) == C::Steps);
+    ui.page = PageId::StepEdit; ui.set_step_pads(true); CHECK(copy_here(*project, ui, false, false) == C::Steps);
     ui.page = PageId::Roll; CHECK(copy_here(*project, ui, false, false) == C::Keys);
-    ui.page = PageId::StepEdit; ui.step_pads = false; CHECK(copy_here(*project, ui, false, false) == C::Keys);
+    ui.page = PageId::StepEdit; ui.set_step_pads(false); CHECK(copy_here(*project, ui, false, false) == C::Keys);
     ui.track = 5; // an empty track: no notes to copy
     ui.page = PageId::Roll; CHECK(copy_here(*project, ui, false, false) == C::None);
     ui.page = PageId::StepEdit; CHECK(copy_here(*project, ui, false, false) == C::None);
@@ -9654,7 +10770,7 @@ void erase_copy_everywhere() {
     }
     CHECK(k2 != k0);
     ui.page = PageId::Roll; CHECK(pad_context(ui, synth, PadFacts {}, 0) == PadContext::KeyCopy);
-    ui.page = PageId::StepEdit; ui.step_pads = true; CHECK(pad_context(ui, synth, PadFacts {}, 0) == PadContext::Page); // keys are not steps
+    ui.page = PageId::StepEdit; ui.set_step_pads(true); CHECK(pad_context(ui, synth, PadFacts {}, 0) == PadContext::Page); // keys are not steps
     ui.copying = UiState::Copying::Steps; ui.copy_from = -1; ui.steps_bar = 0;
     CHECK(pad_context(ui, synth, PadFacts {}, 0) == PadContext::StepCopy);
     light({}); CHECK(is(0, Hue::Track, 2) && is(1, Hue::None, 0)); // step 1 holds the note
@@ -9797,18 +10913,19 @@ void track_move() {
         CHECK(mixer_strip(m) == strip_sub(0) && mixer_row_count(m) == 14 && mixer_row_at(m) == 0);
         pick_other(m, master_chain);
         CHECK(mixer_strip(m) == master_chain && mixer_row_at(m) == 13 && mixer_row_strip(m, 12) == strip_input);
-        // What each channel's keys reach: B1 SENDS, again FX (a bus or the master FX alone, the input INPUT); B3 COMP
+        // What each channel's keys reach: B1 SENDS (the input INPUT), again FX (a bus or the master FX alone); B3 COMP
         // everywhere (the master's the printed Compressor).
         m.mixer_block = 0;
         CHECK(mixer_block_of(m, ChannelKind::Bus) == block_fx && mixer_block_of(m, ChannelKind::Submix) == block_sends);
         CHECK(mixer_block_of(m, ChannelKind::Track) == block_sends && mixer_block_of(m, ChannelKind::Input) == block_input);
         m.mixer_b1 = 1;
         CHECK(mixer_block_of(m, ChannelKind::Track) == block_fx && mixer_block_of(m, ChannelKind::Submix) == block_fx);
+        CHECK(mixer_block_of(m, ChannelKind::Input) == block_fx && mixer_block_of(m, ChannelKind::Master) == block_fx);
         m.mixer_b1 = 0;
         m.mixer_block = 2;
         CHECK(mixer_block_of(m, ChannelKind::Master) == block_comp && mixer_block_of(m, ChannelKind::Input) == block_comp);
         CHECK(channel_chain(strip_sub(3)) == int(sub_chain(3)) && channel_chain(bus_chain(2)) == int(bus_chain(2))
-              && channel_chain(master_chain) == int(master_chain) && channel_chain(5) == 5 && channel_chain(strip_input) < 0);
+              && channel_chain(master_chain) == int(master_chain) && channel_chain(5) == 5 && channel_chain(strip_input) == int(input_chain));
         CHECK(mute_on_others(m) && !mute_on_kit(m, true)); // Mute + pad: the channels, never the kit's pads
         // Basic (decision 3): no submixes; the second row starts at the buses.
         UiState b = m; b.settings.full_features = false; b.mixer_other = 0;
@@ -9828,6 +10945,27 @@ void track_move() {
         CHECK(!mixer_cards(*project, m, false)[0].bound()); // B1: its FX, an empty chain (the plus)
         m.mixer_block = 1;
         CHECK(mixer_cards(*project, m, false)[0].kind == Binding::Kind::Strip); // B2: its EQ
+        { // EQ's Shift row: K1 TRIM, K2 WIDTH of the strip; the input and the master: WIDTH only (their trim is on INPUT,
+          // the fader)
+            auto part = [](unsigned n, StripPart p) { return int(n << 8 | unsigned(p)); };
+            UiState e = m; e.mixer_block = 1;
+            for (unsigned n : {unsigned(bus_chain(1)), unsigned(strip_sub(2))}) {
+                pick_other(e, n);
+                auto eq = mixer_cards(*project, e, true);
+                CHECK(eq[0].kind == Binding::Kind::Strip && eq[0].id == part(n, StripPart::Trim));
+                CHECK(eq[1].kind == Binding::Kind::Strip && eq[1].id == part(n, StripPart::Width) && !eq[2].bound());
+            }
+            project->tracks[6].engine = EngineKind::Sampler; project->tracks[6].strip.width = 70;
+            UiState tr = e; tr.mixer_bank = 0; tr.track = 6;
+            auto eq = mixer_cards(*project, tr, true);
+            CHECK(eq[0].id == part(6, StripPart::Trim) && eq[1].id == part(6, StripPart::Width) && eq[1].value == 70);
+            CHECK(mixer_cards(*project, tr, false)[0].id == part(6, StripPart::Eq0)); // without Shift: the bands
+            for (unsigned n : {unsigned(strip_input), unsigned(master_chain)}) {
+                pick_other(e, n);
+                auto own = mixer_cards(*project, e, true);
+                CHECK(!own[0].bound() && own[1].id == part(n, StripPart::Width));
+            }
+        }
         m.mixer_block = 0;
         pick_other(m, strip_input);
         CHECK(fader_job(*project, m).binding.kind == Binding::Kind::RecGain);
@@ -9858,6 +10996,58 @@ void track_move() {
         auto inc = mixer_cards(*project, in, false);
         CHECK(mixer_block_of(in, ChannelKind::Input) == block_input && inc[0].kind == Binding::Kind::Strip);
         CHECK(inc[1].kind == Binding::Kind::InputMonitor && inc[2].kind == Binding::Kind::InputWet && !mixer_cards(*project, in, true)[0].bound());
+        { // B1 again: its chain, as a track's: the lit effect on K1-K3, Erase and undo on that chain.
+            in.mixer_b1 = 1;
+            project->input_fx.slots[0].kind = uint8_t(EffectKind::Drive);
+            auto fxi = mixer_cards(*project, in, false);
+            CHECK(mixer_fx_lit(in) && fxi[0].kind == Binding::Kind::FxParam && fxi[0].id == int(input_chain * 64));
+            CHECK(page_chain(*project, in) == input_chain && erase_tap_page(in));
+            const auto scope = press_scope(*project, in, SurfaceButton::Mute, false);
+            CHECK(scope.kind == UndoScope::Kind::Chain && scope.index == input_chain && scope_name(*project, in, scope) == "Input FX");
+            UiState page; page.page = PageId::Rack; page.fx_sub = UiState::fx_sub_input; // Shift + Knob FX: the effect page on it
+            CHECK(page_chain(*project, page) == input_chain && fx_sub_strip(page) == strip_input);
+            page.fx_sub = 2;
+            CHECK(fx_sub_strip(page) == strip_sub(2));
+        }
+        { // Record and the input's effects opened from it are the input's pages: Monitor's Auto is heard on both.
+            UiState at; at.page = PageId::Record;
+            CHECK(input_in_view(at));
+            at.page = PageId::Rack;
+            CHECK(!input_in_view(at)); // a track's chain
+            at.fx_sub = 2;
+            CHECK(!input_in_view(at)); // a submix's
+            at.fx_sub = UiState::fx_sub_input;
+            CHECK(input_in_view(at));
+            at.page = PageId::Plugins; // its picker's plug-ins
+            CHECK(input_in_view(at));
+            at.page = PageId::Mixer;
+            CHECK(!input_in_view(at));
+            // B3 REC WET there is the mixer's, one undo step of it; every other key edits the chain, as on a submix's.
+            at.page = PageId::Rack;
+            CHECK(press_scope(*project, at, SurfaceButton::TopRight, false).kind == UndoScope::Kind::Mix);
+            CHECK(press_scope(*project, at, SurfaceButton::WheelPush, false).kind == UndoScope::Kind::Chain);
+            at.shift = true; // OPTIONS
+            CHECK(press_scope(*project, at, SurfaceButton::TopRight, false).kind == UndoScope::Kind::Chain);
+            at.shift = false; at.picker_open = true; // ADD
+            CHECK(press_scope(*project, at, SurfaceButton::TopRight, false).kind == UndoScope::Kind::Chain);
+            at.picker_open = false;
+            UiState rec; rec.page = PageId::Record; // Shift + B2 KNOB FX, on any track; B1 and B3 have none
+            CHECK(button_has_shift_job(*project, rec, SurfaceButton::TopMiddle, false));
+            CHECK(!button_has_shift_job(*project, rec, SurfaceButton::TopLeft, false) && !button_has_shift_job(*project, rec, SurfaceButton::TopRight, false));
+            at.fx_sub = 2;
+            CHECK(press_scope(*project, at, SurfaceButton::TopRight, false).kind == UndoScope::Kind::Chain);
+        }
+        { // Record's KNOB FX is lit only while Knob FX itself is on and not bypassed.
+            InputConfig rec; rec.fx = true;
+            KnobFx k;
+            CHECK(!rec_fx_heard(rec, k));
+            k.on = true; k.kind = uint8_t(EffectKind::Filter);
+            CHECK(rec_fx_heard(rec, k));
+            k.bypass = true;
+            CHECK(!rec_fx_heard(rec, k));
+            k.bypass = false; rec.fx = false;
+            CHECK(!rec_fx_heard(rec, k));
+        }
         UiState mc = m; pick_other(mc, master_chain); mc.mixer_block = 2; mc.mixer_row = 0;
         CHECK(mixer_master_comp(mc) && mixer_cards(*project, mc, false)[0].kind == Binding::Kind::CompAttack);
         CHECK(mixer_cards(*project, mc, true)[2].kind == Binding::Kind::CompBoost);
@@ -10094,7 +11284,9 @@ void looper_chord_and_sheet() {
     // What each does in each state; BACK always.
     using S = Looper::State;
     auto view = [](S state, uint32_t length) { Looper::View v; v.state = state; v.length = length; return v; };
-    auto can = [&](LoopJob job, S state, uint32_t length, bool kit = true) { return loop_job_can(job, view(state, length), kit); };
+    auto can = [&](LoopJob job, S state, uint32_t length, bool kit = true) {
+        return loop_job_can(job, view(state, length), kit ? CommitTo::Pad : CommitTo::None);
+    };
     for (auto state : {S::Empty, S::Armed, S::Recording, S::Playing, S::Overdub, S::Stopped}) CHECK(can(LoopJob::Back, state, 0));
     // Empty: only BACK (and the cards).
     CHECK(!can(LoopJob::Commit, S::Empty, 0) && !can(LoopJob::Toggle, S::Empty, 0) && !can(LoopJob::Clear, S::Empty, 0)
@@ -10124,6 +11316,16 @@ void looper_chord_and_sheet() {
     CHECK(commit_pad(kit) == -1);
     Track synth; synth.engine = EngineKind::Plugin;
     CHECK(commit_pad(synth) == -1);
+    // D13-A: COMMIT goes to a kit's empty pad, or to an audio track's pattern as its take once the project is saved
+    // (+ NOTE stays a kit's: an audio track has no notes); a full kit, an unsaved audio track or a synth: nowhere.
+    Track audio; audio.engine = EngineKind::Audio;
+    CHECK(commit_to(audio, true) == CommitTo::Take && commit_to(audio, false) == CommitTo::None);
+    CHECK(commit_to(kit, true) == CommitTo::None && commit_to(synth, true) == CommitTo::None);
+    kit.pads[5].sample = no_sample;
+    CHECK(commit_to(kit, false) == CommitTo::Pad);
+    CHECK(loop_job_can(LoopJob::Commit, view(S::Playing, 44100), CommitTo::Take) && loop_job_can(LoopJob::Commit, view(S::Stopped, 44100), CommitTo::Take));
+    CHECK(!loop_job_can(LoopJob::CommitNote, view(S::Playing, 44100), CommitTo::Take));
+    CHECK(!loop_job_can(LoopJob::Commit, view(S::Overdub, 44100), CommitTo::Take) && !loop_job_can(LoopJob::Commit, view(S::Playing, 0), CommitTo::Take));
 
     // K1 SOURCE turns through what Push used to step: the input, the tracks there are, the other loops, the mix,
     // the hardware inputs that do not clash; its own source always among them.
@@ -10174,7 +11376,7 @@ void looper_chord_and_sheet() {
     // Note Repeat latched leaves the Looper's keys alone (its pads repeat nothing there).
     project->tracks[0].repeat = true; lp.track = 0;
     CHECK(!repeat_keys(*project, lp));
-    lp.page = PageId::Keys;
+    lp.page = PageId::Roll;
     CHECK(repeat_keys(*project, lp));
 }
 
@@ -10299,7 +11501,7 @@ void ratchets() {
         Pattern q;
         put(q, 1, 60, 100);
         q.events[0].ratchet = 3; q.events[0].ramp = -40;
-        ui.page = PageId::StepEdit; ui.step_pads = true; ui.step_cursor = 1;
+        ui.page = PageId::StepEdit; ui.set_step_pads(true); ui.step_cursor = 1;
         CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::StepLength); // the main row: its length
         ui.step_cards = 2; // TRIG
         auto trig = page_bindings(*project, ui, q, false);
@@ -10312,6 +11514,7 @@ void ratchets() {
         CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::EventLength
               && shift_bindings(*project, ui, q)[0].kind == Binding::Kind::EventNudge); // Shift + K1 off the TRIG row: NUDGE (round 2)
         ui.track = 3; ui.page = PageId::StepEdit; ui.step_cards = 2; ui.trig_cards = false;
+        ui.set_step_pads(true); // STEPS on this track too (D8-A: a mode a track)
         Pattern kit;
         Event hit;
         hit.tick = sixteenth_ticks; hit.key = uint8_t(sampler_first_note); hit.pitch_ramp = 5;
@@ -10745,7 +11948,7 @@ void pattern_motion() {
         Pattern q;
         put(q, 3, 60, 100, 2);
         q.write_motion(point(3, unsigned(info.favourites[0]), 1, 0, 48));
-        ui.page = PageId::StepEdit; ui.step_pads = true; ui.held_step = 3; ui.step_cursor = 3;
+        ui.page = PageId::StepEdit; ui.set_step_pads(true); ui.held_step = 3; ui.step_cursor = 3;
         auto cards = page_bindings(*project, ui, q, false);
         CHECK(cards[0].kind == Binding::Kind::Lock && cards[0].id == motion_lane(unsigned(info.favourites[0])) && cards[0].value == 1);
         CHECK(cards[1].kind == Binding::Kind::Lock && cards[1].id == motion_lane(unsigned(info.favourites[1])));
@@ -10754,6 +11957,13 @@ void pattern_motion() {
         CHECK(lock_place(*project, ui, q, tick, hold) && tick == 3 * sixteenth_ticks && hold == 2 * sixteenth_ticks);
         ui.held_step = -1;
         CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::StepLength && !lock_place(*project, ui, q, tick, hold));
+        // A step held on Step Edit's pads carried to another page (the MPC: the page changed while it is held) locks
+        // nothing there, as main; only a device's own step button held (held_step_button, the Move's) locks off Step Edit.
+        ui.page = PageId::Stage; ui.held_step = 3;
+        CHECK(!lock_place(*project, ui, q, tick, hold) && page_bindings(*project, ui, q, false)[0].kind != Binding::Kind::Lock);
+        ui.held_step_button = true;
+        CHECK(lock_place(*project, ui, q, tick, hold) && tick == 3 * sixteenth_ticks && page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock);
+        ui.held_step_button = false; ui.held_step = -1; ui.page = PageId::StepEdit;
         ui.page = PageId::Roll; ui.roll_key = 60; ui.held_note = 4;
         CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::Lock && lock_place(*project, ui, q, tick, hold) && hold == 2 * sixteenth_ticks);
         // Erase + pot on a lock card: that lane's lock out; the step's note, the other lane's lock and the lane's
@@ -10857,7 +12067,7 @@ void kit_lanes() {
         load_sound(project->tracks[3], EngineKind::Sampler, 0);
         project->tracks[3].last_pad = 1;
         UiState ui;
-        ui.track = 3; ui.page = PageId::StepEdit; ui.step_pads = true;
+        ui.track = 3; ui.page = PageId::StepEdit; ui.set_step_pads(true);
         Pattern q;
         q.set_lane_length(b, 6 * sixteenth_ticks);
         auto shifted = shift_bindings(*project, ui, q);
@@ -11043,6 +12253,24 @@ void feel_p1() {
     p.feel.strength = 100; p.feel.swing = 75; // every second sixteenth half a sixteenth late
     played = feel_pattern(p);
     CHECK(played.events[1].tick == 360 && played.events[2].tick == 480);
+    { // D2-A: the pattern's swing heard at any strength, each note nearest a second step moved by it (as a groove)
+        Pattern w = p;
+        w.feel.strength = 0;
+        CHECK(!w.feel.plain());
+        played = feel_pattern(w);
+        CHECK(played.events[0].tick == 50 && played.events[1].tick == 300 + 120 && played.events[2].tick == 500);
+        w.feel.strength = 50; // halfway to the straight step, then the swing whole
+        played = feel_pattern(w);
+        CHECK(played.events[1].tick == 270 + 120);
+        w.feel.swing = 50; w.feel.strength = 0;
+        CHECK(w.feel.plain() && feel_pattern(w) == w);
+        set_feel_grid(sixteenth_ticks); // sample-purist's RT Swing: the swing with the strength, scaled by it
+        w.feel.swing = 75;
+        CHECK(feel_pattern(w).events[1].tick == 300);
+        w.feel.strength = 50;
+        CHECK(feel_pattern(w).events[1].tick == 270 + 60);
+        set_feel_grid(0);
+    }
     // Time Correct's APPLY (issue 55): the notes where they play, the feel plain, so it sounds the same; a note
     // hidden past the end stays as written.
     {
@@ -11121,6 +12349,47 @@ void feel_p1() {
         std::string text(data.begin(), data.end());
         data[text.find("FEEL")] = 'X';
         CHECK(load_project(data, *back, *back_bank).empty() && back_bank->at[5][3].feel.plain());
+    }
+    // D2-A, a project saved before (no SWVR): each pattern's swing scaled by its strength, as it was heard, so it
+    // sounds the same; a swing at strength 0 was silent: straight. Saved since: as it is. Not with a feel grid.
+    {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        Pattern& half = bank->at[2][0];
+        half.length = 3840;
+        uint8_t key = 60; // each its own key: notes meeting on one tick stay apart
+        for (uint32_t tick : {0u, 50u, 230u, 260u, 300u, 470u, 700u, 730u}) note(half, tick, key++, 100);
+        half.feel.strength = 40; half.feel.swing = 75;
+        bank->at[2][1] = half; bank->at[2][1].feel.strength = 0; bank->at[2][1].feel.swing = 62; bank->at[2][1].feel.humanize = 10;
+        bank->at[2][2] = half; bank->at[2][2].feel.strength = 100; bank->at[2][2].feel.swing = 66;
+        auto saved = save_project(*project, *bank);
+        auto back = std::make_unique<Project>();
+        auto back_bank = std::make_unique<PatternBank>();
+        CHECK(load_project(saved, *back, *back_bank).empty() && back_bank->at[2][1].feel.swing == 62 && back_bank->at[2][0].feel.swing == 75);
+        auto old = saved;
+        std::string text(old.begin(), old.end());
+        old[text.find("SWVR")] = 'X';
+        CHECK(load_project(old, *back, *back_bank).empty());
+        CHECK(back_bank->at[2][0].feel.swing == 60 && back_bank->at[2][1].feel.swing == 50 && back_bank->at[2][2].feel.swing == 66);
+        // As heard before: toward the nearest step by the strength, the second of a pair late by the swing times it.
+        auto before = [](const Pattern& was) {
+            std::vector<uint32_t> at;
+            const double q = was.q(), late = q * (was.feel.swing - 50) / 50.0;
+            for (const auto& e : was.events) {
+                double step = std::floor(e.tick / q + 0.5), target = step * q + (std::fmod(step, 2.0) == 1.0 ? late : 0.0);
+                at.push_back(uint32_t(std::floor(e.tick + (target - e.tick) * was.feel.strength / 100.0 + 0.5)));
+            }
+            return at;
+        };
+        for (unsigned n = 0; n < 3; ++n) {
+            const Pattern heard = feel_pattern(back_bank->at[2][n]);
+            const auto was = before(bank->at[2][n]);
+            CHECK(heard.events.size() == was.size());
+            for (size_t k = 0; k < was.size() && n != 1; ++k) CHECK(heard.events[k].tick == was[k]);
+        }
+        set_feel_grid(sixteenth_ticks); // Purist: kept as saved, still played with the strength
+        CHECK(load_project(old, *back, *back_bank).empty() && back_bank->at[2][0].feel.swing == 75);
+        set_feel_grid(0);
     }
 }
 
@@ -11329,8 +12598,8 @@ void track_speed() {
     }
 }
 
-// Roadmap P3: up to four samples a pad, picked by velocity, in turn or at random; kept in LAYR and bank files;
-// an MPC drum pad of two to four layers mapped onto them.
+// Roadmap P3: up to eight samples a pad, picked by velocity, in turn or at random; kept in LAYR and bank files;
+// an MPC drum pad of two to eight layers mapped onto them.
 void pad_layers_p3() {
     std::array<SampleData, 3> data;
     for (unsigned n = 0; n < 3; ++n) {
@@ -11549,7 +12818,77 @@ void pad_layers_p3() {
         KeygroupInstrument five = snare;
         five.tags["TriggerMode"] = "0";
         for (unsigned n = 0; n < 2; ++n) five.layers.push_back(five.layers[0]);
-        CHECK(!keygroup_pad_layers(five, {1, 2, 3, 4}, {1.0, 1.0, 1.0, 1.0}, off)); // five: streamed as an instrument still
+        std::array<uint16_t, pad_layers> slots {};
+        std::array<double, pad_layers> to_model {};
+        for (unsigned n = 0; n < pad_layers; ++n) { slots[n] = uint16_t(n + 1); to_model[n] = 1.0; }
+        PadSound more;
+        CHECK(keygroup_pad_layers(five, slots, to_model, more) && more.layers[3].sample == 5 && !more.layers[4].used()); // an MPC 3 pad's eight fit
+        for (unsigned n = 0; n < 3; ++n) five.layers.push_back(five.layers[0]);
+        CHECK(keygroup_pad_layers(five, slots, to_model, more) && more.layers[6].sample == 8);
+        five.layers.push_back(five.layers[0]);
+        CHECK(!keygroup_pad_layers(five, slots, to_model, off)); // nine: streamed as an instrument still
+    }
+    {   // Eight layers, as an MPC 3 pad has: each plays by its velocities, in turn, and is kept in projects and bank files.
+        CHECK(pad_layers == 8);
+        std::array<SampleData, 8> eight_data;
+        SamplerEngine::Table eight_table {};
+        PadSound eight;
+        eight.layer_play = LayerPlay::Velocity;
+        for (unsigned n = 0; n < 8; ++n) {
+            eight_data[n].frames = 4410;
+            eight_data[n].left.assign(4410, 0.1f); eight_data[n].right.assign(4410, 0.1f);
+            eight_table[10 + n] = &eight_data[n];
+            const uint8_t low = uint8_t(std::max(1u, n * 16)), high = uint8_t(n * 16 + 15);
+            if (!n) { eight.sample = 10; eight.low_velocity = low; eight.high_velocity = high; continue; }
+            eight.layers[n - 1].sample = uint16_t(10 + n); eight.layers[n - 1].low = low; eight.layers[n - 1].high = high;
+        }
+        SamplerEngine e;
+        e.set_samples(&eight_table);
+        e.set_pad(2, eight);
+        for (unsigned n = 0; n < 8; ++n) CHECK((hit(e, int(n * 16 + 8)) == std::vector<uint16_t> {uint16_t(10 + n)}));
+        PadSound turns = eight;
+        turns.layer_play = LayerPlay::Cycle;
+        e.set_pad(2, turns);
+        for (unsigned n = 0; n < 9; ++n) CHECK((hit(e, 64) == std::vector<uint16_t> {uint16_t(10 + n % 8)}));
+        PadSound spread = eight; // CC first, every layer on the whole range: eight even parts
+        spread.low_velocity = 1; spread.high_velocity = 127;
+        for (auto& layer : spread.layers) { layer.low = 1; layer.high = 127; }
+        set_layer_play_choice(spread, int(LayerPlay::Cc) + 3);
+        CHECK(spread.high_velocity == 15 && spread.layers[0].low == 16 && spread.layers[6].low == 112 && spread.layers[6].high == 127);
+
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        load_sound(project->tracks[3], EngineKind::Sampler, 0);
+        eight.layers[6].pitch = 5; eight.layers[6].gain = -200;
+        project->tracks[3].pads[64] = eight;
+        PadSound four = pad; // four layers or fewer: three written past the first, the file as it was before eight
+        auto back = std::make_unique<Project>();
+        auto back_bank = std::make_unique<PatternBank>();
+        CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
+        const auto& b = back->tracks[3].pads[64];
+        for (unsigned n = 0; n < 8; ++n) CHECK(b.layer(n).sample == 10 + n && b.layer(n).low == eight.layer(n).low && b.layer(n).high == eight.layer(n).high);
+        CHECK(b.layers[6].pitch == 5 && b.layers[6].gain == -200);
+        auto layr_size = [&](const PadSound& sound) {
+            project->tracks[3].pads[64] = sound;
+            const auto file = save_project(*project, *bank);
+            const size_t at = std::string(file.begin(), file.end()).find("LAYR");
+            return at == std::string::npos ? 0u : unsigned(file[at + 4] | file[at + 5] << 8 | file[at + 6] << 16);
+        };
+        const unsigned small = layr_size(four);
+        CHECK(small && layr_size(eight) == small + 4 * 20); // a layer is 20 bytes
+        for (unsigned n = 0; n < 8; ++n) std::snprintf(project->samples.edit(10 + n).path, sizeof(SampleRef::path), "l%u.wav", n);
+        for (unsigned k = 64; k < 80; ++k) project->tracks[3].pads[k] = eight;
+        BankFile loaded;
+        CHECK(load_bank(save_bank(bank_of(*project, 3, 4, "EIGHT")), loaded));
+        for (unsigned n = 0; n < 8; ++n) CHECK(std::string(loaded.samples[loaded.pads[15].layer(n).sample].path) == "l" + std::to_string(n) + ".wav");
+
+        project->tracks[3].last_pad = 64;
+        UiState ui;
+        ui.track = 3; ui.page = PageId::LayersPage; ui.pad_layer = 7;
+        Pattern none;
+        auto cards = base_bindings(*project, ui, none);
+        CHECK(cards[0].max == 7 && cards[0].value == 7 && cards[1].kind == Binding::Kind::LayerLow && cards[1].value == 112);
+        CHECK(shift_bindings(*project, ui, none)[1].kind == Binding::Kind::LayerPitch && shift_bindings(*project, ui, none)[1].value == 5);
     }
 }
 
@@ -12360,6 +13699,62 @@ void scenes_p5() {
         for (auto& on : ons) CHECK(on.first == 60);
         delete host;
     }
+    // RETURN (issue 156): back to what the track did before the pattern, wherever that is.
+    {
+        using namespace midi_track;
+        CHECK(follow_target(unsigned(FA::Return), 1, filled, dice, 40) == 40 && follow_target(unsigned(FA::Return), 1, 0, dice, 40) == 40);
+        CHECK(follow_target(unsigned(FA::Return), 1, filled, dice) == 1 && follow_target(unsigned(FA::Return), 1, filled, dice, follow_silence) == -1);
+        CHECK(std::string(follow_name(unsigned(FA::Return))) == "RETURN");
+        struct Rig {
+            std::unique_ptr<Project> project = std::make_unique<Project>();
+            std::unique_ptr<PatternBank> bank = std::make_unique<PatternBank>();
+            std::unique_ptr<EngineHost> host = std::make_unique<EngineHost>();
+            std::vector<int32_t> buffer = std::vector<int32_t>(256);
+            Rig() {
+                load_sound(project->tracks[0], EngineKind::Midi, 0);
+                project->tracks[0].params[Port] = UsbC; project->tracks[0].params[Channel] = 1;
+                project->tempo = 1200;
+                for (int p : {0, 9, 50, 51}) put(bank->at[0][size_t(p)], 0, 60 + p, 100); // P1 and P10 play on, P51 and P52 are fills
+                for (int p : {50, 51}) bank->at[0][size_t(p)].follow.action = uint8_t(FollowAction::Return);
+            }
+            void start() { host->load(*project, *bank); tones_for(*host, *project); host->set_audio_format(44100, 384); play(); }
+            void play() { host->send({Command::Type::Play}); bars(0.5); }
+            void bars(double n) { for (unsigned b = 0; b < unsigned(n * 88200 / 128 + 0.5); ++b) { host->render(buffer.data(), 128, 1); MidiOutEvent e; while (host->take_midi(e)) {} } }
+            void launch(int p) { host->send({Command::Type::Pattern, 0, 0, 0, int16_t(p)}); }
+            bool stopped() const { return host->stopped_tracks() & 1; }
+        };
+        { // a fill, and back past the patterns between; the same fill launched twice; a fill launched from a fill
+            Rig r; r.start();
+            r.launch(9); r.bars(1); CHECK(r.host->pattern_of(0) == 9);
+            r.launch(50); r.bars(1); CHECK(r.host->pattern_of(0) == 50);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 9 && r.host->follows_of(0) == 1);
+            r.bars(3); CHECK(r.host->pattern_of(0) == 9 && r.host->follows_of(0) == 1); // and plays on there
+            r.launch(50); r.bars(1); r.launch(50); r.bars(1); CHECK(r.host->pattern_of(0) == 50);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 9);
+            r.launch(50); r.bars(1); r.launch(51); r.bars(1); CHECK(r.host->pattern_of(0) == 51);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 9);
+            r.bars(2); CHECK(r.host->pattern_of(0) == 9);
+        }
+        { // nothing before it: it plays on. Stopped in a fill: Play goes on to the pattern before it
+            Rig r; r.project->tracks[0].pattern = 50; r.start();
+            r.bars(3); CHECK(r.host->pattern_of(0) == 50 && !r.stopped());
+            r.launch(0); r.bars(1); r.launch(50); r.bars(1); CHECK(r.host->pattern_of(0) == 50);
+            r.host->send({Command::Type::Stop}); r.play(); CHECK(r.host->pattern_of(0) == 50);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 0);
+        }
+        { // patterns only looked at while stopped do not count, the one played last does
+            Rig r; r.start(); r.bars(1);
+            r.host->send({Command::Type::Stop}); r.launch(9); r.launch(50); r.play(); CHECK(r.host->pattern_of(0) == 50);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 0);
+        }
+        { // a track that was off goes silent again; an empty pattern is gone back to as well
+            Rig r; r.project->tracks[0].off = true; r.start(); CHECK(r.stopped());
+            r.launch(50); r.bars(1); CHECK(r.host->pattern_of(0) == 50 && !r.stopped());
+            r.bars(1); CHECK(r.stopped());
+            r.launch(20); r.bars(1); r.launch(50); r.bars(1); CHECK(r.host->pattern_of(0) == 50);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 20 && !r.stopped());
+        }
+    }
     // A scene's tempo takes over on the next bar while playing (at once while stopped).
     {
         auto project = std::make_unique<Project>();
@@ -12641,6 +14036,67 @@ void deep_freeze_f2d() {
         replaced.plugin = std::make_unique<PluginSwap>();
         std::snprintf(replaced.plugin->before.name, sizeof(PluginRef::name), "Surge XT");
         CHECK(replaced.plugin->before.used() == false && std::string(replaced.plugin->before.name) == "Surge XT");
+    }
+    // A preset loaded (shell/plugin_jobs.cpp take_program): one undo step with the same plug-in on both sides, the
+    // preset's name before and after, and the state before the load; undo reloads the same path with that state.
+    {
+        PluginRef was, now;
+        std::snprintf(was.path, plugin_path_length, "Surge XT.clap"); std::snprintf(was.name, sizeof(PluginRef::name), "Surge XT");
+        std::snprintf(was.preset, sizeof(PluginRef::preset), "Pad 1");
+        now = was;
+        std::snprintf(now.preset, sizeof(PluginRef::preset), "Lead 2");
+        History h;
+        h.push(preset_edit("Lead 2", track_count + 2, max_plugins + 3, was, now, std::vector<uint8_t>(32768, 9)));
+        const Edit* step = h.last();
+        CHECK(step && notice_plain(step->what) == "Load preset Lead 2" && notice_words(step->what) == 3 && step->track == 2 && step->plugin && step->plugin->entry == 3);
+        CHECK(std::string(step->plugin->before.preset) == "Pad 1" && std::string(step->plugin->after.preset) == "Lead 2");
+        CHECK(std::string(step->plugin->before.path) == std::string(step->plugin->after.path));
+        CHECK(step->plugin->state_before.size() == 32768 && step->plugin->state_after.empty());
+        CHECK(h.bytes() >= 32768 && h.bytes() < 32768 + 4096); // the state is what it costs
+        Edit* undone = h.undo();
+        CHECK(undone && undone->plugin && undone->plugin->state_before.size() == 32768 && !h.can_undo() && h.can_redo());
+        PluginPlan p;
+        p.path = "Surge XT.clap"; p.status = PluginStatus::Ready; p.rate = 48000;
+        p.state = undone->plugin->state_before; p.reload = true; // PluginRack::restore
+        CHECK(plan_plugin(p, "Surge XT.clap", 0, false, 48000, true) == PluginStep::Load && p.state.size() == 32768);
+        // The 64 MB budget: preset loads of a 1 MB state (Surge XT's largest patches) keep about 64 steps, the newest.
+        History big;
+        for (int n = 0; n < 100; ++n) big.push(preset_edit("P", 0, 0, was, now, std::vector<uint8_t>(size_t(1) << 20)));
+        CHECK(big.size() < 64 && big.size() > 56 && big.bytes() <= History::budget);
+    }
+    // A plug-in effect erased (or a track or kit pad cleared): the next sync lets the entry go and its state with it.
+    // Context::keep_let_go puts that state into the edit first (History::grew counts it), and undo hands it back
+    // (Context::restore_let_go, PluginRack::restore): the plug-in opens again as it was heard, not at its defaults.
+    {
+        PluginPlan p;
+        p.path = "Valhalla.vst3"; p.status = PluginStatus::Ready; p.rate = 48000;
+        const std::vector<uint8_t> heard(4096, 5);
+        History h;
+        h.push(Edit{}); // the erase
+        Edit* erased = h.latest();
+        const size_t before = h.bytes();
+        KeptPlugin kept;
+        kept.entry = 4;
+        std::snprintf(kept.ref.path, plugin_path_length, "Valhalla.vst3");
+        kept.state = heard; // PluginRack::state, taken before sync()
+        erased->kept_plugins.push_back(kept);
+        h.grew(sizeof(KeptPlugin) + heard.size());
+        CHECK(h.bytes() == before + sizeof(KeptPlugin) + heard.size() && edit_bytes(*erased) >= heard.size());
+        CHECK(plan_plugin(p, "", 0, false, 48000, true) == PluginStep::Unload && p.state.empty() && p.path.empty());
+        Edit* undone = h.undo();
+        CHECK(undone && undone->kept_plugins.size() == 1 && undone->kept_plugins[0].entry == 4);
+        p.state = undone->kept_plugins[0].state; p.reload = true; // PluginRack::restore
+        CHECK(plan_plugin(p, "Valhalla.vst3", 0, false, 48000, false) == PluginStep::Load && p.state == heard);
+        // Without the kept state (as before): the same entry used again loads at the plug-in's defaults.
+        PluginPlan bare;
+        bare.path = "Valhalla.vst3"; bare.status = PluginStatus::Ready; bare.rate = 48000; bare.state = heard;
+        CHECK(plan_plugin(bare, "", 0, false, 48000, true) == PluginStep::Unload);
+        CHECK(plan_plugin(bare, "Valhalla.vst3", 0, false, 48000, false) == PluginStep::Load && bare.state.empty());
+        // grew() keeps to the budget, dropping the oldest steps.
+        History full;
+        for (int n = 0; n < 8; ++n) full.push(Edit{});
+        full.grew(History::budget + 1);
+        CHECK(full.size() == 1 && full.bytes() > History::budget);
     }
     std::puts("deep freeze ok");
 }
@@ -12931,6 +14387,7 @@ void free_length() {
         bank->at[0][2].division = Division::Eighth;                       // empty, Free, its own Q
         bank->at[0][3].free = false; bank->at[0][3].length = 4 * bar;     // empty, 4 bars, fixed
         bank->at[0][4].add(note(0, 60));                             // notes
+        bank->at[0][5].follow.action = uint8_t(FollowAction::Next);       // empty, Free, a bar, its follow action set (issue 173)
         auto bytes = save_project(*project, *bank);
         auto back = std::make_unique<Project>();
         auto back_bank = std::make_unique<PatternBank>();
@@ -12939,7 +14396,8 @@ void free_length() {
         CHECK(back_bank->at[0][2].is_free() && back_bank->at[0][2].division == Division::Eighth);
         CHECK(!back_bank->at[0][3].free && back_bank->at[0][3].length == 4 * bar);
         CHECK(!back_bank->at[0][4].free && back_bank->at[0][4] == bank->at[0][4]);
-        for (unsigned p = 0; p < 5; ++p) CHECK(back_bank->at[0][p] == bank->at[0][p]);
+        for (unsigned p = 0; p < 6; ++p) CHECK(back_bank->at[0][p] == bank->at[0][p]);
+        CHECK(back_bank->at[0][5].is_free() && back_bank->at[0][5].follow.on());
     }
     {   // The audio thread: Rebase counts a pattern from the bar playing, so a longer copy goes on from there; with
         // another track playing the same number it counts with that track.
@@ -12991,17 +14449,17 @@ void spare_steps() {
     Project project; // 4/4: a bar is 3840 ticks
     Pattern p;
     p.free = false; // a bar of sixteenths: 16 steps, a full page
-    CHECK(p.steps() == 16 && spare_page_end(p) == 32 && spare_end(project, p) == 32);
-    CHECK(spare_length(project, p, 15) == 0 && spare_length(project, p, 16) == 7680 && spare_length(project, p, 31) == 7680);
+    CHECK(p.steps() == 16 && spare_page_end(p) == 32 && spare_end(project, p, 0) == 32);
+    CHECK(spare_length(project, p, 15, 0) == 0 && spare_length(project, p, 16, 0) == 7680 && spare_length(project, p, 31, 0) == 7680);
     Pattern eighths = p;
     eighths.division = Division::Eighth; // 8 steps: the rest of the page is spare, a step there makes two bars
-    CHECK(eighths.steps() == 8 && spare_end(project, eighths) == 16 && spare_length(project, eighths, 8) == 7680);
+    CHECK(eighths.steps() == 8 && spare_end(project, eighths, 0) == 16 && spare_length(project, eighths, 8, 0) == 7680);
     Pattern full = p;
     full.length = project.max_length(); // 128 bars: nothing to grow into
-    CHECK(spare_length(project, full, full.steps()) == 0 && spare_end(project, full) == full.steps());
+    CHECK(spare_length(project, full, full.steps(), 0) == 0 && spare_end(project, full, 0) == full.steps());
     Pattern almost = p;
     almost.length = project.max_length() - 3840;
-    CHECK(spare_length(project, almost, almost.steps()) == project.max_length());
+    CHECK(spare_length(project, almost, almost.steps(), 0) == project.max_length());
     // The caret: a spare step while step_cursor marks the last step on Step Edit.
     UiState ui;
     ui.page = PageId::StepEdit; ui.step_cursor = 15; ui.spare_step = 16;
@@ -13013,13 +14471,13 @@ void spare_steps() {
     { // Shift + the wheel (melodee-hdslave): a bar at a time, on the same step of the bar, round the bars and the spare page
         Pattern four = p;
         four.length = 4 * 3840; // four bars of sixteenths, a fifth to grow into
-        CHECK(four.steps() == 64 && spare_end(project, four) == 80);
-        CHECK(bar_caret(project, four, 5, 1) == 21 && bar_caret(project, four, 21, 2) == 53 && bar_caret(project, four, 53, -3) == 5);
-        CHECK(bar_caret(project, four, 53, 1) == 69);                                             // into the spare bar
-        CHECK(bar_caret(project, four, 69, 1) == 5 && bar_caret(project, four, 5, -1) == 69);     // and round
-        CHECK(bar_caret(project, four, 0, 7) == 32 && bar_caret(project, four, 63, -6) == 47);    // several detents at once
-        CHECK(bar_caret(project, full, 3, -1) == full.steps() - 16 + 3 && bar_caret(project, full, full.steps() - 1, 1) == 15); // nothing spare: round its own bars
-        CHECK(bar_caret(project, eighths, 3, 1) == 3 && bar_caret(project, eighths, 11, 1) == 11); // one page, its spare half in it: the caret stays
+        CHECK(four.steps() == 64 && spare_end(project, four, 0) == 80);
+        CHECK(bar_caret(project, four, 5, 1, 0) == 21 && bar_caret(project, four, 21, 2, 0) == 53 && bar_caret(project, four, 53, -3, 0) == 5);
+        CHECK(bar_caret(project, four, 53, 1, 0) == 69);                                             // into the spare bar
+        CHECK(bar_caret(project, four, 69, 1, 0) == 5 && bar_caret(project, four, 5, -1, 0) == 69);     // and round
+        CHECK(bar_caret(project, four, 0, 7, 0) == 32 && bar_caret(project, four, 63, -6, 0) == 47);    // several detents at once
+        CHECK(bar_caret(project, full, 3, -1, 0) == full.steps() - 16 + 3 && bar_caret(project, full, full.steps() - 1, 1, 0) == 15); // nothing spare: round its own bars
+        CHECK(bar_caret(project, eighths, 3, 1, 0) == 3 && bar_caret(project, eighths, 11, 1, 0) == 11); // one page, its spare half in it: the caret stays
     }
     Pattern two = p;
     two.length = 7680;
@@ -13032,10 +14490,10 @@ void spare_steps() {
     CHECK(selected_event(p, ui) == 0);
     ui.spare_step = 20;
     CHECK(selected_event(p, ui) == -1);
-    ui.step_pads = true;
+    ui.set_step_pads(true);
     auto cards = page_bindings(project, ui, p, false);
     CHECK(cards[0].kind == Binding::Kind::None && cards[1].kind == Binding::Kind::None);
-    ui.step_pads = false;
+    ui.set_step_pads(false);
     cards = page_bindings(project, ui, p, false);
     CHECK(cards[0].kind == Binding::Kind::EntryLength);
     ui.step_cards = 1; cards = page_bindings(project, ui, p, false); // LOCK
@@ -13056,6 +14514,9 @@ void sample_lists() {
     std::string whole;
     CHECK(part_of_file("/media/card/Kits/Kit.xpm#3", &whole) && whole == "/media/card/Kits/Kit.xpm");
     CHECK(part_of_file("/content/Projects/Kits/Kalim.XPJ#k2") && part_of_file("/media/card/Kit.xty#1.4"));
+    // Issue 140: a folder's rows are cut only after sorting, past more than the old 4000; a cut list counts with "+".
+    CHECK(browse_rows_most > 4000 && browse_read_most > browse_rows_most);
+    CHECK(browse_count(5200) == "5200" && browse_count(browse_rows_most) == std::to_string(browse_rows_most) + "+");
     CHECK(part_of_file("/media/card/Melodee/Samples/Piano.sf2#12", &whole) && whole == "/media/card/Melodee/Samples/Piano.sf2");
     CHECK(!part_of_file("/content/Samples/Phrases/KeysPh-Kalim1 G#m90 MP.WAV"));
     CHECK(!part_of_file("/media/card/Melodee/Samples/C# Loops/Strings.wav") && !part_of_file("/media/card/Melodee/Samples/Kit.xpm#"));
@@ -13176,6 +14637,101 @@ void usage_log() {
     std::puts("usage log ok");
 }
 
+// The Shift arrows on B1-B3 (shell/key_marks.h): which keys have a Shift job, from the page's row and its Shift row.
+void key_marks() {
+    using Row = std::array<std::string, 3>;
+    CHECK(shift_jobs(Row {"SCENES", "ROLL", "MOTION"}, Row {"SCENES", "ROLL", "DRAW"}) == 4); // Motion: B3 alone
+    CHECK(shift_jobs(Row {"SCENES", "ROLL", "MOTION"}, Row {"", "CAPTURE", "ALL"}) == 6);     // an empty label: no job
+    CHECK(shift_jobs(Row {"", "", ""}, Row {"", "", "DEEP FREEZE"}) == 4);
+    CHECK(shift_jobs(Row {"TUNE", "AMP ENV", "FX"}, Row {"TUNE", "", ""}) == 0);
+    CHECK(shift_jobs(Row {"TUNE", "AMP ENV", "FX"}, Row {"TUNE", "", ""}, 1) == 1);           // no pitch found: still a job
+    CHECK(shift_jobs(Row {"A", "B", "C"}, Row {"", "", ""}, 7) == 0);
+    std::puts("key marks ok");
+}
+
+// The SEQ pages' B1-B3 (shell/key_marks.h seq_row): their labels, dots and the page in view, and Roll's TRIG on the MENU.
+void seq_key_row() {
+    using Row = std::array<std::string, 3>;
+    using Dots = std::array<uint8_t, 3>;
+    Pattern plain, moved;
+    moved.motion.push_back(MotionPoint {});
+    UiState ui;
+    ui.settings.full_features = true; ui.settings.sequences = true;
+    auto is = [&](const SeqRow& row, const Row& labels, const Dots& dots, const Dots& at, int active) {
+        bool same = Row {row.labels[0], row.labels[1], row.labels[2]} == labels && row.dots == dots && row.active == active;
+        for (size_t k = 0; k < 3; ++k) same = same && (!dots[k] || row.dot_at[k] == at[k]); // no dots: the place does not matter
+        return same;
+    };
+    ui.page = PageId::Scenes;
+    CHECK(is(seq_row(ui, plain), {"SCENES", "ROLL", "MOTION"}, {2, 2, 3}, {0, no_dot, no_dot}, 0));
+    ui.page = PageId::Patterns;
+    CHECK(is(seq_row(ui, plain), {"CLIPS", "ROLL", "MOTION"}, {2, 2, 3}, {1, no_dot, no_dot}, 0));
+    ui.settings.sequences = false; // Scenes Off: Clips alone on B1
+    CHECK(is(seq_row(ui, plain), {"CLIPS", "ROLL", "MOTION"}, {0, 2, 3}, {0, no_dot, no_dot}, 0));
+    ui.page = PageId::Roll;
+    CHECK(is(seq_row(ui, plain), {"CLIPS", "ROLL", "MOTION"}, {0, 2, 3}, {0, 0, no_dot}, 1));
+    ui.settings.sequences = true;
+    ui.page = PageId::Patterns; ui.trig_cards = true; // TRIG left on in Roll: the key names it, its page not in view
+    CHECK(is(seq_row(ui, plain), {"CLIPS", "TRIG", "MOTION"}, {2, 2, 3}, {1, no_dot, no_dot}, 0));
+    ui.page = PageId::Roll;
+    CHECK(is(seq_row(ui, plain), {"SCENES", "TRIG", "MOTION"}, {2, 2, 3}, {no_dot, 1, no_dot}, 1));
+    ui.trig_cards = false;
+    CHECK(is(seq_row(ui, plain), {"SCENES", "ROLL", "MOTION"}, {2, 2, 3}, {no_dot, 0, no_dot}, 1));
+    ui.page = PageId::Motion;
+    CHECK(is(seq_row(ui, plain), {"SCENES", "ROLL", "MOTION"}, {2, 2, 3}, {no_dot, no_dot, 0}, 2));
+    ui.page = PageId::ModPage; ui.mod_view = 0;
+    CHECK(is(seq_row(ui, plain), {"SCENES", "ROLL", "MOD"}, {2, 2, 3}, {no_dot, no_dot, 1}, 2));
+    ui.mod_view = 1;
+    CHECK(is(seq_row(ui, plain), {"SCENES", "ROLL", "MACRO"}, {2, 2, 3}, {no_dot, no_dot, 2}, 2));
+    // Seq held: where its keys go from any page (shell/seq_layer.cpp), none of them in view.
+    for (PageId page : {PageId::Scenes, PageId::Patterns, PageId::Roll, PageId::Motion, PageId::ModPage, PageId::Stage}) {
+        ui.page = page;
+        CHECK(is(seq_row(ui, plain, true), {"SCENES", "ROLL", "MOTION"}, {2, 2, 3}, {no_dot, no_dot, no_dot}, -1));
+    }
+    // Basic: no MOTION key but for a clip that holds motion, and one page under it.
+    ui.settings.full_features = false; ui.page = PageId::ModPage;
+    CHECK(is(seq_row(ui, moved, true), {"SCENES", "ROLL", "MOTION"}, {2, 2, 0}, {no_dot, no_dot, 0}, -1));
+    ui.page = PageId::Roll;
+    CHECK(is(seq_row(ui, plain), {"SCENES", "ROLL", ""}, {2, 2, 0}, {no_dot, 0, 0}, 1));
+    CHECK(is(seq_row(ui, moved), {"SCENES", "ROLL", "MOTION"}, {2, 2, 0}, {no_dot, 0, 0}, 1));
+    ui.page = PageId::Motion; // its last point erased there: the page in view keeps its name
+    CHECK(is(seq_row(ui, plain), {"SCENES", "ROLL", "MOTION"}, {2, 2, 0}, {no_dot, no_dot, 0}, 2));
+
+    // The MENU on Roll: the cards K1-K3 do not hold, first; not on the pages that share the rest of its list, nor in the stock app.
+    auto project = std::make_unique<Project>();
+    std::array<MenuItem, menu_here_max> items {};
+    auto listed = [&] {
+        const unsigned n = menu_here(*project, ui, items);
+        return std::any_of(items.begin(), items.begin() + n, [](const MenuItem& m) { return m.job == MenuJob::RollTrig; });
+    };
+    ui.page = PageId::Roll;
+    CHECK(listed() && items[0].job == MenuJob::RollTrig && std::string(items[0].name) == "TRIG CARDS" && std::string(items[0].key) == "ROLL, B2");
+    ui.trig_cards = true;
+    CHECK(listed() && items[0].job == MenuJob::RollTrig && std::string(items[0].name) == "NOTE CARDS" && std::string(items[0].key) == "ROLL, B2");
+    for (PageId page : {PageId::Motion, PageId::StepEdit}) { ui.page = page; CHECK(!listed()); }
+    ui.page = PageId::Roll;
+    app_profile().stock_controls = true; CHECK(!listed());
+    app_profile() = AppProfile {}; app_profile().stock_sequencer = true; CHECK(!listed());
+    app_profile() = AppProfile {}; CHECK(listed());
+    std::puts("seq key row ok");
+}
+
+// The Brick's L1 / R1 (console/console.h SoftRow): the key whose dots they step, and the page it shows.
+void console_cycle_key() {
+    console::SoftRow row;
+    row.active = 0; row.dots = {0, 2, 3};
+    CHECK(row.cycle_key() == -1);             // Clips, Scenes off: its own key has no cycle, ROLL's is not taken
+    row.dots = {0, 2, 0}; CHECK(row.cycle_key() == -1);
+    row.active = 1; CHECK(row.cycle_key() == 1);
+    row.active = -1; CHECK(row.cycle_key() == 1); // Step Edit: the one key with dots
+    row.dots = {2, 2, 3}; CHECK(row.cycle_key() == -1);
+    row.dots = {0, 3, 0}; row.dot_at = {0, no_dot, 0}; // Stage's keys over another page, no key active
+    CHECK(row.cycle_key() == 1);
+    CHECK(row.page_of(1) == 0);               // none in view reads as the first page, as before
+    row.dot_at[1] = 2; CHECK(row.page_of(1) == 2);
+    std::puts("console cycle key ok");
+}
+
 // The preview's controls audit (shell/controls_rules.h): BACK on B1 only, send cards in SEND / BUS / RETURN order
 // (not Motion's lanes), the SEQ and MIX hubs' rows kept unless something is drawn over them.
 void controls_audit() {
@@ -13183,6 +14739,7 @@ void controls_audit() {
         UiState ui; ui.page = page;
         ControlsRow r = controls_row(ui);
         r.keys = std::move(keys); r.knobs = std::move(knobs);
+        if (controls_seq_hub(page)) r.dots = {2, 2, 3};
         return r;
     };
     CHECK(controls_breaks(row(PageId::SettingsPage, {"BACK", "", "OPEN"})).empty());
@@ -13195,16 +14752,32 @@ void controls_audit() {
     CHECK(controls_breaks(row(PageId::Stage, {"TRIM", "TUNE", "SENDS"}, {"SEND A", "BUS", "RETURN"})).empty());
     auto sends = controls_breaks(row(PageId::Stage, {"", "", ""}, {"BUS", "SEND A", "RETURN"}));
     CHECK(sends.size() == 1 && sends[0] == "sends: BUS / SEND A / RETURN");
-    CHECK(controls_breaks(row(PageId::Motion, {"SEQUENCES", "ROLL", "MOTION"}, {"RETURN", "SEND A", ""})).empty()); // lanes
+    CHECK(controls_breaks(row(PageId::Motion, {"SCENES", "ROLL", "MOTION"}, {"RETURN", "SEND A", ""})).empty()); // lanes
     CHECK(controls_breaks(row(PageId::Stage, {"", "", ""}, {"SENDING", "BUS", ""})).empty()); // SysEx going out, not a send
 
-    CHECK(controls_breaks(row(PageId::Roll, {"SEQUENCES", "ROLL", ""})).empty()); // Basic: no MOTION
-    CHECK(controls_breaks(row(PageId::Patterns, {"PATTERNS", "ROLL", "MOTION"})).empty());
-    CHECK(controls_breaks(row(PageId::ModPage, {"SEQUENCES", "ROLL", "MACRO"})).empty());
+    CHECK(controls_breaks(row(PageId::Roll, {"SCENES", "ROLL", ""})).empty()); // Basic: no MOTION
+    CHECK(controls_breaks(row(PageId::Patterns, {"CLIPS", "ROLL", "MOTION"})).empty());
+    CHECK(controls_breaks(row(PageId::ModPage, {"SCENES", "ROLL", "MACRO"})).empty());
     auto mod = controls_breaks(row(PageId::ModPage, {"MOD", "MACRO", "ADD"}));
     CHECK(mod.size() == 1 && mod[0] == "seq: MOD / MACRO / ADD");
     CHECK(controls_breaks(row(PageId::Rack, {"MIXER", "", "FX"})).empty());
     CHECK(controls_breaks(row(PageId::Bus, {"MIXER", "SENDS", "FX"})).size() == 1);
+    // Every engine's Stage table: FX on B3, FILT ENV just after FILTER, one filter page. A kit's FILTER is on B3 and a
+    // keygroup's on B1 (F4-B kept them apart).
+    for (EngineKind kind : {EngineKind::None, EngineKind::Sampler, EngineKind::Midi, EngineKind::Plugin, EngineKind::Keygroup, EngineKind::Audio})
+        CHECK(stage_table_breaks(stage_groups(kind)).empty());
+    CHECK(stage_find(EngineKind::Sampler, StageKind::Filter).at.group == 2 && stage_find(EngineKind::Keygroup, StageKind::Filter).at.group == 0);
+    {
+        StageGroups broken = stage_groups(EngineKind::Sampler);
+        auto& b3 = broken.groups[2];
+        broken.groups[1].pages[4] = StagePage {"KIT FILT", StageKind::KitFilter, StagePicture::Wave}; // a second filter page
+        broken.groups[1].count = 5;
+        std::swap(broken.groups[0].pages[0], b3.pages[2]);                                           // FX on B1
+        std::swap(b3.pages[3], b3.pages[4]);                                                         // FILT ENV before FILTER
+        const auto breaks = stage_table_breaks(broken);
+        CHECK(breaks.size() == 3 && breaks[0] == "stage: FX on B1" && breaks[1] == "stage: 2 filter pages"
+              && breaks[2] == "stage: FILT ENV not just after FILTER");
+    }
     // Over the row: Shift held, a sheet; a loop's chain; a frame with no key row.
     UiState ui; ui.page = PageId::ModPage; ui.shift = true;
     auto shifted = controls_row(ui); shifted.keys = {"", "", "ADD"};
@@ -13216,6 +14789,143 @@ void controls_audit() {
     CHECK(controls_breaks(bare).empty());
     ui = UiState {}; ui.page = PageId::Patterns; ui.sheet_open = true;
     CHECK(controls_overlay(ui));
+    // Note Repeat latched: its rates on B1-B3 only where the pads write notes (Roll, Step Edit PLAY).
+    ui = UiState {}; ui.page = PageId::Samples;
+    auto latched = controls_row(ui, true); latched.keys = {"1/8", "1/16", "1/32"};
+    auto lost = controls_breaks(latched);
+    CHECK(lost.size() == 1 && lost[0] == "repeat: 1/8 on B1");
+    latched.keys = {"BACK", "PREVIEW", "INTERNAL"}; latched.back[0] = true;
+    CHECK(controls_breaks(latched).empty());
+    ui.page = PageId::Patterns;
+    auto hub = controls_row(ui, true); hub.keys = {"1/8", "1/16", "1/32"};
+    auto hub_breaks = controls_breaks(hub);
+    CHECK(hub_breaks.size() == 2 && hub_breaks[0] == "repeat: 1/8 on B1" && hub_breaks[1] == "seq: 1/8 / 1/16 / 1/32");
+    ui.repeat_held = true; // held: the rates over any page
+    auto held = controls_row(ui, true); held.keys = {"1/8", "1/16", "1/32"};
+    CHECK(held.overlay && controls_breaks(held).empty());
+    ui = UiState {}; ui.page = PageId::Roll;
+    auto roll = controls_row(ui, true); roll.keys = {"1/8", "1/16", "1/32"};
+    CHECK(roll.repeat_page && controls_breaks(roll).empty());
+    ui.page = PageId::StepEdit; ui.set_step_pads(true);
+    auto steps = controls_row(ui, true); steps.keys = {"1/8", "1/16", "1/32"};
+    CHECK(!steps.repeat_page && controls_breaks(steps).size() == 1);
+    // Same idea, same knob ((b) step 7): START K1 / END K2, Q and RATIO on K2, the filter cards in one order,
+    // PREVIEW on B2, LEVEL and SOURCE as the words.
+    CHECK(controls_breaks(row(PageId::Stage, {"", "", ""}, {"START", "END", "LEVEL"})).empty());
+    auto clip = controls_breaks(row(PageId::Stage, {"", "", ""}, {"LEVEL", "START", "END"}));
+    CHECK(clip.size() == 2 && clip[0] == "knob: START on K2" && clip[1] == "knob: END on K3");
+    CHECK(controls_breaks(row(PageId::Stage, {"", "", ""}, {"ZOOM START", "ZOOM END", "ZOOM LOOP"})).empty());
+    CHECK(controls_breaks(row(PageId::TimeCorrect, {"APPLY", "GROOVE", "QUANTIZE"}, {"STRENGTH", "A2 Q", "A2 SWING"})).empty());
+    auto q = controls_breaks(row(PageId::TimeCorrect, {"APPLY", "GROOVE", "QUANTIZE"}, {"H16 Q", "STRENGTH", "H16 SWING"}));
+    CHECK(q.size() == 1 && q[0] == "knob: Q on K1");
+    CHECK(controls_breaks(row(PageId::Stage, {"", "", ""}, {"Low Freq", "Low Gain", "Low Q"})).empty()); // a plug-in's own
+    CHECK(controls_breaks(row(PageId::Rack, {"MIXER", "", "FX"}, {"THRESH", "RATIO", "ATTACK"})).empty());
+    auto ratio = controls_breaks(row(PageId::Rack, {"MIXER", "", "FX"}, {"RATIO", "THRESH", "MAKEUP"}));
+    CHECK(ratio.size() == 1 && ratio[0] == "knob: RATIO on K1");
+    CHECK(controls_breaks(row(PageId::Stage, {"", "", ""}, {"CUTOFF", "RESO", "TYPE"})).empty());
+    CHECK(controls_breaks(row(PageId::Motion, {"SCENES", "ROLL", "MOTION"}, {"RESO", "CUTOFF", ""})).empty()); // lanes
+    CHECK(controls_breaks(row(PageId::Stage, {"", "", ""}, {"TYPE", "CUTOFF", "RESO"})).size() == 1);
+    CHECK(controls_breaks(row(PageId::Stage, {"", "", ""}, {"TYPE", "VOICING", "INVERT"})).empty()); // a chord's TYPE
+    auto preview = controls_breaks(row(PageId::Samples, {"BACK", "CARD", "PREVIEW"}));
+    CHECK(preview.size() == 1 && preview[0] == "key: PREVIEW on B3");
+    auto words = controls_breaks(row(PageId::Stage, {"", "", ""}, {"VOLUME", "KIT VOLUME", "INPUT"}));
+    CHECK(words.size() == 3 && words[0] == "word: VOLUME on K1 (LEVEL)" && words[2] == "word: INPUT on K3 (SOURCE)");
+    auto stock = row(PageId::Samples, {"BACK", "CARD", "PREVIEW"}, {"VOLUME", "", ""});
+    stock.stock_words = stock.stock_preview = true; // the stock profile prints VOLUME, its browser's PREVIEW on B3
+    CHECK(controls_breaks(stock).empty());
+    // The marks (shell/key_marks.h). Shift: an arrow on every key with a Shift job, on no other.
+    auto held_row = [&](PageId page, std::array<std::string, 3> keys, std::array<std::string, 3> held, uint8_t arrows) {
+        auto r = row(page, std::move(keys));
+        r.shift_drawn = true; r.shift_keys = std::move(held); r.shift = r.shift_arrows = arrows;
+        return r;
+    };
+    CHECK(controls_breaks(held_row(PageId::Scenes, {"SCENES", "ROLL", "MOTION"}, {"", "CAPTURE", "ALL"}, 6)).empty()); // B1 goes blank
+    auto unmarked = held_row(PageId::Scenes, {"SCENES", "ROLL", "MOTION"}, {"", "CAPTURE", "ALL"}, 4);
+    auto no_arrow = controls_breaks(unmarked);
+    CHECK(no_arrow.size() == 1 && no_arrow[0] == "shift: CAPTURE on B2 without an arrow");
+    unmarked.shift_drawn = false; // not drawn with Shift held: nothing to compare
+    CHECK(controls_breaks(unmarked).empty());
+    unmarked.shift_drawn = true; unmarked.overlay = true;
+    CHECK(controls_breaks(unmarked).empty());
+    auto no_job = controls_breaks(held_row(PageId::Chop, {"BACK", "PREVIEW", "TO PADS"}, {"", "SPLIT", "MERGE"}, 7));
+    CHECK(no_job.size() == 1 && no_job[0] == "shift: an arrow on B1 without a job");
+    CHECK(controls_breaks(held_row(PageId::Stage, {"TRIM", "PLAY", "MIX"}, {"TRIM", "PLAY", "MIX"}, 0)).empty());
+    CHECK(controls_breaks(held_row(PageId::Stage, {"TUNE", "PLAY", "MIX"}, {"TUNE", "", ""}, 1)).empty()); // a job under the page's word
+    // Bar: a key with an LED has none, Stage's four pages that are on or off aside.
+    auto barred = row(PageId::Chop, {"BACK", "PREVIEW", "TO PADS"}); barred.active = 1; barred.toggles = 2;
+    auto bar = controls_breaks(barred);
+    CHECK(bar.size() == 1 && bar[0] == "bar: LED and bar on B2 PREVIEW");
+    barred.active = 0;
+    CHECK(controls_breaks(barred).empty());
+    barred.active = 1; barred.overlay = true;
+    CHECK(controls_breaks(barred).empty());
+    // The same on the row with Shift held, whose LEDs may be its own (Motion's DRAW), and the arrows stay where they were.
+    auto draw_row = held_row(PageId::Motion, {"CLIPS", "ROLL", "MOTION"}, {"CLIPS", "ROLL", "DRAW"}, 4);
+    draw_row.active = 2; draw_row.shift_toggles = 4;
+    CHECK(controls_breaks(draw_row).empty());
+    draw_row.shift_active = 2;
+    auto draw_bar = controls_breaks(draw_row);
+    CHECK(draw_bar.size() == 1 && draw_bar[0] == "bar: LED and bar on B3 DRAW with Shift held");
+    draw_row.overlay = true;
+    CHECK(controls_breaks(draw_row).empty());
+    auto arp_row = held_row(PageId::Stage, {"DEVICE", "ARP", "EDIT"}, {"DEVICE", "ARP", "EDIT"}, 0); // no Shift row: the page's own again
+    arp_row.active = arp_row.shift_active = 1; arp_row.toggles = arp_row.shift_toggles = 2;
+    CHECK(controls_breaks(arp_row).empty());
+    arp_row.page = PageId::Song;
+    CHECK(controls_breaks(arp_row).size() == 1); // one fault, said once
+    auto lost_arrow = held_row(PageId::Scenes, {"SCENES", "ROLL", "MOTION"}, {"", "CAPTURE", "ALL"}, 6);
+    lost_arrow.shift_arrows = 4;
+    auto arrows_differ = controls_breaks(lost_arrow);
+    CHECK(arrows_differ.size() == 1 && arrows_differ[0] == "shift: the arrow on B2 is not the same with Shift held");
+    for (const char* page : {"FOLLOW", "CLOUD", "ARP", "CHORD"}) {
+        auto both = row(PageId::Stage, {"TRIM", page, "MIX"}); both.active = 1; both.toggles = 2;
+        CHECK(controls_breaks(both).empty());
+        both.page = PageId::Song;
+        CHECK(controls_breaks(both).size() == 1);
+    }
+    auto follow_page = row(PageId::FollowPage, {"TRIM", "FOLLOW", "MIX"}); follow_page.active = 1; follow_page.toggles = 2; // Stage's page opened alone
+    CHECK(controls_breaks(follow_page).empty());
+    // SEQ: dots under B2, whose pages are always two; B1 has none with Scenes off, B3 none in Basic. TRIG is B2's too.
+    auto roll_row = row(PageId::Roll, {"SCENES", "ROLL", "MOTION"}); roll_row.dots = {2, 0, 3};
+    auto no_dots = controls_breaks(roll_row);
+    CHECK(no_dots.size() == 1 && no_dots[0] == "seq: no dots on B2");
+    roll_row.keys[1] = "TRIG"; roll_row.dots = {2, 2, 3};
+    CHECK(controls_breaks(roll_row).empty());
+    roll_row.keys[0] = "CLIPS"; roll_row.dots = {0, 2, 0};
+    CHECK(controls_breaks(roll_row).empty());
+    // Wide: a key's glyph, label, LED and arrow fit it, over a page too.
+    auto wide_row = row(PageId::Stage, {"TRIM", "PLAY", "DEEP FREEZE"}); wide_row.group = {40, key_group_max, 104};
+    auto wide = controls_breaks(wide_row);
+    CHECK(wide.size() == 1 && wide[0] == "wide: B3 104");
+    wide_row.overlay = true;
+    CHECK(controls_breaks(wide_row).size() == 1);
+    // An app's own key row draws none of these marks.
+    auto own = held_row(PageId::Roll, {"SCENES", "ROLL", "MOTION"}, {"", "CAPTURE", ""}, 0);
+    own.own_marks = false; own.dots = {}; own.active = 1; own.toggles = 2;
+    CHECK(controls_breaks(own).empty());
+    // A device's options, the update and the tracks draw over the row too.
+    ui = UiState {}; ui.options = UiState::Options::Browser;
+    CHECK(controls_overlay(ui));
+    ui = UiState {}; ui.update.phase = 1;
+    CHECK(controls_overlay(ui));
+    ui = UiState {}; CHECK(!controls_overlay(ui));
+    ui.tracks_shown = UiState::TracksShown::Latched;
+    CHECK(controls_overlay(ui));
+    // One type vocabulary for the filter cards: the Filter insert's and the kit filter's types are a pad filter's names.
+    auto pad_type = [](const char* name) {
+        for (unsigned f = 0; f < pad_filter_count; ++f) if (std::string(pad_filter_name(PadFilter(f))) == name) return true;
+        return false;
+    };
+    const auto& filter = effect_info(EffectKind::Filter).params[2];
+    CHECK(std::string(filter.label) == "TYPE" && filter.choices);
+    for (int v = filter.min; v <= filter.max; ++v) CHECK(pad_type(filter.choices[v]));
+    const auto& kit = engine_info(EngineKind::Sampler);
+    unsigned kit_types = 0;
+    for (unsigned n = 0; n < kit.param_count; ++n)
+        if (std::string(kit.params[n].label) == "TYPE" && kit.params[n].choices)
+            for (int v = kit.params[n].min; v <= kit.params[n].max; ++v, ++kit_types) CHECK(pad_type(kit.params[n].choices[v]));
+    CHECK(kit_types == 3);
+    CHECK(show(effect_info(EffectKind::Compressor).params[1], 4).value == "4:1"); // RATIO as the strip COMP writes it
     std::puts("controls audit ok");
 }
 
@@ -13985,6 +15695,454 @@ void sequence_links() {
         host->send({Command::Type::Play});
         CHECK(play(bar) >= 1 && !(host->stopped_tracks() & 1));
     }
+    {   // Launch at the end (LaunchAt, Settings' Launch): a launch while playing takes over as the pass of the track's
+        // pattern ends, a sequence's as the longest playing ends (its tempo with it), an off too; Next bar as before.
+        using namespace midi_track;
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        for (unsigned t = 0; t < 2; ++t) {
+            load_sound(project->tracks[t], EngineKind::Midi, 0);
+            project->tracks[t].params[Port] = UsbC; project->tracks[t].params[Channel] = int16_t(t + 1);
+        }
+        project->tempo = 1200;
+        const uint32_t bar_ticks = 16 * sixteenth_ticks;
+        bank->at[0][0].length = 2 * bar_ticks; // T1: P1 two bars of 60, P2 a bar of 62
+        for (unsigned step : {0u, 8u, 16u, 24u}) put(bank->at[0][0], step, 60, 100);
+        put(bank->at[0][1], 0, 62, 100); put(bank->at[0][1], 8, 62, 100);
+        put(bank->at[1][0], 0, 64, 100); put(bank->at[1][0], 8, 64, 100); // T2: P1 a bar of 64, P2 a bar of 65
+        put(bank->at[1][1], 0, 65, 100); put(bank->at[1][1], 8, 65, 100);
+        auto host = std::make_unique<EngineHost>();
+        host->load(*project, *bank);
+        tones_for(*host, *project);
+        host->set_audio_format(44100, 384);
+        std::vector<int32_t> buffer(256);
+        std::array<unsigned, 128> ons {};
+        auto play = [&](unsigned blocks) { // the notes on in these blocks, by key
+            ons = {};
+            for (unsigned b = 0; b < blocks; ++b) {
+                host->render(buffer.data(), 128, 1);
+                MidiOutEvent e;
+                while (host->take_midi(e)) if (e.kind == MidiOutEvent::Kind::NoteOn) ++ons[e.a & 127];
+            }
+        };
+        const unsigned bar = 690; // blocks of 128 frames in a bar at 120 BPM (88200 frames)
+        auto from_top = [&] { // stopped, both on P1 (a launch while stopped is at once), then Play to a quarter in
+            host->send({Command::Type::Stop});
+            play(10);
+            host->send({Command::Type::Pattern, 0, 0, 0, 0});
+            host->send({Command::Type::Pattern, 1, 0, 0, 0});
+            host->send({Command::Type::Play});
+            play(bar / 4);
+        };
+        auto send = [&](unsigned t, LaunchAt at, int value) { host->send({Command::Type::Pattern, uint8_t(t), uint8_t(at), 0, int16_t(value)}); };
+        // Pattern end: T1's P2 waits for the second bar of P1 to play.
+        from_top();
+        send(0, LaunchAt::PatternEnd, 1);
+        play(bar / 2);
+        play(bar); // bar 2 (from three quarters of bar 1)
+        CHECK(ons[60] >= 1 && ons[62] == 0 && host->pattern_of(0) == 0);
+        play(bar); // bar 3
+        CHECK(ons[62] >= 1 && ons[60] == 0 && host->pattern_of(0) == 1);
+        // Next bar: on the next bar, half through P1.
+        from_top();
+        send(0, LaunchAt::NextBar, 1);
+        play(bar / 2);
+        play(bar);
+        CHECK(ons[62] >= 1 && ons[60] == 0);
+        // Sequence end: both tracks with the longest (T1's two bars); T2 plays its P1 again meanwhile; the tempo with them.
+        from_top();
+        send(0, LaunchAt::SequenceEnd, 1);
+        send(1, LaunchAt::SequenceEnd, 1);
+        host->send({Command::Type::SceneTempo, 0, uint8_t(LaunchAt::SequenceEnd), 0, 1300});
+        play(bar / 2);
+        play(bar);
+        CHECK(ons[60] >= 1 && ons[64] >= 1 && ons[62] == 0 && ons[65] == 0 && host->tempo_now() == 1200);
+        play(bar);
+        CHECK(ons[62] >= 1 && ons[65] >= 1 && ons[60] == 0 && ons[64] == 0 && host->tempo_now() == 1300);
+        host->send({Command::Type::Tempo, 0, 0, 0, 1200});
+        // A single launch on the short track waits only for its own pattern: the next bar there.
+        from_top();
+        send(1, LaunchAt::PatternEnd, 1);
+        play(bar / 2);
+        play(bar);
+        CHECK(ons[65] >= 1 && ons[64] == 0);
+        // Off at the end: T1 plays its second bar, then stops.
+        from_top();
+        send(0, LaunchAt::PatternEnd, -1);
+        play(bar / 2);
+        play(bar);
+        CHECK(ons[60] >= 1 && !(host->stopped_tracks() & 1));
+        play(bar);
+        CHECK(ons[60] == 0 && (host->stopped_tracks() & 1));
+        // A Locate back to the top while one waits: worked out again from there, P1's end from the top.
+        from_top();
+        send(0, LaunchAt::PatternEnd, 1);
+        play(bar / 2 + bar); // into bar 2, where it would come next
+        Command back {Command::Type::Locate};
+        back.position = 0;
+        host->send(back);
+        play(bar / 4);
+        play(bar); // bar 2 again, from a quarter in: P1 still
+        CHECK(ons[60] >= 1 && ons[62] == 0);
+        play(bar);
+        CHECK(ons[62] >= 1);
+    }
+}
+
+// Insert into Song and COPY PART (issue 129; shell/song_parts.h, shell/song_range.h): a sequence or a part of the song
+// as a section, and the markers and tempo a section brings and leaves behind it.
+void song_parts() {
+    constexpr uint32_t bar = 16 * sixteenth_ticks;
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    for (unsigned t = 0; t < 5; ++t) synth(project->tracks[t], 0);
+    auto pattern = [&](unsigned t, unsigned p, uint32_t length) { put(bank->at[t][p], 0, 60, 100); bank->at[t][p].length = length; };
+    auto name_at = [](const Song& song, unsigned at) {
+        const int m = song.marker_at(at);
+        return m < 0 ? std::string("-") : std::string(song.markers[size_t(m)].name);
+    };
+    auto mark = [](Song& song, unsigned at, const char* name) {
+        Marker m;
+        m.bar = uint16_t(at);
+        std::snprintf(m.name, sizeof(m.name), "%s", name);
+        song.markers[song.marker_count++] = m;
+    };
+    auto tempo_at = [](const Song& song, double at) { return int(std::lround(song.tempo.at(at, 1200))); };
+
+    // Sequence 3: T1 on A3 (2 bars), T2 on A5 (3 bars, muted there), T3 off, T4 on an empty pattern, T5 kept nothing for.
+    pattern(0, 2, 2 * bar);
+    pattern(1, 4, 3 * bar);
+    pattern(2, 2, 6 * bar); // T3's and T5's notes are not the sequence's
+    pattern(4, 2, 6 * bar);
+    bank->at[3][6].length = 8 * bar; // no notes: not counted
+    project->tracks[0].in_scene[2] = scene_value(2);
+    project->tracks[1].in_scene[2] = scene_value(4);
+    set_scene_muted(project->tracks[1], 2, true);
+    project->tracks[2].in_scene[2] = scene_off;
+    project->tracks[3].in_scene[2] = scene_value(6);
+    project->tracks[9].in_scene[2] = scene_value(0); // an unused track
+    pattern(9, 0, 7 * bar);
+    auto s = sequence_section(*project, *bank, 2);
+    CHECK(s.bars == 3 && s.lanes == song_all_lanes && s.name == "SCENE 3" && s.clips.size() == 2);
+    CHECK(s.clips[0].track == 0 && s.clips[0].pattern == 2 && s.clips[0].bar == 0 && s.clips[0].bars == 3 && !s.clips[0].muted);
+    CHECK(s.clips[1].track == 1 && s.clips[1].pattern == 4 && s.clips[1].bar == 0 && s.clips[1].bars == 3 && s.clips[1].muted);
+    CHECK(s.markers.size() == 1 && s.markers[0].bar == 0 && std::string(s.markers[0].name) == "SCENE 3" && s.tempo.empty());
+    CHECK(sequence_section(*project, *bank, 9).empty());
+    project->tracks[3].in_scene[9] = scene_value(6); // an empty pattern alone: no notes
+    CHECK(sequence_section(*project, *bank, 9).empty());
+
+    // The track's speed counts, and a part of a bar is a whole one.
+    project->tracks[1].speed = 9; // x2: 3 bars play in 1.5
+    s = sequence_section(*project, *bank, 2);
+    CHECK(s.bars == 2 && s.clips[1].bars == 2);
+    project->tracks[1].speed = speed_normal;
+    pattern(0, 7, bar + bar / 2);
+    project->tracks[0].in_scene[7] = scene_value(7);
+    CHECK(sequence_section(*project, *bank, 7).bars == 2);
+
+    // Sequence 4, VERSE at 140 BPM, 4 bars.
+    pattern(0, 3, 4 * bar);
+    project->tracks[0].in_scene[3] = scene_value(3);
+    project->scenes[3].set_name("VERSE");
+    project->scenes[3].tempo = 1400;
+    const auto verse = sequence_section(*project, *bank, 3);
+    CHECK(sequence_name(*project, 3) == "VERSE" && sequence_name(*project, 2) == "SCENE 3" && verse.name == "VERSE" && verse.bars == 4);
+    CHECK(verse.tempo.size() == 1 && (verse.tempo[0] == TempoPoint {0, 1400, false}));
+    {   // In an empty song, then again at its end: one marker, one tempo point.
+        Song song;
+        CHECK(song_paste(song, verse, 0, 1200));
+        CHECK(song.count == 1 && song.length() == 4 && song.marker_count == 1 && name_at(song, 0) == "VERSE");
+        CHECK(song.tempo.count == 1 && (song.tempo.points[0] == TempoPoint {0, 1400, false}));
+        CHECK(song_paste(song, verse, 4, 1200));
+        CHECK(song.count == 2 && song.length() == 8 && song.marker_count == 1 && song.tempo.count == 1);
+    }
+    {   // Between two clips: the project's tempo again at its end. No marker came before it: none put there.
+        Song song;
+        song.place({0, 0, 0, 2, false});
+        song.place({0, 1, 2, 2, false});
+        CHECK(song_paste(song, verse, 2, 1200));
+        CHECK(song.count == 3 && song.length() == 8 && song.clips[size_t(song.clip_at(0, 6))].pattern == 1);
+        CHECK(song.tempo.count == 2 && (song.tempo.points[0] == TempoPoint {2, 1400, false}) && (song.tempo.points[1] == TempoPoint {6, 1200, false}));
+        CHECK(song.marker_count == 1 && name_at(song, 2) == "VERSE");
+    }
+    {   // In the middle of a part: its name again after the section.
+        Song song;
+        song.place({0, 0, 0, 4, false});
+        mark(song, 0, "INTRO");
+        CHECK(song_paste(song, verse, 2, 1200));
+        CHECK(song.marker_count == 3 && name_at(song, 0) == "INTRO" && name_at(song, 2) == "VERSE" && name_at(song, 2 + verse.bars) == "INTRO");
+    }
+    {   // On HOOK's marker: HOOK moves on, and with it the part before needs no name again.
+        Song song;
+        song.place({0, 0, 0, 8, false});
+        mark(song, 0, "INTRO"); mark(song, 4, "HOOK");
+        CHECK(song_paste(song, verse, 4, 1200));
+        CHECK(song.marker_count == 3 && name_at(song, 0) == "INTRO" && name_at(song, 4) == "VERSE" && name_at(song, 8) == "HOOK");
+    }
+    {   // On a tempo point: it moves on, and none is added at the section's end.
+        Song song;
+        song.place({0, 0, 0, 8, false});
+        song.tempo.set(4, 1000, false);
+        CHECK(song_paste(song, verse, 4, 1200));
+        CHECK(song.tempo.count == 2 && (song.tempo.points[0] == TempoPoint {4, 1400, false}) && (song.tempo.points[1] == TempoPoint {8, 1000, false}));
+    }
+    // Ramps: one the section cuts goes on after it, and the bars before it ramp as they did.
+    auto section_at = [](unsigned tempo) { // 4 bars on T1; 0: no tempo of its own
+        SongSection out;
+        out.bars = 4; out.lanes = song_all_lanes;
+        out.clips.push_back({0, 1, 0, 4, false});
+        if (tempo) out.tempo.push_back({0, uint16_t(tempo), false});
+        return out;
+    };
+    auto flat = [] { Song song; song.place({0, 0, 0, 16, false}); return song; };
+    auto ramped = [&] { Song song = flat(); song.tempo.set(0, 1200, false); song.tempo.set(8, 1600, true); return song; };
+    auto plays = [&](const Song& song, std::initializer_list<std::pair<double, int>> tempos) {
+        bool all = true;
+        for (const auto& [at, tempo] : tempos)
+            if (tempo_at(song, at) != tempo) { std::printf("bar %g plays %d, not %d\n", at, tempo_at(song, at), tempo); all = false; }
+        return all;
+    };
+    for (unsigned tempo : {0u, 1400u}) { // no tempo of its own, or the one at the cut: held through the section
+        Song song = ramped();
+        CHECK(song_paste(song, section_at(tempo), 4, 1200));
+        CHECK(plays(song, {{0, 1200}, {2, 1300}, {3, 1350}, {4, 1400}, {6, 1400}, {7.9, 1400}, {8, 1400}, {10, 1500}, {12, 1600}}));
+    }
+    {   // Another tempo: the ramp before it ends a bar early.
+        Song song = ramped();
+        CHECK(song_paste(song, section_at(900), 4, 1200));
+        CHECK(plays(song, {{2, 1300}, {3, 1350}, {4, 900}, {7.9, 900}, {8, 1400}, {10, 1500}, {12, 1600}}));
+        CHECK(song.tempo.count == 5);
+    }
+    {   // A bar after the one the ramp starts on: that bar's point is all the ramp leaves before it.
+        Song song = ramped();
+        CHECK(song_paste(song, section_at(900), 1, 1200));
+        CHECK(plays(song, {{0, 1200}, {1, 900}, {4.9, 900}, {5, 1250}, {12, 1600}}));
+    }
+    {   // On the bar the ramp ends on.
+        Song song = ramped();
+        CHECK(song_paste(song, section_at(900), 8, 1200));
+        CHECK(plays(song, {{4, 1400}, {7, 1550}, {8, 900}, {10, 900}, {11.9, 900}, {12, 1600}}));
+        song = ramped();
+        CHECK(song_paste(song, section_at(0), 8, 1200));
+        CHECK(plays(song, {{4, 1400}, {8, 1600}, {10, 1600}, {12, 1600}}));
+    }
+    {   // A part that starts at the song's tempo and ramps from there: its ramp starts where it does.
+        Song song = flat();
+        auto part = section_at(1200);
+        part.tempo.push_back({2, 1600, true});
+        CHECK(song_paste(song, part, 8, 1200));
+        CHECK(plays(song, {{4, 1200}, {8, 1200}, {9, 1400}, {10, 1600}, {11.9, 1600}, {12, 1200}}));
+    }
+    {   // On a step to its own tempo, which moves on: the section sets it itself.
+        Song song = flat();
+        song.tempo.set(8, 1400, false);
+        CHECK(song_paste(song, section_at(1400), 8, 1200));
+        CHECK(plays(song, {{7, 1200}, {8, 1400}, {10, 1400}, {12, 1400}}));
+    }
+    {   // At bar 1 of a ramp from the project's tempo.
+        Song song = flat();
+        song.tempo.set(8, 1600, true);
+        CHECK(song_paste(song, section_at(0), 0, 1200));
+        CHECK(plays(song, {{0, 1200}, {2, 1200}, {4, 1200}, {8, 1400}, {12, 1600}}));
+    }
+    {   // One lane: the tempo lane stays, whatever the section holds.
+        Song song = ramped();
+        auto lane = section_at(900);
+        lane.lanes = song_lanes(false, 0);
+        CHECK(song_paste(song, lane, 4, 1200) && song.tempo == ramped().tempo);
+    }
+    {   // A range that ends inside a ramp keeps its piece of it.
+        const auto part = song_copy_range(ramped(), 0, 4, song_all_lanes, 1200);
+        CHECK(part.tempo.size() == 2 && (part.tempo[0] == TempoPoint {0, 1200, false}) && (part.tempo[1] == TempoPoint {3, 1350, true}));
+        Song song = flat();
+        CHECK(song_paste(song, part, 16, 1200));
+        CHECK(plays(song, {{15, 1200}, {16, 1200}, {17, 1250}, {18, 1300}, {19, 1350}}));
+        CHECK(song_copy_range(ramped(), 3, 4, song_all_lanes, 1200).tempo.size() == 1); // one bar: its tempo alone
+    }
+    {   // Points short at a cut: none placed, the lane as after making room. Just enough: the part's later ones left out.
+        auto crowded = [&](unsigned points) { // R, then a step a bar from bar 9
+            Song song = ramped();
+            for (unsigned k = 2; k < points; ++k) song.tempo.set(7 + k, 1600 + k, false);
+            return song;
+        };
+        auto part = section_at(900);
+        part.tempo.push_back({2, 1000, false});
+        for (unsigned points : {song_tempo_points, song_tempo_points - 2}) { // the cut needs three
+            Song song = crowded(points), room = crowded(points);
+            CHECK(song_insert_bars(room, 4, 4, song_all_lanes));
+            CHECK(song_paste(song, part, 4, 1200) && song.clip_at(0, 4) >= 0 && song.clips[size_t(song.clip_at(0, 4))].pattern == 1);
+            CHECK(song.tempo.count == points && song.tempo == room.tempo);
+        }
+        Song song = crowded(song_tempo_points - 3);
+        CHECK(song_paste(song, part, 4, 1200) && song.tempo.count == song_tempo_points);
+        CHECK(plays(song, {{3, 1350}, {4, 900}, {6, 900}, {8, 1400}, {10, 1500}, {12, 1600}}));
+    }
+    {   // A section up to the song's last bar: a point moved past it does not land inside.
+        Song song;
+        song.place({0, 0, 0, 995, false});
+        song.tempo.set(990, 1200, false); song.tempo.set(996, 1500, true);
+        CHECK(song_paste(song, section_at(900), 995, 1200));
+        CHECK(plays(song, {{994, 1400}, {995, 900}, {998, 900}, {998.9, 900}}));
+        Song step; // so for a step, and a marker
+        step.place({0, 0, 0, 995, false});
+        step.tempo.set(996, 1500, false);
+        mark(step, 10, "HOOK"); mark(step, 997, "OUTRO");
+        CHECK(song_paste(step, section_at(0), 995, 1200));
+        CHECK(plays(step, {{994, 1200}, {995, 1200}, {998, 1200}, {998.9, 1200}}));
+        CHECK(step.tempo.empty() && step.marker_count == 1 && name_at(step, 10) == "HOOK");
+        Song lane; // T1 alone: the markers and the tempo lane did not move, and stay
+        lane.place({0, 0, 0, 995, false});
+        lane.tempo.set(996, 1500, false);
+        mark(lane, 997, "OUTRO");
+        auto alone = section_at(0);
+        alone.lanes = song_lanes(false, 0);
+        CHECK(song_paste(lane, alone, 995, 1200) && lane.tempo.count == 1 && name_at(lane, 997) == "OUTRO");
+    }
+    {   // One marker free, inside a part: the section's name is placed, the part's name after it left out.
+        Song song;
+        song.place({0, 0, 0, 80, false});
+        for (unsigned m = 0; m + 1 < song_markers; ++m) mark(song, m * 2, m ? "PART" : "INTRO");
+        CHECK(song_paste(song, verse, 1, 1200));
+        CHECK(song.marker_count == song_markers && name_at(song, 0) == "INTRO" && name_at(song, 1) == "VERSE" && name_at(song, 5) == "-");
+    }
+    {   // Every marker and tempo point used: the clips alone.
+        Song song;
+        song.place({0, 0, 0, 80, false});
+        for (unsigned m = 0; m < song_markers; ++m) mark(song, m * 2, "PART");
+        for (unsigned k = 0; k < song_tempo_points; ++k) song.tempo.set(k, 1000 + k, false);
+        CHECK(song_paste(song, verse, 80, 1200));
+        CHECK(song.count == 2 && song.length() == 84 && song.marker_count == song_markers && song.tempo.count == song_tempo_points);
+        CHECK(name_at(song, 80) == "-" && song.tempo.at_bar(80) == -1);
+        // Room for one tempo point where the section needs two: none, so what comes after keeps its tempo.
+        song.tempo.erase(63);
+        CHECK(song_paste(song, verse, 70, 1200));
+        CHECK(song.tempo.count == song_tempo_points - 1 && tempo_at(song, 74) == 1062);
+    }
+    {   // A pad pressed sets the project's tempo: each sequence placed keeps its own, whatever was pressed last.
+        auto plan = std::make_unique<Project>();
+        auto notes = std::make_unique<PatternBank>();
+        synth(plan->tracks[0], 0);
+        put(notes->at[0][0], 0, 60, 100);
+        notes->at[0][0].length = 4 * bar;
+        for (unsigned n = 0; n < 3; ++n) plan->tracks[0].in_scene[n] = scene_value(0);
+        auto place = [&](Song& song, unsigned n, unsigned at) { // its pad, then the Menu's card
+            if (const unsigned own = plan->scenes[n].tempo) plan->tempo = uint16_t(own);
+            return song_paste(song, sequence_section(*plan, *notes, n), at, plan->tempo);
+        };
+        auto tempos = [&](const Song& song, std::initializer_list<int> parts) { // of each 4 bars, whatever the project's is now
+            bool all = true;
+            for (unsigned base : {600u, 1200u, 2000u}) {
+                unsigned at = 0;
+                for (int tempo : parts) {
+                    for (double in : {0.0, 2.0, 3.9})
+                        if (const int now = int(std::lround(song.tempo.at(at + in, base))); now != tempo) { std::printf("base %u: bar %g plays %d, not %d\n", base, at + in, now, tempo); all = false; }
+                    at += 4;
+                }
+            }
+            return all;
+        };
+        enum { intro, verse_own, hook };
+        plan->scenes[intro].tempo = 1200; plan->scenes[verse_own].tempo = 900;
+        plan->tempo = 1200;
+        Song song;
+        CHECK(place(song, intro, 0) && place(song, verse_own, 4) && place(song, intro, 8));
+        CHECK(tempos(song, {1200, 900, 1200}) && song.tempo.count == 3);
+        song = Song {}; // two in a row: one point; another put between them
+        CHECK(place(song, intro, 0) && place(song, intro, 4) && song.tempo.count == 1 && tempos(song, {1200, 1200}));
+        CHECK(place(song, verse_own, 4) && tempos(song, {1200, 900, 1200}));
+        song = Song {}; // no tempo of its own: what it played when its pad was pressed, while others have one
+        plan->tempo = 1200;
+        CHECK(place(song, hook, 0) && place(song, verse_own, 4) && tempos(song, {1200, 900}));
+        CHECK(place(song, hook, 8) && tempos(song, {1200, 900, 900}) && song.tempo.count == 2); // later it plays on
+        song = Song {}; // no sequence has a tempo: the Tempo page's
+        plan->scenes[intro].tempo = plan->scenes[verse_own].tempo = 0;
+        plan->tempo = 1200;
+        CHECK(place(song, intro, 0) && place(song, hook, 4) && place(song, verse_own, 4) && song.tempo.empty() && song.length() == 12);
+    }
+    {   // Every lane: the loop range moves on with its bars; a section put inside makes it longer. One lane: it stays.
+        auto looped = [](unsigned at, uint16_t lanes) {
+            Song song;
+            song.place({0, 0, 0, 16, false});
+            song.loop_start = 8; song.loop_end = 12;
+            return song_insert_bars(song, at, 4, lanes) ? std::make_pair(int(song.loop_start), int(song.loop_end)) : std::make_pair(-1, -1);
+        };
+        CHECK(looped(4, song_all_lanes) == std::make_pair(12, 16));
+        CHECK(looped(8, song_all_lanes) == std::make_pair(12, 16));
+        CHECK(looped(10, song_all_lanes) == std::make_pair(8, 16));
+        CHECK(looped(12, song_all_lanes) == std::make_pair(8, 12));
+        CHECK(looped(4, song_lanes(false, 0)) == std::make_pair(8, 12));
+        Song late; // past the last bar: refused, as for a clip
+        late.place({0, 0, 0, 16, false});
+        late.loop_start = 990; late.loop_end = 996;
+        CHECK(!song_insert_bars(late, 4, 4, song_all_lanes) && late.length() == 16 && late.loop_start == 990);
+        CHECK(song_insert_bars(late, 4, 3, song_all_lanes) && late.loop_end == song_bars);
+        Song none; // no loop: none made
+        none.place({0, 0, 0, 16, false});
+        CHECK(song_insert_bars(none, 0, 4, song_all_lanes) && !none.looping() && !none.loop_end);
+    }
+    {   // No room for the clips or the bars: nothing changes.
+        auto same = [](const Song& a, const Song& b) {
+            if (a.count != b.count || a.marker_count != b.marker_count || !(a.tempo == b.tempo)) return false;
+            for (unsigned n = 0; n < a.count; ++n)
+                if (a.clips[n].bar != b.clips[n].bar || a.clips[n].bars != b.clips[n].bars) return false;
+            for (unsigned m = 0; m < a.marker_count; ++m)
+                if (a.markers[m].bar != b.markers[m].bar || std::strcmp(a.markers[m].name, b.markers[m].name)) return false;
+            return true;
+        };
+        Song full;
+        for (unsigned n = 0; n < song_clips; ++n) full.place({uint8_t(n % 16), 0, uint16_t(n / 16 * 2), 2, false});
+        mark(full, 4, "HOOK");
+        full.tempo.set(6, 1300, false);
+        const Song before = full;
+        CHECK(full.count == song_clips && !song_paste(full, verse, 2, 1200) && same(full, before));
+        Song late;
+        late.place({0, 0, 990, 6, false}); // ends on bar 996: 4 more would end on 1000
+        mark(late, 990, "OUTRO");
+        late.tempo.set(992, 1300, false);
+        const Song end = late;
+        CHECK(!song_paste(late, verse, 2, 1200) && same(late, end));
+        CHECK(!song_paste(late, verse, 996, 1200) && same(late, end));
+        CHECK(song_paste(late, verse, 995, 1200) == false && same(late, end));
+    }
+    {   // The part at the cursor.
+        Song song;
+        auto is = [&](unsigned cursor, unsigned from, unsigned to, const char* name) {
+            const SongPart part = song_part_at(song, cursor);
+            return part.from == from && part.to == to && part.name == name;
+        };
+        CHECK(is(0, 0, 0, "") && is(5, 0, 0, ""));
+        song.place({0, 0, 0, 12, false});
+        CHECK(is(5, 0, 12, "") && is(12, 0, 12, "")); // no markers: one part
+        mark(song, 8, "HOOK"); mark(song, 4, "VERSE"); // kept in the order they were made
+        CHECK(is(4, 4, 8, "VERSE") && is(6, 4, 8, "VERSE")); // at a marker, between two
+        CHECK(is(0, 0, 4, "") && is(3, 0, 4, ""));           // before the first
+        CHECK(is(8, 8, 12, "HOOK") && is(12, 8, 12, "HOOK") && is(40, 8, 12, "HOOK")); // the song's end and past it: the last
+        mark(song, 20, "OUTRO"); // past the last clip: nothing there
+        const SongPart none = song_part_at(song, 20);
+        CHECK(none.from == none.to);
+    }
+    {   // A part copied with its markers and tempo points, placed at the song's end; a lane alone brings neither.
+        Song song;
+        song.place({0, 0, 0, 12, false});
+        song.place({1, 1, 4, 2, true});
+        mark(song, 6, "HOOK"); mark(song, 4, "VERSE"); mark(song, 0, "INTRO"); mark(song, 8, "OUTRO");
+        song.tempo.set(2, 1300, false); song.tempo.set(6, 1500, true); song.tempo.set(8, 1000, false);
+        const auto part = song_copy_range(song, 4, 8, song_all_lanes, 1200);
+        CHECK(part.bars == 4 && part.clips.size() == 2 && part.markers.size() == 2);
+        CHECK(part.markers[0].bar == 0 && std::string(part.markers[0].name) == "VERSE" && part.markers[1].bar == 2 && std::string(part.markers[1].name) == "HOOK");
+        CHECK(part.tempo.size() == 2 && (part.tempo[0] == TempoPoint {0, 1400, false}) && (part.tempo[1] == TempoPoint {2, 1500, true}));
+        Song placed = song;
+        CHECK(song_paste(placed, part, 12, 1200));
+        CHECK(placed.length() == 16 && placed.marker_count == 6 && name_at(placed, 12) == "VERSE" && name_at(placed, 14) == "HOOK");
+        CHECK(placed.tempo.count == 5 && tempo_at(placed, 11.9) == 1000 && tempo_at(placed, 12) == 1400 && tempo_at(placed, 13) == 1450 && tempo_at(placed, 14) == 1500);
+        const auto lane = song_copy_range(song, 4, 8, song_lanes(false, 0), 1200);
+        CHECK(lane.bars == 4 && lane.clips.size() == 1 && lane.markers.empty() && lane.tempo.empty());
+        Song one = song;
+        CHECK(song_paste(one, lane, 12, 1200) && one.marker_count == 4 && one.tempo.count == 3);
+        Song plain; // a song without tempo points: a part brings none
+        plain.place({0, 0, 0, 4, false});
+        CHECK(song_copy_range(plain, 0, 4, song_all_lanes, 1200).tempo.empty());
+    }
 }
 
 // An MPC song as Song (model/song_steps.h): the steps end to end, a clip a step on each track with notes in its
@@ -14014,8 +16172,8 @@ void song_steps_mpc() {
         const auto& twice = song.clips[size_t(song.clip_at(1, 12))]; // two repeats: one clip of 16 bars
         CHECK(twice.pattern == 2 && twice.bar == 12 && twice.bars == 16 && song.clip_at(0, 12) < 0 && song.clip_at(1, 27) >= 0);
         CHECK(song.clip_at(0, 28) >= 0 && song.clip_at(1, 35) >= 0 && song.clip_at(1, 36) < 0);
-        CHECK(song.marker_count == 4 && !std::strcmp(song.markers[0].name, "SEQ 1") && song.markers[1].bar == 4);
-        CHECK(!std::strcmp(song.markers[1].name, "Verse") && !std::strcmp(song.markers[2].name, "SEQ 3") && song.markers[3].bar == 28);
+        CHECK(song.marker_count == 4 && !std::strcmp(song.markers[0].name, "SCENE 1") && song.markers[1].bar == 4);
+        CHECK(!std::strcmp(song.markers[1].name, "Verse") && !std::strcmp(song.markers[2].name, "SCENE 3") && song.markers[3].bar == 28);
         CHECK(song.tempo.count == 3 && song.tempo.points[0].bar == 0 && song.tempo.points[0].tempo == 900);
         CHECK(song.tempo.points[1].bar == 12 && song.tempo.points[1].tempo == 960 && !song.tempo.points[1].ramp);
         CHECK(song.tempo.points[2].bar == 28 && song.tempo.points[2].tempo == 900);
@@ -14087,7 +16245,7 @@ void jam_capture() {
         CHECK(song.clips[size_t(song.clip_at(0, 8))].muted && song.clips[size_t(song.clip_at(0, 8))].bars == 1);
         CHECK(song.clip_at(1, 4) >= 0 && song.clip_at(1, 6) < 0 && song.clips[size_t(song.clip_at(1, 7))].bars == 2);
         CHECK(song.clip_at(2, 4) < 0 && song.clip_at(2, 8) < 0); // an empty pattern: no clip
-        CHECK(song.marker_count == 2 && song.markers[0].bar == 4 && !std::strcmp(song.markers[0].name, "SEQ 1"));
+        CHECK(song.marker_count == 2 && song.markers[0].bar == 4 && !std::strcmp(song.markers[0].name, "SCENE 1"));
         CHECK(song.markers[1].bar == 6 && !std::strcmp(song.markers[1].name, "Drop"));
         CHECK(song.tempo.count == 1 && song.tempo.points[0].bar == 6 && song.tempo.points[0].tempo == 1400);
         // Taken again: after it, the tempo stepping back first.
@@ -14230,7 +16388,7 @@ void step_sound_cards() {
     ui.step_cursor = 3; // a rest: no cards
     CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::None);
     // A step held on SOUND: its SOUND row, not locks; on NOTE, locks as ever.
-    ui.step_pads = true; ui.held_step = 2;
+    ui.set_step_pads(true); ui.held_step = 2;
     CHECK(page_bindings(*project, ui, q, false)[0].kind == Binding::Kind::StepSound);
     ui.step_cards = cards_note;
     CHECK(page_bindings(*project, ui, q, false)[0].kind != Binding::Kind::StepSound);
@@ -14252,6 +16410,77 @@ void step_sound_cards() {
 
 // Covers and what an expansion holds (shell/packs.h): the real demo packs' Expansion.xml, an .xty's JSON start, the
 // picture picked, a DecentSampler preset's background, monograms.
+// TUNE's tuner (shell/pad_tuner.h): the note a hit plays from the found note, its cents, Pitch and Fine; Shift + B1's
+// Fine puts it on 0 cents, the nearest note Fine reaches (±90).
+void pad_tuner_maths() {
+    SampleRef ref;
+    PadSound pad;
+    CHECK(!pad_tuning(ref, pad).known); // not read yet
+    ref.root = root_none; ref.cents = 0;
+    CHECK(!pad_tuning(ref, pad).known);
+    ref.root = 9; ref.cents = cents_unread;
+    CHECK(!pad_tuning(ref, pad).known);
+    ref.cents = -18;
+    auto t = pad_tuning(ref, pad);
+    CHECK(t.known && t.pitch_class == 9 && t.cents == -18);
+    pad.pitch = 3; // A + 3 = C
+    t = pad_tuning(ref, pad);
+    CHECK(t.pitch_class == 0 && t.cents == -18);
+    pad.fine = 70; // -18 + 70 = 52: past half a semitone, the C# 48 cents flat
+    t = pad_tuning(ref, pad);
+    CHECK(t.pitch_class == 1 && t.cents == -48);
+    pad.pitch = 0; pad.fine = 0;
+    CHECK(tuned_fine(-18, 0) == 18);
+    CHECK(tuned_fine(30, 0) == -30);
+    CHECK(tuned_fine(-18, 70) == 18);   // 52 over: C# would need Fine 118, past 90, so A
+    CHECK(tuned_fine(-40, 80) == 40);   // 40 over: the note itself
+    CHECK(tuned_fine(45, -80) == -45);  // 35 under: the note itself
+    CHECK(tuned_fine(-45, -60) == -55); // 105 under: the note below, Fine -55
+    pad.fine = int8_t(tuned_fine(ref.cents, pad.fine));
+    t = pad_tuning(ref, pad);
+    CHECK(t.pitch_class == 9 && t.cents == 0);
+    // A take landed on its slot shows its note at once: its cents come with it. A long one's, not read yet, wait.
+    SampleRef take;
+    keep_note(take, 2, -12);
+    t = pad_tuning(take, PadSound {});
+    CHECK(t.known && t.pitch_class == 2 && t.cents == -12);
+    keep_note(take, root_unread, 0);
+    CHECK(take.root == root_unread && take.cents == cents_unread);
+    keep_note(take, root_none, 0);
+    CHECK(!pad_tuning(take, PadSound {}).known);
+    // A pad that plays a part of a take with no one note shows that part's, moved by its Pitch and Fine.
+    take.frames = 41000;
+    PadSound word;
+    word.sample = 0; word.start = 10644; word.end = 24228;
+    CHECK(!pad_tuning(take, word).known);
+    word.note = {10644, 24228, 10, 32, false};
+    t = pad_tuning(take, word);
+    CHECK(t.known && t.pitch_class == 10 && t.cents == 32);
+    word.fine = int8_t(tuned_fine(pad_note_of(take, word).cents, 0));
+    CHECK(word.fine == -32 && pad_tuning(take, word).cents == 0);
+    word.end = 24000; // moved off it: not known until it is found again
+    CHECK(!pad_tuning(take, word).known);
+    keep_note(take, 2, -12); // and over a take with a note, the part's none is none
+    word.note = {10644, 24000, root_none, cents_unread, true};
+    CHECK(!pad_tuning(take, word).known);
+}
+
+void short_names() { // issue 165: a cell always shows something of a name
+    auto in = [](size_t room) { // a character a place, the ellipsis one
+        return [room](const std::string& t) { size_t n = 0; for (unsigned char c : t) n += (c & 0xC0) != 0x80; return n <= room; };
+    };
+    CHECK(short_name("ARR-B", in(5)) == "ARR-B");
+    CHECK(short_name("CHORUS", [](const std::string& t) { return t == "Chorus"; }) == "Chorus"); // small letters are narrower
+    CHECK(short_name("PRE-CHORUS", [](const std::string& t) { return t == "Pre-Chorus"; }) == "Pre-Chorus");
+    CHECK(short_name("VERSE 2", in(6)) == "Verse2");
+    CHECK(short_name("CHORUS 1", in(6)) == "Chor\xe2\x80\xa6" "1" && short_name("CHORUS 2", in(6)) == "Chor\xe2\x80\xa6" "2");
+    CHECK(short_name("BRIDGE12", in(6)) == "Bri\xe2\x80\xa6" "12");
+    CHECK(short_name("MAIN DROP A", in(6)) == "Main\xe2\x80\xa6" "A");
+    CHECK(short_name("BREAKDOWN", in(6)) == "Break\xe2\x80\xa6");
+    CHECK(short_name("VERSE 12", in(3)) == "Ve\xe2\x80\xa6" && short_name("WWW", in(1)) == "W");
+    for (const char* name : {"A B", "--", "123456", "X-"}) for (size_t room = 1; room < 8; ++room) CHECK(!short_name(name, in(room)).empty() && in(room)(short_name(name, in(room))));
+}
+
 void expansion_covers() {
     using namespace melodee::packs;
     // Vintage Organs' MPC2 demo: <type>drum</type> on a keygroup pack, an <img> it does not ship.
@@ -14319,8 +16548,107 @@ void expansion_covers() {
     const auto next = soon_after(waiting, {{"x", Read::Xpn}, {"b", Read::Folder}, {"x", Read::Xpn}, {"y", Read::Art}});
     CHECK(paths(next) == "xbyac" && next.front().read == Read::Xpn && next[2].read == Read::Art);
     CHECK(paths(soon_after({}, {})).empty() && paths(soon_after(waiting, {})) == "abc");
+    // A folder's Shelf look and its own Folder read are two reads, not one kept and one dropped.
+    CHECK(paths(soon_after({{"p", Read::Folder}}, {{"p", Read::Shelf}})) == "pp");
+    // Any folder lists as the Expansions folder once expansions are half its rows (issue: packs kept elsewhere).
+    CHECK(shelf_by_count(1, 1) && shelf_by_count(3, 6) && !shelf_by_count(2, 5) && !shelf_by_count(0, 0));
+    {
+        namespace fs = std::filesystem;
+        const auto top = fs::temp_directory_path() / "melodee-shelf-test";
+        fs::remove_all(top);
+        fs::create_directories(top / "Organs");
+        fs::create_directories(top / "Drums");
+        fs::create_directories(top / "Loops");
+        std::ofstream(top / "Organs" / "Expansion.xml") << "<expansion><title>Organs</title></expansion>";
+        std::ofstream(top / "Drums" / "expansion.xml") << "<expansion/>";
+        std::ofstream(top / "loop.wav") << "";
+        CHECK(count_pack_folders(top.string()) == 2 && count_pack_folders((top / "Loops").string()) == 0);
+        CHECK(shelf_by_count(count_pack_folders(top.string()), 4) && !shelf_by_count(count_pack_folders(top.string()), 5));
+        fs::remove_all(top);
+    }
+    // Settings' Expansions row: by maker, one with none last (issue 105).
+    Pack akai, none;
+    akai.maker = "Akai Professional";
+    CHECK(maker_key(akai) == "akai professional" && maker_key(akai) < maker_key(none));
+    Settings settings;
+    CHECK(settings.shelf_order == 0 && settings.value_text(Settings::ShelfOrder) == "Track type");
+    settings.step(Settings::ShelfOrder, 1);
+    CHECK(settings.value_text(Settings::ShelfOrder) == "Name");
 }
 
+
+// Issue 90: a project's samples copied into "<name> Samples" beside it, the file naming the copies; a copy found there
+// once the project moved; the open project's copies named where a rename took them.
+void project_sample_copies() {
+    namespace fs = std::filesystem;
+    const auto top = fs::temp_directory_path() / "melodee-collect-test";
+    fs::remove_all(top);
+    fs::create_directories(top / "Packs" / "A");
+    fs::create_directories(top / "Packs" / "B");
+    const std::string project_path = (top / "Song.mldp").string();
+    CHECK(project_samples_folder(project_path) == (top / "Song Samples").string());
+    Project project;
+    auto set = [&](unsigned slot, const std::string& path) { std::snprintf(project.samples.edit(slot).path, sizeof(SampleRef::path), "%s", path.c_str()); };
+    const std::string kick_a = (top / "Packs" / "A" / "Kick.wav").string(), kick_b = (top / "Packs" / "B" / "kick.wav").string();
+    set(0, kick_a);
+    set(1, kick_b);                           // another file of that name, in another case: numbered
+    set(2, kick_a);                           // the same file again: the same copy
+    set(3, "/card/Keys/Piano.sfz");           // an instrument stays where it is
+    set(4, (top / "Packs" / "A" / "Snare.wav").string()); // still being written: stays
+    set(5, (top / "Song Samples" / "Hat.wav").string());  // the project's own copy keeps its name
+    set(6, (top / "Packs" / "B" / "Hat.wav").string());   // so a file of that name from elsewhere is numbered
+    const auto plan = plan_collect(project, project_path, [](unsigned slot) { return slot == 4; });
+    auto to = [&](unsigned slot) { for (const auto& c : plan) if (c.slot == slot) return c.to; return std::string("-"); };
+    const fs::path folder = top / "Song Samples";
+    CHECK(plan.size() == 5);
+    CHECK(to(0) == (folder / "Kick.wav").string() && to(1) == (folder / "kick 2.wav").string() && to(2) == to(0));
+    CHECK(to(3) == "-" && to(4) == "-");
+    CHECK(to(5) == (folder / "Hat.wav").string() && to(6) == (folder / "Hat 2.wav").string());
+    // The file is written naming the copies; the open project plays on from the files it has.
+    name_copies(project, plan);
+    CHECK(std::string(project.samples[1].path) == to(1));
+    name_copies(project, plan, true);
+    CHECK(std::string(project.samples[1].path) == kick_b && std::string(project.samples[5].path) == to(5));
+    // Opened after it moved with its folder: a sample not where the file names it is played from its own folder.
+    fs::create_directories(top / "Moved" / "Song Samples");
+    std::ofstream(top / "Moved" / "Song Samples" / "Kick.wav") << "RIFF";
+    Project opened;
+    std::snprintf(opened.samples.edit(0).path, sizeof(SampleRef::path), "%s", to(0).c_str());
+    std::snprintf(opened.samples.edit(1).path, sizeof(SampleRef::path), "%s", to(1).c_str()); // no copy anywhere: stays
+    CHECK(samples_in_project_now(opened, (top / "Moved" / "Song.mldp").string()));
+    CHECK(std::string(opened.samples[0].path) == (top / "Moved" / "Song Samples" / "Kick.wav").string());
+    CHECK(std::string(opened.samples[1].path) == to(1));
+    // Renamed while open: its copies named in the folder's new place, a file elsewhere left as it is.
+    set(7, to(0));
+    samples_follow_project(project, project_path, (top / "Tune.mldp").string());
+    CHECK(std::string(project.samples[7].path) == (top / "Tune Samples" / "Kick.wav").string() && std::string(project.samples[0].path) == kick_a);
+    // Only a folder Melodee made counts as its own.
+    CHECK(!samples_folder_made((top / "Moved" / "Song Samples").string()));
+    std::ofstream(top / "Moved" / "Song Samples" / samples_folder_mark);
+    CHECK(samples_folder_made((top / "Moved" / "Song Samples").string()));
+    // Moved before the project kept copies: looked for on the card by name; the folder names nearest the old place
+    // win, a dot folder is not looked in, a name found nowhere stays missing.
+    fs::create_directories(top / "Card" / "User" / "A");
+    fs::create_directories(top / "Card" / "Other");
+    fs::create_directories(top / "Card" / ".Trashes");
+    std::ofstream(top / "Card" / "Other" / "Kick.wav") << "RIFF";
+    std::ofstream(top / "Card" / "User" / "A" / "KICK.wav") << "RIFF";
+    std::ofstream(top / "Card" / ".Trashes" / "Snare.wav") << "RIFF";
+    Project old_one;
+    const std::string gone_kick = (top / "Card" / "Packs" / "A" / "Kick.wav").string(), gone_snare = (top / "Card" / "Packs" / "Snare.wav").string();
+    std::snprintf(old_one.samples.edit(0).path, sizeof(SampleRef::path), "%s", gone_kick.c_str());
+    std::snprintf(old_one.samples.edit(1).path, sizeof(SampleRef::path), "%s", gone_snare.c_str());
+    std::snprintf(old_one.samples.edit(2).path, sizeof(SampleRef::path), "%s", gone_kick.c_str());
+    std::snprintf(old_one.samples.edit(3).path, sizeof(SampleRef::path), "%s", "/gone/Strings.sfz"); // an instrument: not asked
+    const auto missing = missing_samples(old_one);
+    CHECK(missing.size() == 2 && missing[0] == gone_kick && missing[1] == gone_snare);
+    const auto found = find_moved_samples((top / "Card").string(), missing);
+    CHECK(found.size() == 1 && found[0].from == gone_kick && found[0].to == (top / "Card" / "User" / "A" / "KICK.wav").string());
+    std::atomic<bool> stop {true};
+    CHECK(find_moved_samples((top / "Card").string(), missing, &stop).empty());
+    fs::remove_all(top);
+    std::puts("project sample copies ok");
+}
 
 // The stock app's sequencer cards (app_profile stock_sequencer, shell/stock_seq.h): Sequence mode's K1-K3 and their Shift
 // row, Step Edit's velocity, Time Correct's Q, Shift and Swing, each at the stock app's CC mapping; Step Edit's fader.
@@ -14365,8 +16693,87 @@ void stock_sequencer_cards() {
     std::puts("stock sequencer cards ok");
 }
 
+// N9-A: a notice is a glyph and up to three words. A word is a run with a letter or digit in it: the dot, slash, plus,
+// minus and arrows between words are not words, and a name is one word however many it has (notice_name). The marks
+// are gone from the text kept, so the stock profile and Purist read plain words.
+void notice_form() {
+    CHECK(notice_words("B01 \xc2\xb7 3 cuts") == 3 && notice_words("A06-A16 down one") == 3);
+    CHECK(notice_words("Scenes off") == 2 && notice_words("128 max") == 2 && notice_words("") == 0);
+    CHECK(notice_words("Octave +1") == 2 && notice_words("+ \xe2\x88\x92 / \xe2\x86\x92") == 0); // + minus / arrow
+    CHECK(notice_words("T1 off in SEQ 2") == 5);
+    CHECK(notice_words(notice_name("Break 5 long") + " deleted") == 2);
+    UiState u;
+    put_notice(u, ui::Icon::Trash, notice_name("Break 5") + " point", 7);
+    CHECK(std::string(u.notice) == "Break 5 point" && u.notice_words == 2 && u.notice_icon == ui::Icon::Trash);
+    CHECK(u.notice_at == 7 && u.notice_undo == UiState::NoticeUndo::None);
+    std::puts("notice form ok");
+}
+
+// Seq Record while a launch waits (a new take on the next bar, shell/launch_place.h): a hit before the launched pattern
+// takes over lands as far before its top, in its last bar, not where the old pattern played; Seq + Stop's notice
+// names the track alone (N9-A).
+void take_before_launch() {
+    const uint32_t bar = 4 * ticks_per_quarter, length = 4 * bar;
+    // Bar 2 of a 4-bar pattern, a beat before the bar line the take starts on: the take's last bar, a beat from its end.
+    const uint32_t takeover = 2 * bar, heard = takeover - ticks_per_quarter;
+    CHECK(before_launch(heard, takeover, 1, 1) == -int(ticks_per_quarter));
+    CHECK(wrap_tick(before_launch(heard, takeover, 1, 1), length) == length - ticks_per_quarter);
+    CHECK(before_launch(takeover, takeover, 1, 1) == 0 && before_launch(takeover + 5, takeover, 1, 1) == 0); // taken over
+    CHECK(before_launch(heard, takeover, 2, 1) == -int(2 * ticks_per_quarter)); // x2: written ticks are twice the played
+    CHECK(before_launch(heard, takeover, 1, 2) == -int(ticks_per_quarter / 2));
+    // A kit lane of 3 beats: the hit a beat before the top is a beat before the lane's loop end.
+    CHECK(lane_tick(before_launch(heard, takeover, 1, 1), 0, length, 3 * ticks_per_quarter) == 2 * ticks_per_quarter);
+    CHECK(track_off_notice(0, true) == "T1 off" && track_off_notice(15, false) == "T16 on"); // N9-A: no sequence named
+    std::puts("take before launch ok");
+}
+
+// A chain of sequences (shell/chain_jobs.cpp sequence_chain_tick): the next sequence is launched for the bar line in
+// the last bar of the one playing, read from EngineHost::ticks() between audio blocks, as the UI thread reads it. A
+// read on the bar line before the audio thread has played it is not in the last bar yet: the launch must not take
+// that bar line (4-bar drums cut to 3 bars, then 1).
+void sequence_chain_bar_line() {
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    project->tempo = 1000;
+    project->tracks[0].engine = EngineKind::Sampler;
+    const uint32_t bar = 4 * ticks_per_quarter, length = 4 * bar;
+    bank->at[0][0].length = length;
+    bank->at[0][0].events.push_back(Event {});
+    auto host = std::make_unique<EngineHost>();
+    host->load(*project, *bank);
+    host->send({Command::Type::Play});
+    std::vector<int32_t> buffer(256);
+    uint32_t chain_from = 0, last_start = 0;
+    unsigned launches = 0, restarts = 0, off_pass = 0, read_on_line = 0;
+    for (unsigned b = 0; b < 120000; ++b) { // 144 bars: 36 sequences of 4 bars
+        host->render(buffer.data(), 128, 1);
+        const uint32_t ticks = host->ticks();
+        read_on_line += ticks % bar == 0;
+        const uint32_t end = chain_from + length;
+        if (sequence_chain_due(ticks, end, bar)) {
+            host->send({Command::Type::Pattern, 0, uint8_t(LaunchAt::NextBar), 0, 0});
+            chain_from = end;
+            ++launches;
+        }
+        if (const uint32_t start = host->start_of(0); start != last_start) {
+            ++restarts;
+            off_pass += (start - last_start) % length != 0 || start % bar != 0;
+            last_start = start;
+        }
+    }
+    CHECK(read_on_line > 0); // the reads met bar lines still to be played
+    CHECK(launches >= 32 && restarts + 1 >= launches && off_pass == 0);
+    CHECK(!sequence_chain_due(3 * bar, 4 * bar, bar) && sequence_chain_due(3 * bar + 1, 4 * bar, bar));
+}
+
 int main() {
+    take_before_launch();
+    notice_form();
+    sequence_chain_bar_line();
+    pad_tuner_maths();
+    short_names();
     expansion_covers();
+    project_sample_copies();
     stock_sequencer_cards();
     step_sound_cards();
     browse_trim_sheet();
@@ -14378,6 +16785,9 @@ int main() {
     direct_monitoring();
     usb_volume();
     controls_audit();
+    key_marks();
+    seq_key_row();
+    console_cycle_key();
     usage_log();
     free_length();
     spare_steps();
@@ -14389,6 +16799,7 @@ int main() {
     scenes_p5();
     sequence_links();
     song_steps_mpc();
+    song_parts();
     jam_capture();
     jam_list();
     banks_f1();
@@ -14413,6 +16824,7 @@ int main() {
     nam_page();
     card_plugin_paths();
     card_paths_moved();
+    places_off_the_card();
     qlink_pages();
     plugin_json();
     xpl_presets();
@@ -14434,6 +16846,7 @@ int main() {
     roll();
     roll_marks();
     roll_marks_velocity_shift();
+    waveform_follows_normalize();
     roll_opens_on_notes();
     roll_levels();
     stage();

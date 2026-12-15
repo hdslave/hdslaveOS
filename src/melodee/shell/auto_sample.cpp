@@ -77,26 +77,26 @@ void Context::autosample(unsigned track, const AutoSampleSettings& settings, boo
     // A plug-in track's plug-in, or a MIDI track's instrument outside: played over its MIDI, heard at its INPUT.
     const bool outside = tr.engine == EngineKind::Midi;
     if (tr.engine != EngineKind::Plugin && !outside) {
-        notice("Auto sample: plug-in and MIDI tracks");
+        notice(ui::Icon::Ban, "Plug-in or MIDI");
         printer->note("autosample: track " + std::to_string(t + 1) + " is not a plug-in or MIDI track");
         return;
     }
-    if (deep(t)) { notice("Track " + std::to_string(t + 1) + " is deep frozen"); return; }
-    if (printer->busy()) { notice("A print is under way"); printer->note("busy: a print is under way"); return; }
-    if (settings.low > settings.high) { notice("LOW is above HIGH"); return; }
+    if (deep(t)) { notice(ui::Icon::DeepSnow, "Deep frozen"); return; }
+    if (printer->busy()) { notice(ui::Icon::Ban, "Print busy"); printer->note("busy: a print is under way"); return; }
+    if (settings.low > settings.high) { notice(ui::Icon::Ban, "LOW above HIGH"); return; }
     if (!outside && plugin_status(*this, t) != PluginStatus::Ready) { // as the sheet's check waits for (autosample_tick())
-        notice("The plug-in is still opening");
+        notice(ui::Icon::Plug, "Plug-in opening");
         printer->note("autosample: track " + std::to_string(t + 1) + "'s plug-in is not open yet");
         return;
     }
     InputSource source = InputSource::Rear;
     if (outside) {
-        if (!midi_input(tr, source)) { notice("Auto sample: pick the INPUT"); printer->note("autosample: track " + std::to_string(t + 1) + " has no input"); return; }
-        if ((ui.midi_in_use >> t) & 1) { notice("The INPUT is in use"); return; }
-        if (host_recording()) { notice("A take is under way"); return; }
+        if (!midi_input(tr, source)) { notice(ui::Icon::Ban, "No INPUT"); printer->note("autosample: track " + std::to_string(t + 1) + " has no input"); return; }
+        if ((ui.midi_in_use >> t) & 1) { notice(ui::Icon::Jack, "INPUT in use"); return; }
+        if (host_recording()) { notice(ui::Icon::Rec, "Take running"); return; }
     }
     const std::string root = library ? library->root() : std::string();
-    if (root.empty()) { notice("No card"); return; }
+    if (root.empty()) { notice(ui::Icon::Card, "No card"); return; }
     // Samples/Keygroups/<name>/, a number after the name when one is there already.
     const fs::path top = fs::path(root) / "Keygroups";
     const std::string base = autosample_name(t);
@@ -123,13 +123,13 @@ void Context::autosample(unsigned track, const AutoSampleSettings& settings, boo
         autosample_source = int8_t(source);
         host.send({Command::Type::RecordSource, uint8_t(source), 0, 0, 0});
     }
-    if (!printer->start(std::move(job))) { notice("A print is under way"); return; }
+    if (!printer->start(std::move(job))) { notice(ui::Icon::Ban, "Print busy"); return; }
     autosample_outside = outside;
     autosample_playing_told = false;
     autosample_track = int8_t(t);
     auto_last = settings;
     auto_last.found = {}; // heard again for the next sheet
-    notice("Sampling " + name);
+    // the header's job pill shows it while it runs (Context::job_tick)
 }
 
 bool Context::autosample_check(unsigned track, const AutoSampleSettings& settings) {
@@ -186,7 +186,7 @@ void Context::autosample_tick() {
             const PluginStatus status = plugin_status(*this, t);
             if (status == PluginStatus::Failed || status == PluginStatus::Crashed) {
                 sheet.check_wanted = sheet.checking = false;
-                notice("Check: the plug-in is not open");
+                notice(ui::Icon::PlugBroken, "Plug-in not open");
             } else if (status == PluginStatus::Ready && !printer->busy()) {
                 sheet.check_wanted = false;
                 sheet.error[0] = 0; sheet.error_key = -1;
@@ -202,12 +202,12 @@ void Context::autosample_tick() {
         const bool shown = sheet.sampling && sheet.track == r.track;
         if (shown) sheet.sampling = false;
         if (!r.error.empty()) {
-            if (r.error == "stopped") notice("Auto sample called off");
+            if (r.error == "stopped") notice(ui::Icon::Stop, "Sampling called off");
             else if (shown) keep_error(sheet, r.error, r.key); // the whole run for nothing: kept on the sheet, not a moment's notice
-            else notice("Auto sample: " + r.error.substr(0, r.error.find(':')));
+            else notice(ui::Icon::Warn, "Auto sample failed"); // r.error: in the print log
             continue; // the sheet stays, to try again
         }
-        if (r.project_path != project_path) { notice("Saved Keygroups/" + r.name); continue; } // another project's
+        if (r.project_path != project_path) { notice(ui::Icon::Save, notice_name(r.name)); continue; } // another project's: saved in Keygroups/<name>/ only
         const bool watching = shown && ui.page == PageId::AutoSample;
         if (watching) back();
         const int before = first_empty_track();
@@ -227,7 +227,7 @@ void Context::autosample_landed(const AutoSampleResult& r) {
     const unsigned from = r.track % track_count;
     const int target = first_empty_track();
     const std::string short_name = r.name; // Keygroups/<name>/
-    if (target < 0) { notice("Saved Keygroups/" + short_name + ", no empty track"); return; }
+    if (target < 0) { notice(ui::Icon::Save, notice_name(short_name) + " \xc2\xb7 no track"); return; } // saved in Keygroups/<name>/, on no track
     const unsigned t = unsigned(target);
     const Track source = project.tracks[from];
     Edit edit = begin_edit("Auto sample", t, -1, true);
@@ -235,7 +235,7 @@ void Context::autosample_landed(const AutoSampleResult& r) {
     edit.track_before = std::make_unique<TrackState>(track_state(*this, t));
     load_sound(t, EngineKind::Keygroup, 0);
     int slot = sample_slot(r.program, r.name.substr(0, sizeof(SampleRef::name) - 1));
-    if (slot < 0) { restore_track(*this, t, *edit.track_before); notice("Samples full"); return; }
+    if (slot < 0) { restore_track(*this, t, *edit.track_before); notice(ui::Icon::Wav, "Samples full"); return; }
     TrackState after = track_state(*this, t);
     Track& made = after.track;
     made.set_name(r.name.c_str());
@@ -280,9 +280,7 @@ void Context::autosample_landed(const AutoSampleResult& r) {
     edit.track_after = std::make_unique<TrackState>(after);
     edits.push(std::move(edit));
     dirty = true;
-    std::string said = "Track " + std::to_string(t + 1) + ": " + r.name;
-    if (r.loops) said += ", " + std::to_string(r.loops) + " loops";
-    notice(said);
+    notice(ui::Icon::Check, "T" + std::to_string(t + 1) + " \xc2\xb7 " + notice_name(r.name));
 }
 
 // ---- the AUTO SAMPLE sheet
@@ -290,7 +288,7 @@ void Context::autosample_landed(const AutoSampleResult& r) {
 void Context::open_auto_sheet() {
     const unsigned t = ui.track % track_count;
     const EngineKind engine = project.tracks[t].engine;
-    if (engine != EngineKind::Plugin && engine != EngineKind::Midi) { notice("Auto sample: plug-in and MIDI tracks"); return; }
+    if (engine != EngineKind::Plugin && engine != EngineKind::Midi) { notice(ui::Icon::Ban, "Plug-in or MIDI"); return; }
     auto& sheet = ui.auto_sheet;
     if (!(sheet.sampling && sheet.track == t)) { // one under way comes back as it is
         const uint8_t row = sheet.row;
@@ -315,8 +313,8 @@ void Context::auto_sheet_go() {
     auto& sheet = ui.auto_sheet;
     if (sheet.sampling || sheet.checking) return;
     const EngineKind engine = project.tracks[sheet.track % track_count].engine;
-    if (engine != EngineKind::Plugin && engine != EngineKind::Midi) { notice("Auto sample: plug-in and MIDI tracks"); return; }
-    if (first_empty_track() < 0) notice("No empty track: the program is only saved");
+    if (engine != EngineKind::Plugin && engine != EngineKind::Midi) { notice(ui::Icon::Ban, "Plug-in or MIDI"); return; }
+    if (first_empty_track() < 0) notice(ui::Icon::Ban, "No empty track"); // the program is only saved
     sheet.error[0] = 0; sheet.error_key = -1;
     autosample(sheet.track, sheet.settings);
     sheet.sampling = autosample_track == int8_t(sheet.track);

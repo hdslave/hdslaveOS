@@ -21,17 +21,24 @@ struct SoftKeys {
     uint8_t lit = 0;                    // toggles side by side: each key that is on, a bit each (B1 1, B2 2, B3 4)
     juce::Colour accent = colour::text; // the bar's colour, usually the track's
     std::array<KeyIcon, 3> icons {};
-    // Stage: a button with a cycle of pages shows a dot for each under its label, the page in view lit.
+    // Stage: a button with a cycle of pages shows a dot for each under its label, the page in view
+    // a wider one; dot_at no_dot (shell/key_marks.h): none of the key's pages is in view.
     std::array<uint8_t, 3> dots {}, dot_at {};
     // Any glyph before a label (a key's icon wins), and toggles: a key in `toggles` (a bit each, as `lit`)
     // names a thing that is on or off and carries an LED after its label, lit while its `lit` bit is set,
-    // instead of ON / OFF words. A toggle gets no bar at the top.
+    // instead of ON / OFF words. A toggle gets no bar at the top, unless it is the page's own key.
     std::array<Icon, 3> glyphs {};
     std::array<Icon, 3> after {};       // a glyph after a label: the chain next along, "SENDS >"
     uint8_t toggles = 0;
     std::array<juce::Colour, 3> leds {colour::play, colour::play, colour::play};
     // A key whose label and glyph are drawn in this colour (a destructive verb in REC); transparent: the usual.
     std::array<juce::Colour, 3> tints {};
+    // The marks' bits, a key each as `lit`.
+    uint8_t bright = 0;      // a bright label without a bar: the key a Push would press
+    uint8_t same_name = 0;   // in a Shift row: a Shift job under the page's own word (TUNE)
+    uint8_t shift = 0;       // keys with a Shift job: the Shift arrow after the label (pages/common.h key_rows)
+    bool shift_held = false; // Shift is held: the arrow filled, in `accent`
+    SoftKeys with_bright(int key) const { SoftKeys row = *this; row.bright = uint8_t(1u << key); return row; } // the row with `key` (B1 0) bright
 };
 void soft_keys(Paint& p, const SoftKeys& keys);
 
@@ -52,7 +59,8 @@ struct HeaderItem {
     Icon icon = Icon::None;            // Pill, Chip: a glyph before the text (or alone)
     bool spare = false;                // a page's item that is left out when a long name leaves it no room
     juce::String shorter {};           // Pill: what it says when the row is still too long with the spare ones out
-    bool wraps = false;                // Chip, last on the left (a notice): see Header
+    juce::String then {};              // Chip: a second part beside it, a play glyph and this on `then_colour`
+    juce::Colour then_colour {};       // (the editors' pattern and the one heard while a launch waits, step 10)
 };
 inline HeaderItem pill(juce::String text, juce::Colour c = colour::mid) { return {HeaderItem::Kind::Pill, text, c, 0, {}}; }
 inline HeaderItem chip(juce::String text, juce::Colour c) { return {HeaderItem::Kind::Chip, text, c, 0, {}}; }
@@ -68,9 +76,8 @@ inline HeaderItem track_tag(int track, juce::String engine, juce::String name, j
 // triangle, a stop square, the red dot while recording, a red ring while
 // armed), tempo, at most two state chips, and on the right the track, which
 // gives up its engine name, then its sound name, but never its number.
-// A last chip that `wraps` and still does not fit takes the room of the
-// transport sign and the tempo, then breaks onto up to three lines, the chip
-// growing down over the top of the picture: its text is always shown in full.
+// Nothing is cut: a row that still does not fit is reported to the preview's
+// text audit (a notice is a glyph and one to three words: shell/notice.h).
 struct Header {
     bool playing = false, recording = false, armed = false;
     juce::String bpm = "120";
@@ -78,5 +85,8 @@ struct Header {
     unsigned lead = 0; // how many of `left` come first on every page (states, the pads chip): a page's own follow
 };
 void header(Paint& p, const Header& h);
+// The room the row has left for the text of one more pill, the track tag down to its number: what a page shortens a
+// name to for the pill's `shorter`.
+float header_room(Paint& p, const Header& h);
 
 } // namespace melodee::ui

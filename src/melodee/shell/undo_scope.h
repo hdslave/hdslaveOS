@@ -35,8 +35,9 @@ struct UndoScope {
     bool operator!=(const UndoScope& o) const { return !(*this == o); }
 };
 
-// What a card's value is part of; None for what is not kept (the click level, patterns' length, a page's cursor ...).
-// The note cards (Steps and Roll's length, velocity, chance; Step Edit's event length and velocity): the pattern.
+// What a card's value is part of; None for what is not kept (the click level, the project's swing, a page's cursor ...).
+// The note cards (Steps and Roll's length, velocity, chance; Step Edit's event length and velocity), the pattern's
+// length and Q, and an audio track's take (Stage's CLIP, FADES, WARP): the pattern.
 UndoScope binding_scope(const Project& project, const UiState& ui, const Binding& binding);
 // What a press of `button` (or a pad, `pad` true) changes on the page in view: Loop, Shift + Loop and
 // Shift + Chop the last kit pad on any page; else by page (Song the song, Mix and Sends the mix, the chain
@@ -51,8 +52,8 @@ std::string scope_name(const Project& project, const UiState& ui, const UndoScop
 // Freeze plan F2c: whether a change in `scope` changes what a frozen track's prints are made of: its sound, a kit pad,
 // a frozen pattern, its chain (Post FX prints) or a kit pad's effects. The mix, the master and the song stay live.
 bool print_covers(const std::array<TrackFreeze, track_count>& freeze, const UndoScope& scope);
-// What a card's value is part of for a freeze: binding_scope(), and the pattern's values no undo keeps (its length, Q,
-// swing), the track's speed, Stage's sound, the arp and chords, which a print holds too. Not a plug-in's values: they
+// What a card's value is part of for a freeze: binding_scope(), and what no undo keeps that a print holds too: the
+// project's swing, Time Correct's, the track's speed, Stage's sound, the arp and chords. Not a plug-in's values: they
 // are part of the prints of the tracks the plug-in plays on (plugin_scope), whichever track is in hand.
 UndoScope freeze_scope(const Project& project, const UiState& ui, const Binding& binding);
 // What of track `track` plug-in `entry` plays in: its sound (the track's instrument), or its chain (an effect on it,

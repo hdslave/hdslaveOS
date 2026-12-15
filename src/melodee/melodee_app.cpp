@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/melodee_app.h"
+#include "melodee/shell/card_paths.h"
+#include "melodee/console/frame.h"
+#include "melodee/console/words.h"
 #include "melodee/crash_log.h"
 #include "drivers/card_share.h"
 #include "drivers/direct_monitor.h"
@@ -13,7 +16,11 @@
 #include "melodee/shell/stock_song.h"
 #include "melodee/shell/track_colours.h"
 #include "melodee/shell/update.h"
+#include "melodee/shell/screen_view.h"
+#include "melodee/shell/voice.h"
 #include "melodee/pages/page.h"
+#include "melodee/move_screens/common.h"
+#include "melodee/move_screens/move_screens.h"
 #include "melodee/ui/paint.h"
 #include <spawn.h>
 #include <sys/wait.h>
@@ -24,6 +31,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <filesystem>
+#include <iostream>
 #include <fstream>
 #include <sched.h>
 #include <sstream>
@@ -72,7 +80,11 @@ MelodeeApp::MelodeeApp()
     shell.set_input(&input_route);
     if (melodee::stock_flex_beat()) host.use_stock_flex(); // before the first block: it makes the shapes' history
     if (melodee::stock_pad_sound()) host.use_stock_pads(); // before the first block: its filters' tables
-    if (melodee::stock_comp()) host.use_stock_comp(); // before the first block: its makeup's ring
+    if (melodee::stock_comp()) { // the master's end as the stock app's
+        host.use_stock_comp(); // before the first block: its makeup's ring
+        host.use_stock_output(); // no soft knee from -1 dBFS before the converter
+    }
+    if (melodee::stock_pad_fx()) host.use_stock_pad_fx(); // before the first block: its delay lines
     if (melodee::stock_sequencer()) { // the stock app's Note Repeat, metronome and RT Swing (shell/stock_seq.h), before the first block
         host.use_stock_repeat();
         host.use_stock_click();
@@ -141,6 +153,7 @@ void MelodeeApp::keep_rest_off() {
 void MelodeeApp::audio_opened(const AudioFormat& format) {
     host.set_audio_format(format.rate, format.latency_frames());
     input_route.set_device_rate(format.rate);
+    host_out.set_device_rate(format.rate);
 }
 
 uint32_t MelodeeApp::now_ms() const {
@@ -157,6 +170,25 @@ void MelodeeApp::render(const AudioBlock& input, AudioBlock& output) {
     host.set_usb_submixes(shell.usb_submixes_on());
     host.render(output.data(), audio_frames, shell.volume(), input.data(), &stem_block.track[0][0], input_route.usb_block(audio_frames),
                 usb_full ? usb_block.data() : nullptr);
+    // The USB DEVICE page (a device on the port while it is a USB host): the main mix, after MAIN VOLUME, to the device
+    // at OUT LEVEL when OUT TO is it or Both; the jacks go quiet when it is the device alone and the device plays.
+    input_route.set_host_gain(shell.usb_dev_in_gain());
+    if (host_out_live.load(std::memory_order_acquire)) {
+        const unsigned out_to = shell.usb_dev_out();
+        if (out_to != 0) {
+            const float gain = shell.usb_dev_out_gain();
+            int32_t top = 0;
+            for (size_t i = 0; i < output.size(); ++i) {
+                float v = std::clamp(float(output[i]) * gain, -2147483520.0f, 2147483520.0f);
+                host_out_block[i] = int32_t(v);
+                top = std::max(top, host_out_block[i] == INT32_MIN ? INT32_MAX : std::abs(host_out_block[i]));
+            }
+            host_out.push(host_out_block.data(), audio_frames);
+            float peak = float(top) / 2147483648.0f;
+            if (peak > host_out_peak.load(std::memory_order_relaxed)) host_out_peak.store(peak, std::memory_order_relaxed);
+        }
+        if (out_to == 1 && host_out.state() == UsbStreamState::Running) output.fill(0);
+    }
     // Settings' USB-C in Direct: what a computer plays goes straight to the jacks, dry, while something here would
     // have played it, at the level it would have (before its effects), the direct level and the main volume, eased
     // (base's drivers/direct_monitor.h).
@@ -175,6 +207,32 @@ void MelodeeApp::surface(const SurfaceEvent& event) {
     shell.surface(event, now_ms());
 }
 
+void MelodeeApp::gamepad(const GamepadEvent& event) {
+    // A remote tool's prompt owns the controls while it is shown; a key during the boot animation fades it out.
+    if (session().prompting.load() && event.kind == GamepadEvent::Kind::Key) return;
+    if (event.kind == GamepadEvent::Kind::Key && event.down) boot_skip.store(true, std::memory_order_relaxed);
+    touched.store(now_ms(), std::memory_order_relaxed); // the screensaver goes, or waits
+    console.gamepad(event, now_ms());
+}
+
+void MelodeeApp::move_input(const MoveInput& event) {
+    // As gamepad(): a remote tool's prompt owns the controls, a press fades the boot animation out.
+    const bool press = event.down && (event.kind == MoveInput::Kind::Pad || event.kind == MoveInput::Kind::Button ||
+                                      event.kind == MoveInput::Kind::Step);
+    if (session().prompting.load() && (press || event.kind == MoveInput::Kind::Button)) return;
+    if (press) boot_skip.store(true, std::memory_order_relaxed);
+    touched.store(now_ms(), std::memory_order_relaxed); // the screensaver goes, or waits
+    move_layer.input(event, now_ms());
+}
+
+// The Move's pads in the cycle that read them (melodee/move/direct_pads.cpp): a plain note sounds in this block. Not
+// while a remote tool's prompt owns the controls (move_input() drops the press then).
+void MelodeeApp::move_now(const MoveInput& event) {
+    move_now_seen.fetch_add(1, std::memory_order_relaxed);
+    if (session().prompting.load(std::memory_order_relaxed)) return;
+    move_layer.hand(event, host);
+}
+
 void MelodeeApp::midi(const MidiPortInfo& port, const MidiPacket& packet) {
     if (packet.size && packet.bytes[0] < 0xF8) touched.store(now_ms(), std::memory_order_relaxed); // notes, not the clock
     shell.midi(port, packet, now_ms());
@@ -190,6 +248,13 @@ void MelodeeApp::midi_output(MidiOutput& out, Clock::time_point now) {
         shell.midi(port, injected.packet, now_ms());
     }
     if (panic_asked.exchange(false)) shell.midi_panic(now_ms());
+    if (auto done = melodee::UsbHost::Answer(usb_host_done.exchange(0))) shell.usb_host_answer(done, now_ms());
+    if (unsigned serial = machine.usb_cards_serial.load(std::memory_order_acquire); serial != usb_cards_seen) { // the USB DEVICE page's list
+        usb_cards_seen = serial;
+        std::vector<std::string> names;
+        { std::lock_guard<std::mutex> lock(machine.usb_lock); names = machine.usb_cards; }
+        shell.usb_cards(names, now_ms());
+    }
     shell.midi_output(out, now, now_ms());
 }
 
@@ -271,11 +336,27 @@ void MelodeeApp::lights(SurfaceLights& lights, Clock::time_point) {
         send(button & 0x7f, true); send(button & 0x7f, false);
         if (shifted) send(uint8_t(SurfaceButton::Shift), false);
     }
+    if (console_home.load(std::memory_order_relaxed) && console.home(now_ms())) console_home.store(false, std::memory_order_relaxed); // the Brick starts on Step Edit (D7)
+    console.tick(now_ms()); // held keys repeat, held sticks scroll
+    move_layer.tick(now_ms()); // the Move's holds that came due
     shell.lights(lights, now_ms());
 }
 
+void MelodeeApp::move_lights(MoveLights& lights, Clock::time_point) { move_layer.lights(lights, now_ms()); }
+
 std::string MelodeeApp::command(const std::string& action, const std::string& argument, Hardware&) {
     // USB-C in now, as UsbAudioInput::json(), and the round trip from a Note On played by hand to its sound back on it.
+    if (action == "melodee-console") { // the right stick's gesture (D4): circling, or pushed and held
+        if (argument == "circle" || argument == "hold")
+            console.set_gesture(argument == "hold" ? melodee::console::Gesture::Hold : melodee::console::Gesture::Circle);
+        else if (!argument.empty()) return "ERR use melodee-console [circle|hold]";
+        const auto v = console.view();
+        static const char* const zones[] {"soft", "picture", "cards"};
+        return std::string("OK melodee-console layer=") + (v.layer == melodee::console::Layer::Live ? "live" : "nav") + " zone=" +
+               zones[unsigned(v.zone) % 3] + " soft=" + std::to_string(v.soft + 1) + " card=" + std::to_string(v.card + 1) +
+               " actions=" + std::to_string(int(v.actions)) + " gesture=" + (v.gesture == melodee::console::Gesture::Hold ? "hold" : "circle") +
+               " home=" + std::to_string(int(console_home.load(std::memory_order_relaxed)));
+    }
     if (action == "melodee-usb-input") { // and direct monitoring's counters (base's drivers/direct_monitor.h)
         const auto& d = direct_monitor();
         return "OK " + input_route.usb_json() + " loop=" + input_route.loop_json() + " direct={\"on\":" + std::to_string(int(d.on())) +
@@ -380,7 +461,7 @@ std::string MelodeeApp::command(const std::string& action, const std::string& ar
                         int n = std::atoi(one.c_str());
                         if (n >= 1 && n <= int(melodee::pattern_count)) p = n - 1;
                     }
-                    if (p < 0) return "ERR " + action + ": no pattern " + one;
+                    if (p < 0) return "ERR " + action + ": no clip " + one;
                     ask.patterns[unsigned(p) / 64] |= uint64_t(1) << (unsigned(p) % 64);
                 }
             }
@@ -396,6 +477,13 @@ std::string MelodeeApp::command(const std::string& action, const std::string& ar
     if (action == "melodee-midi" && argument == "panic") { // MIDI Config's MIDI Panic (docs/MIDI_TRACKS.md)
         panic_asked.store(true);
         return "OK melodee-midi panic";
+    }
+    if (action == "melodee-usb-host") { // melodee-usb-host status|on|off: the USB-C port a USB host or a device
+        if (argument.empty() || argument == "status") return shell.context().usb_host_status();
+        if (argument != "on" && argument != "off")
+            return "ERR melodee-usb-host status|on|off";
+        shell.context().usb_port().want(argument == "on"); // switched on the service thread; the row follows its answer
+        return "OK melodee-usb-host " + argument + " asked";
     }
     if (action == "melodee-midi") { // melodee-midi [usb] 90 3c 64
         RemoteMidi m;
@@ -483,11 +571,80 @@ std::string MelodeeApp::command(const std::string& action, const std::string& ar
 }
 
 void MelodeeApp::draw(juce::Graphics& g) {
+    const DisplayCanvas& canvas = session().canvas;
+    if (canvas.screen_only()) { draw_screen(g); return; } // the MPC
+    if (canvas.smaller()) { // Ableton Move's 128 x 64, one colour: its own drawings (melodee/move_screens/)
+        const uint32_t now = now_ms();
+        const Shows shows = prepare_screen(now);
+        if (shows == Shows::Boot) melodee::move_screens::draw_boot(move_frame, now);
+        else if (shows == Shows::Saver) move_frame.clear();
+        else melodee::move_screens::draw(move_frame, *frame);
+        move_frame.paint(g);
+        return;
+    }
+    // A larger panel (the Brick): the screen at its place, the console's hint bar and margins round it, redrawn at
+    // the panel's scale only where the frame changed (console/frame.h). The runtime keeps the image between frames;
+    // another frame presented since this one's last (the remote prompt) needs the whole of it again.
+    if (!console_homed) { console_homed = true; console_home.store(true, std::memory_order_relaxed); } // the first frame: home
+    const uint64_t presented = session().screen.presented.load(std::memory_order_relaxed);
+    const bool whole = presented != console_presented + 1;
+    console_presented = presented;
+    const uint32_t now = now_ms();
+    const Shows shows = prepare_screen(now);
+    if (shows == Shows::Page && frame->ui.notice[0]) { // the notice in the console's keys (console/words.h)
+        const std::string words = melodee::console::brick_words(frame->ui.notice);
+        std::snprintf(frame->ui.notice, sizeof(frame->ui.notice), "%s", words.c_str());
+    }
+    const auto master = host.strip_meter(melodee::master_chain);
+    auto view = console.view();
+    view.used = true; // the hint bar from the first frame
+    const auto row = console_frame.draw(g, canvas, *frame, view, {master.left, master.right},
+                                        [&](juce::Graphics& page) { paint_screen(page, shows, now); }, shows == Shows::Page, whole);
+    console.soft_row(row);
+}
+
+// The device's screen reader (shell/voice.h, shell/screen_reader.h; Ableton Move: Schwung's): what the screen shows,
+// from the frame's snapshot, said once it has been still a moment. Screen thread; nothing where the device has no voice.
+void MelodeeApp::speak(uint32_t now) {
     using namespace melodee;
-    uint32_t now = now_ms();
-    if (boot_skip.exchange(false, std::memory_order_relaxed)) boot.skip(now);
-    if (boot.covers(now)) { boot.draw(g, now); return; } // the app starts drawing as the animation fades out
+    const auto& voice = device_voice();
+    if (!voice.enabled || !voice.say || !voice.enabled()) return;
+    const auto& snap = *frame;
+    const auto& ui = snap.ui;
+    ScreenReader::View view;
+    if (ui.exit_open) view.view = ui.exit_asked ? "Shut down? Push to shut down, Back to stay" : "Power";
+    else if (ui.name.open()) view.view = "Text entry";
+    else if (ui.ask != UiState::Ask::None) view.view = "Question";
+    else if (ui.menu) view.view = "Menu";
+    else view.view = ScreenReader::page_name(ui.page);
+    const auto& t = snap.project.tracks[ui.track % track_count];
+    const char* kind = t.engine == EngineKind::Sampler ? "kit" : t.engine == EngineKind::Plugin ? "plug-in" : t.engine == EngineKind::Midi ? "MIDI"
+                     : t.engine == EngineKind::Keygroup ? "keygroup" : t.engine == EngineKind::Audio ? "audio" : "empty";
+    view.track = "Track " + std::to_string(ui.track % track_count + 1) + ", " + kind;
+    if (const auto knob = move_screens::touched(snap); knob.knob)
+        view.knob = knob.card.label.toStdString() + ", " + knob.card.value.toStdString() + (knob.card.unit.isEmpty() ? "" : " " + knob.card.unit.toStdString());
+    if (ui.notice[0] && now - ui.notice_at < 1500) view.message = ui.notice;
+    // A plug-in's own page that speaks for itself (a Schwung module's: Schwung's screen reader's words, as its pages
+    // say them): its latest words in the knob's place, said once still.
+    if (const auto at = plugin_screen_place(snap.project, ui, snap.freeze); at.entry >= 0 && at.area == 0 && ui.plugin_panel.said_serial && ui.plugin_panel.said[0])
+        view.knob = ui.plugin_panel.said;
+    if (auto text = reader.next(view, now, voice.quit_hint); !text.empty()) voice.say(text);
+}
+
+void MelodeeApp::draw_screen(juce::Graphics& g) {
+    const uint32_t now = now_ms();
+    paint_screen(g, prepare_screen(now), now);
+}
+
+MelodeeApp::Shows MelodeeApp::prepare_screen(uint32_t now) {
+    using namespace melodee;
+    const bool booting = app_profile().boot_animation;
+    if (boot_skip.exchange(false, std::memory_order_relaxed) && booting) boot.skip(now);
+    if (booting && boot.covers(now)) return Shows::Boot; // the app starts drawing as the animation fades out
+    shell.set_screen_lead(session().screen.draw_us.load(std::memory_order_relaxed) +
+                          session().screen.last_push_us.load(std::memory_order_relaxed)); // issue 128
     shell.snapshot(*frame, now);
+    speak(now); // a device's screen reader (shell/voice.h): what this frame shows
     { // Settings' Screensaver (shell/screensaver.h): not while the sequencer plays, a take waits or records, or a render runs
         using Take = TakeRecorder::State;
         const Take take = Take(frame->take.state);
@@ -501,17 +658,16 @@ void MelodeeApp::draw(juce::Graphics& g) {
         if (shows) {
             ui::use_palette(frame->ui.settings.palette);
             // Screensaver art on Cover: the selected track's cover, found from its first sample or instrument.
-            std::string cover;
+            saver_cover.clear();
             if (frame->ui.settings.saver_cover) {
                 const auto& track = frame->project.tracks[frame->ui.track % track_count];
-                for (unsigned k = 0; k < sampler_pads && cover.empty() && (track.engine == EngineKind::Sampler || track.engine == EngineKind::Keygroup); ++k)
-                    for (unsigned l = 0; l < pad_layers && cover.empty(); ++l) {
+                for (unsigned k = 0; k < sampler_pads && saver_cover.empty() && (track.engine == EngineKind::Sampler || track.engine == EngineKind::Keygroup); ++k)
+                    for (unsigned l = 0; l < pad_layers && saver_cover.empty(); ++l) {
                         const PadLayer layer = track.pads[k].layer(l);
-                        if (layer.used() && layer.sample < frame->project.samples.size()) cover = frame->project.samples[layer.sample].path;
+                        if (layer.used() && layer.sample < frame->project.samples.size()) saver_cover = frame->project.samples[layer.sample].path;
                     }
             }
-            saver.draw(g, now, cover);
-            return;
+            return Shows::Saver;
         }
     }
     frame->audio_rate = session().audio.rate.load(std::memory_order_relaxed);
@@ -523,7 +679,7 @@ void MelodeeApp::draw(juce::Graphics& g) {
     frame->mirror_fallback = session().mirror.fallback.load(std::memory_order_relaxed);
     frame->mirror_held = session().mirror.held.load(std::memory_order_relaxed);
     frame->mirror_network = session().mirror.network.load(std::memory_order_relaxed);
-    { // About: how the machine is doing
+    { // System: how the machine is doing
         auto& m = frame->machine;
         m.cores = machine.cores.load(std::memory_order_relaxed);
         for (unsigned c = 0; c < m.core_load.size(); ++c) m.core_load[c] = machine.core_load[c].load(std::memory_order_relaxed);
@@ -538,15 +694,31 @@ void MelodeeApp::draw(juce::Graphics& g) {
         m.stream_late = host.streams().underruns();
         m.plugins = machine.plugins.load(std::memory_order_relaxed);
         m.plugins_load = machine.plugins_load.load(std::memory_order_relaxed);
+        m.usb_devices = machine.usb_devices.load(std::memory_order_relaxed);
+        { std::lock_guard<std::mutex> lock(machine.usb_lock); m.usb_device = machine.usb_device; m.usb_cards = machine.usb_cards; }
+        m.usb_card_rate = machine.usb_card_rate.load(std::memory_order_relaxed);
+        m.usb_card_in = machine.usb_card_in.load(std::memory_order_relaxed);
+        m.usb_card_out = machine.usb_card_out.load(std::memory_order_relaxed);
+        m.usb_in_peak = input_route.take_host_peak();
+        m.usb_out_peak = host_out_peak.exchange(0, std::memory_order_relaxed);
     }
     show_track_colours(frame->project); // issue 69: the colour each track shows, as this frame's project has them
     ui::use_palette(frame->ui.settings.palette); // Settings > SCREEN: the colours and the face this frame is drawn in
     ui::use_face(ui::palette().face >= 0 ? unsigned(ui::palette().face) : frame->ui.settings.font); // LCD sets its own
+    return Shows::Page;
+}
+
+void MelodeeApp::paint_screen(juce::Graphics& g, Shows shows, uint32_t now) {
+    using namespace melodee;
+    if (shows == Shows::Boot) { boot.draw(g, now); return; }
+    if (shows == Shows::Saver) { saver.draw(g, now, saver_cover); return; }
+    const bool booting = app_profile().boot_animation;
     ui::Paint p(g);
-    page_background(p, *frame);
+    page_background(p, *frame); // hdslaveOS: the palette's ground (its backdrop where it has one)
+    if (!booting && frame->ui.starting) return; // the start project not in yet: no page of the empty one (ui_state.h)
     page_spec(frame->ui.page).draw(p, *frame);
     draw_overlays(p, *frame);
-    boot.draw(g, now); // its fade out, over the app; nothing once it has ended
+    if (booting) boot.draw(g, now); // its fade out, over the app; nothing once it has ended
 }
 
 // The speaker plays while neither headphones nor line out is plugged in (and
@@ -554,14 +726,15 @@ void MelodeeApp::draw(juce::Graphics& g) {
 // did, which is often off.
 void MelodeeApp::jack(const JackEvent&, Hardware& hardware) {
     bool plugged = session().plugged(Jack::Headphones) == 1 || session().plugged(Jack::LineOut) == 1;
-    input_route.service(hardware, plugged);
+    input_route.service(hardware, plugged, host_target);
 }
 
-// About (round 2): each core's load and the plug-ins' every half second, the card's space every five (statvfs()
+// System (round 2): each core's load and the plug-ins' every half second, the card's space every five (statvfs()
 // can wait on a slow card, so not more often, and only while the card is Melodee's).
 void MelodeeApp::read_machine(Hardware& hardware) {
     uint32_t now = now_ms();
-    if (!machine_at || now - machine_at >= 500) {
+    const uint32_t dt = now - machine_at;
+    if (!machine_at || dt >= 500) {
         machine_at = now ? now : 1;
         auto times = hardware.platform.cpu_times(); // the whole machine first, then each core
         unsigned cores = times.size() > 1 ? unsigned(std::min<size_t>(times.size() - 1, machine.core_load.size())) : 0;
@@ -574,12 +747,20 @@ void MelodeeApp::read_machine(Hardware& hardware) {
         machine.plugins.store(uint8_t(std::min(255u, use.loaded)), std::memory_order_relaxed);
         machine.plugins_load.store(use.load, std::memory_order_relaxed);
     }
+    // Read the USB devices only every 5 seconds, or in the case now == 0
+    if (!usb_at || now - usb_at >= 5000) {
+        usb_at = now ? now : 1;
+        auto devices = shell.context().usb_connected_devices();
+        machine.usb_devices.store(unsigned(devices.size()), std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(machine.usb_lock);
+        machine.usb_device = devices.empty() ? std::string() : devices.front();
+    }
     if (hardware.card.status().state != CardShareState::Home) { machine.card.store(false, std::memory_order_relaxed); card_at = 0; return; }
     if (card_at && now - card_at < 5000) return;
     card_at = now ? now : 1;
     const StorageSpace* card = nullptr; // the first card among the mounts, as ProjectStore picks it
     auto storage = hardware.platform.storage();
-    for (const auto& space : storage) if (space.path.rfind("/media/", 0) == 0) { card = &space; break; }
+    for (const auto& space : storage) if (melodee::card_mount(space.path)) { card = &space; break; }
     machine.card.store(card != nullptr, std::memory_order_relaxed);
     machine.card_free.store(card ? card->free_bytes : 0, std::memory_order_relaxed);
     machine.card_total.store(card ? card->total_bytes : 0, std::memory_order_relaxed);
@@ -615,30 +796,84 @@ void MelodeeApp::power_service(Hardware& hardware) {
     cpu_limit_now.store(hardware.platform.cpu_limit(wanted) ? wanted : -1, std::memory_order_relaxed);
 }
 
+// The audio device on the USB-C port while it is a USB host (an FM-1, say: audio and MIDI in one device; its MIDI ports
+// come in by themselves, base's drivers/hardware_midi.cpp): it plays the mix a computer would record. Input Config's
+// USB source reads it (InputRoute::service).
+void MelodeeApp::follow_usb_host(uint32_t now) {
+    bool on = shell.context().usb_port().host();
+    if (on != host_was || (on && now - host_cards_at >= 1000)) {
+        host_was = on;
+        host_cards_at = now;
+        auto cards = on ? list_usb_host_cards() : std::vector<UsbHostCard> {};
+        bool same = cards.size() == host_cards.size();
+        for (size_t i = 0; same && i < cards.size(); ++i) same = cards[i].id == host_cards[i].id && cards[i].name == host_cards[i].name;
+        if (!same) {
+            host_cards = cards;
+            std::vector<std::string> names;
+            for (const auto& c : cards) names.push_back(c.name);
+            { std::lock_guard<std::mutex> lock(machine.usb_lock); machine.usb_cards = names; }
+            machine.usb_cards_serial.fetch_add(1, std::memory_order_release);
+        }
+    }
+    const UsbHostCard* card = nullptr;
+    if (on && !host_cards.empty()) card = &host_cards[std::min<size_t>(shell.context().usb_card_in_use(), host_cards.size() - 1)];
+    host_target = card ? "host:" + card->id : std::string();
+    std::string out_target = card && card->playback ? host_target : std::string();
+    if (out_target != host_out_target) {
+        host_out_target = out_target;
+        host_out_live.store(false, std::memory_order_release);
+        host_out.stop();
+        if (!out_target.empty()) {
+            host_out.set_device_rate(session().audio.rate.load());
+            host_out.start(out_target);
+            host_out_live.store(true, std::memory_order_release);
+        }
+    }
+    machine.usb_card_in.store(card && card->capture, std::memory_order_relaxed);
+    machine.usb_card_out.store(card && card->playback, std::memory_order_relaxed);
+    unsigned rate = host_out.rate() ? host_out.rate() : input_route.usb_state() == UsbStreamState::Running ? input_route.usb_rate() : 0;
+    machine.usb_card_rate.store(card ? rate : 0, std::memory_order_relaxed);
+}
+
 void MelodeeApp::service(Hardware& hardware) {
     keep_rest_off();
     note_dropout();
     power_service(hardware);
     read_machine(hardware);
-    input_route.service(hardware, session().plugged(Jack::Headphones) == 1 || session().plugged(Jack::LineOut) == 1);
+    // Settings' USB HOST row or `melodee-usb-host`: the port switched here, up to a few seconds, never on the MIDI thread.
+    if (auto done = shell.context().usb_port().service()) usb_host_done.store(uint8_t(done));
+    follow_usb_host(now_ms());
+    input_route.service(hardware, session().plugged(Jack::Headphones) == 1 || session().plugged(Jack::LineOut) == 1, host_target);
     host.looper().service(); // the Looper's memory in and out, its fits (docs/LOOPER.md)
     card_access(hardware);
     if (melodee::app_profile().card_updates) card_update(hardware);
-    web_service(hardware);
+    if (melodee::app_profile().web_page) web_service(hardware);
     // The card is Melodee's only while the base has it home: nothing reads or writes it meanwhile.
     if (hardware.card.status().state == CardShareState::Home && !warm_card(hardware)) {
         library.service(hardware);
         store.service(hardware);
     }
-    // POWER OFF on the Exit sheet, once the project is saved; if the MPC will not turn off, the stock app instead.
+    // POWER OFF on the Exit sheet, once the project is saved; if the MPC will not turn off, the stock app instead. A
+    // device whose power key asks (Ableton Move) is answered yes, and turns itself off.
     if (shell.powering_off() && !power_off_asked) {
         power_off_asked = true;
-        if (!request_power_off()) power_off_failed.store(true);
+        std::string why;
+        if (hardware.power.asks() ? !hardware.power.answer(true, why) : !request_power_off()) {
+            if (!why.empty()) std::cerr << "melodee: not turned off: " << why << '\n';
+            power_off_failed.store(true);
+        }
     }
-    // A short press of Power opens the Exit sheet.
+    // A short press of Power opens the Exit sheet (a device that asks: its question).
     uint64_t presses = hardware.power.presses();
-    if (power_known && presses > power_presses && !hardware.power.pressed()) shell.power_pressed();
+    if (power_known && presses > power_presses && !hardware.power.pressed()) shell.power_pressed(hardware.power.asks() && hardware.power.asking());
     if (!hardware.power.pressed()) { power_presses = presses; power_known = true; }
+    // The sheet let go without POWER OFF while the device still asks: no, it stays on.
+    const bool sheet = shell.exit_shown();
+    if (power_sheet_seen && !sheet && hardware.power.asking() && !shell.powering_off() && !shell.leaving()) {
+        std::string why;
+        hardware.power.answer(false, why);
+    }
+    power_sheet_seen = sheet;
     // Settings' Screen row: the backlight, as a share of its range (0: as the MPC had it). Dimmed (hdslaveOS's Dim
     // after, Shell::dimmed()): its lowest light, until a control is used. While the screensaver shows, its second
     // step, if that is lower (shell/screensaver.h). Both: the lower.
@@ -669,7 +904,7 @@ bool MelodeeApp::warm_card(Hardware& hardware) {
         card_looked_at = now ? now : 1;
         std::string card;
         for (const auto& space : hardware.platform.storage())
-            if (space.path.rfind("/media/", 0) == 0) { card = space.path; break; }
+            if (melodee::card_mount(space.path)) { card = space.path; break; }
         if (card != card_warmed) { // a card found, another one, or the same one back
             card_warmed = card;
             card_warm_at = now;
@@ -692,7 +927,8 @@ void MelodeeApp::card_access(Hardware& hardware) {
     using melodee::CardRequest;
     auto& link = shell.card();
     auto& card = hardware.card;
-    switch (CardRequest(link.request.exchange(0))) {
+    const auto asked = CardRequest(link.request.exchange(0));
+    switch (asked) {
     case CardRequest::Lend:
         card_note = CardNote::None;
         card_warm.stop(); // nothing of Melodee's reads the card's device while it is lent
@@ -712,6 +948,7 @@ void MelodeeApp::card_access(Hardware& hardware) {
     default: break;
     }
     const auto& now = card.status();
+    const bool over = now.state == CardShareState::Home && (asked == CardRequest::Lend || now.returns != card_returns); // refused, or back
     if (now.state == CardShareState::Home && library.instruments_away()) library.restore_instruments(); // back, or never lent
     if (now.returns != card_returns) { // back: its projects and samples read again
         card_returns = now.returns;
@@ -737,6 +974,7 @@ void MelodeeApp::card_access(Hardware& hardware) {
     link.locked.store(now.locked);
     link.note.store(uint8_t(note));
     link.returns.store(now.returns);
+    if (over) link.answers.fetch_add(1); // after the rest: the shell makes its takes and prints again
 }
 
 std::string MelodeeApp::status() const {
@@ -753,6 +991,9 @@ std::string MelodeeApp::status() const {
          + " melodee_cpu_limit=" + std::to_string(cpu_limit_now.load(std::memory_order_relaxed)) // kHz; 0 none, -1 not set
          + " melodee_dimmed=" + std::to_string(int(shell.dimmed()))
          + " melodee_chains_resting=" + std::to_string(host.chains_resting()) // effect chains not run: silent and holding nothing
+         // The Move layer (melodee/move/): the last job it did, and the table's jobs it does not do yet.
+         + " melodee_move_job=" + move_layer.last_job() + " melodee_move_missing=" + std::to_string(move_layer.jobs_missing())
+         + " melodee_move_missing_last=" + move_layer.last_missing() + " melodee_move_bank=" + std::to_string(move_layer.bank()) + " melodee_exit=" + (shell.exit_shown() ? "1" : "0") + " melodee_voice=" + std::string(melodee::device_voice().state ? melodee::device_voice().state() : "none") + "/" + std::to_string(melodee::device_voice().said ? melodee::device_voice().said() : 0u) + " melodee_move_now=" + std::to_string(move_now_seen.load()) + " melodee_move_direct=" + std::to_string(host.notes_handed()) + "/" + std::to_string(host.handed_matched())
          + " " + shell.summary();
 }
 
@@ -822,7 +1063,7 @@ void MelodeeApp::card_update(Hardware& hardware) {
             if (status.state == "done" && sd_update::compare_versions(status.version, melodee::melodee_version()) == 0)
                 update_note = "Updated to " + status.version;
             else if (status.state == "failed" && !status.version.empty())
-                update_note = "Update to " + status.version + " failed";
+                update_note = "Update failed"; // N9-A: three words at most; the version is in the update log
             if (!status.state.empty()) std::remove(sd_update::status_path);
         }
     }
@@ -833,7 +1074,7 @@ void MelodeeApp::card_update(Hardware& hardware) {
     std::string card = update_override;
     if (card.empty())
         for (const auto& space : hardware.platform.storage())
-            if (space.path.rfind("/media/", 0) == 0) { card = space.path; break; }
+            if (melodee::card_mount(space.path)) { card = space.path; break; }
     const uint64_t returns = hardware.card.status().returns;
     if (card == update_card && returns == update_returns && !update_rescan) return;
     if (returns != update_returns) update_skip.clear(); // card returned from a computer: offer skipped zips again
@@ -855,11 +1096,12 @@ bool MelodeeApp::update_ready() {
         std::error_code error;
         auto exe = std::filesystem::read_symlink("/proc/self/exe", error);
         if (!error) update_setup.script = (exe.parent_path() / "sd-update.sh").string();
-        update_setup.package = "melodee";
-        update_setup.app = "melodee";
-        update_setup.key = "/run/melodee-release-key.pem";
+        const auto& profile = melodee::app_profile();
+        update_setup.package = profile.update_package;
+        update_setup.app = profile.update_app;
+        update_setup.key = "/run/" + update_setup.package + "-release-key.pem";
         std::ofstream out(update_setup.key, std::ios::trunc);
-        out << melodee::release_key_pem;
+        out << (profile.release_key ? profile.release_key : melodee::release_key_pem);
         out.close();
         if (!out) update_setup.key.clear();
     }
@@ -885,7 +1127,7 @@ void MelodeeApp::web_service(Hardware& hardware) {
         web_card.clear();
         if (hardware.card.status().state == CardShareState::Home)
             for (const auto& space : hardware.platform.storage())
-                if (space.path.rfind("/media/", 0) == 0) { web_card = space.path; break; }
+                if (melodee::card_mount(space.path)) { web_card = space.path; break; }
     }
     auto& link = shell.updates();
     melodee::web::Facts facts;

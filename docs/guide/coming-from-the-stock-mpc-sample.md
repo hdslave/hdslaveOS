@@ -33,9 +33,10 @@ stock app's pages plus tracks, plug-ins, the mixer and Song (see
   **B2**; Mix, Filter and Filt Env on **B3**.
 - MPC kits keep their pad colours.
 - Hold **SAMPLE** and press a pad to select that pad without playing it.
-- **SEQ RECORD** and **PLAY** record a pattern. **ERASE** + pad erases a pad
+- **SEQ RECORD** and **PLAY** record a clip. **ERASE** + pad erases a pad
   or its notes, as on the stock app. **ERASE** + **SEQ RECORD** erases the
-  selected pad's notes, and asks first in the stock app's words.
+  selected pad's notes at once; the stock app asks first. **SHIFT** + **−**
+  brings them back.
 - **SHIFT** + **Pad 12** opens Song. **SHIFT** + **Pad 16** opens Project.
 - Press **STOP** twice to stop all notes: the second press, while stopped,
   sends all notes off.
@@ -56,12 +57,12 @@ stock app's pages plus tracks, plug-ins, the mixer and Song (see
 | A project is one kit. | A project has 16 tracks. Each track can be a kit, a keygroup, a plug-in instrument, a MIDI track or an audio track. A new project has none: it opens on track 1 with the track types. To start with the MPC's factory kit on track 1, press **B3** (**NEW**) on the Project page, then **B2** (**KIT**). |
 | **PAD BANK** held + Pads 1–8 jumps to bank A–H. | **PAD BANK** held + pad selects track 1–16. To jump banks, hold **PAD BANK** and turn the encoder or press **−** / **+**. |
 | **SAMPLE** opens Sample mode. | **SAMPLE** opens **Stage**, the selected track's sound pages, from any page. On a kit, Stage has the Sample mode pages. On Stage, **SAMPLE** goes back to **B1**'s first page. Hold **SAMPLE** to see the track's pads: **Pads** on a kit, **Keys** on an instrument. |
-| In Sequence mode the pads select sequences. | The same: **SEQ** opens **Sequences**, and the pads launch a sequence on every track. **B2** and **B3** open **Roll** and **Motion**. Hold **SEQ** on any page for the selected track's patterns; **SHIFT** + pad then launches a sequence. |
-| A sequence plays every pad of the kit. | A sequence keeps one pattern for each track. Each track has its own 128 patterns, in banks A–H. To put one track on a different pattern in the sequence, press **B1** again for **Patterns**, or hold **SEQ** and press a pad. |
-| Song mode is a list of sequences. | **Song** is a timeline with a lane per track. You place pattern clips on it, add markers and tempo changes. A stock project's song opens as clips, one marker a step. |
+| In Sequence mode the pads select sequences. | With Settings > **SEQ** > **Scenes** on (it is off by default: clips only), the same with scenes, Melodee's word for sequences: **SEQ** opens **Scenes**, and the pads launch a scene on every track. **B2** and **B3** open **Roll** and **Motion**. Hold **SEQ** on any page for the selected track's clips; **SHIFT** + pad then launches a scene. |
+| A sequence plays every pad of the kit. | A scene keeps one clip for each track. Each track has its own 128 clips, in banks A–H. To put one track on a different clip in the scene, press **B1** again for **Clips**, or hold **SEQ** and press a pad. |
+| Song mode is a list of sequences. | **Song** is a timeline with a lane per track. You place clips on it, add markers and tempo changes. A stock project's song opens as clips, one marker a step. |
 | Projects are on the internal drive. | Melodee's projects are on the card in `Melodee/Projects`. On the project list, **B2** (**INTERNAL**) shows the internal drive. Stock projects open as copies (see [MPC Sample projects](projects-and-files.md#mpc-sample-projects)). |
 | **SHIFT** + **KNOB FX** (FX Select) picks pad effects. | **SHIFT** + **KNOB FX** opens the effect chains: Track, Bus, Master and, on a kit, Pad. |
-| **SHIFT** + **SEQ RECORD** brings the last loop into the sequence. | **SHIFT** + **SEQ RECORD** (Recall) puts the last phrase you played on every track into each track's next empty pattern. |
+| **SHIFT** + **SEQ RECORD** brings the last loop into the sequence. | **SHIFT** + **SEQ RECORD** (Recall) puts the last phrase you played on every track into each track's next empty clip. |
 | **SAMPLE RECORD** records a sample. | On a kit, the same. On a keygroup, plug-in or MIDI track, **SAMPLE RECORD** opens the **PRINT** sheet, which freezes the track to audio (see [Freeze a track](tracks.md#freeze-a-track)). On an audio track it opens the track's **INPUT**. |
 | No looper. | Press **LOOP** and **16 LEVELS** together to open the **Looper** (in Full). |
 | No mixer. | Press **PAD FX** and **KNOB FX** together to open the [mixer](mixer-and-effects.md#the-mixer): every track, submix, bus, the input and the master, with sends, effects, EQ and a compressor. |
@@ -80,11 +81,15 @@ These are the actions stock users look for first.
    track types: push the encoder on **Drum**, then on a source. **SAMPLE
    SELECT**, **SAMPLE**, **CHOP**, **SAMPLE RECORD** and **16 LEVELS** work on
    the kit as on the stock app.
-3. **Tap SEQ for sequences, hold it for patterns.** A tap of **SEQ** opens
-   **Sequences** (or Patterns, Roll or Motion, if one of them was open last on
+3. **Tap SEQ for scenes, hold it for clips.** Scenes are off by
+   default: set Settings > **SEQ** > **Scenes** to **On** first (off,
+   **SEQ** opens Clips). A tap of **SEQ** opens
+   **Scenes** (or Clips, Roll or Motion, if one of them was open last on
    the track). Holding **SEQ** turns the pads into the selected track's
-   patterns, from any page; **SHIFT** + pad launches a sequence on every
-   track. A change comes at the next bar, or at once when stopped.
+   clips, from any page; **SHIFT** + pad launches a scene on every
+   track. A change comes when the clip or scene playing ends, as on the
+   stock app, or at once when stopped. To change at the next bar, set
+   Settings > **SEQ** > **Launch** to **Next bar**.
 
    ![SEQ held: the sheet](../images/screens/seqsheet.png)
 

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // MOD and MACRO (roadmap P4): the project's modulators and macros
 // (model/modulators.h), the second and third page of Seq's B3 after MOTION.
-// The SEQUENCE hub's row stays: B1 SEQUENCES, B2 ROLL, and B3, lit, steps on
+// The SEQ hub's row stays: B1 SCENES, B2 ROLL, and B3, lit, steps on
 // MOTION, MOD, MACRO and round again (its dots count them). Shift + B3 ADD
 // puts the lane last turned anywhere (a pot on Stage, Edit, a chain, Tracks'
 // strip) on the one in hand. Modulators: K1 which (1-8), K2 its rate (a follower's rise), K3
@@ -60,8 +60,10 @@ void draw_mods(Paint& p, const Snapshot& s, juce::Colour c) {
         p.g.setColour(c);
         p.g.strokePath(wave, juce::PathStrokeType(1.8f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
         p.fill(wx, cy - value * amp - 1, ww, 2, colour::text.withAlpha(0.5f));
-        juce::String rate = m.sync ? juce::String(lfo_division_name(m.division)) : juce::String(lfo_hertz(m.rate), 2) + " Hz";
-        p.text(rate, x + 8, y + h - 20, lw - 16, 16, plain(colour::sec, type::small, Weight::Medium));
+        if (s.ui.shift) { // K2's RATE card says it; Shift's row puts other cards there
+            juce::String rate = m.sync ? juce::String(lfo_division_name(m.division)) : juce::String(lfo_hertz(m.rate), 2) + " Hz";
+            p.text(rate, x + 8, y + h - 20, lw - 16, 16, plain(colour::sec, type::small, Weight::Medium));
+        }
     } else if (m.kind == ModKind::Follower) {
         unsigned src = m.source % (track_count + bus_count);
         juce::String name = src < track_count ? juce::String(src + 1) : juce::String::charToString(juce::juce_wchar('A' + src - track_count));
@@ -136,13 +138,9 @@ void draw(Paint& p, const Snapshot& s) {
         h.left.push_back(pill(mod_kind_name(m.kind), m.kind == ModKind::Off ? colour::dim : c));
     }
     h.right.push_back(tag_of(s, s.ui.track));
-    SoftKeys keys {{"SEQUENCES", "ROLL", macros ? "MACRO" : "MOD"}, 2, c}; // the hub's row: B3's cycle is MOTION, MOD, MACRO
-    keys.dots[2] = 3; keys.dot_at[2] = macros ? 2 : 1;
-    if (s.ui.shift) { // Shift + B3: the lane last turned onto the one in hand
-        keys = SoftKeys {{"", "", "ADD"}, -1, c};
-        keys.glyphs = {Icon::None, Icon::None, Icon::Plus};
-    }
-    frame(p, s, keys, h);
+    SoftKeys shift {{"", "", "ADD"}, -1, c}; // Shift + B3: the lane last turned onto the one in hand
+    shift.glyphs = {Icon::None, Icon::None, Icon::Plus};
+    frame(p, s, key_rows(s, seq_keys(s), std::move(shift)), h); // the hub's row: B3's cycle is MOTION, MOD, MACRO
     if (macros) draw_macros(p, s, c);
     else draw_mods(p, s, c);
 }
@@ -167,7 +165,7 @@ void soft(Context& c, int key) {
         c.open(PageId::Motion);
         return;
     }
-    seq_hub_soft(c, key); // SEQUENCES, ROLL
+    seq_hub_soft(c, key); // SCENES, ROLL
 }
 
 void nudge(Context& c, int way) { // the modulator or macro in hand

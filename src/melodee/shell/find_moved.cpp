@@ -139,7 +139,7 @@ void FindMoved::tick(Context& c, uint32_t now) {
         if (find_sheet(c.ui.ask)) c.ui.ask = UiState::Ask::None;
     }
     if (plugins_missing && now - plugin_at >= 200) { // the rack's say for this pass: one name, or how many
-        c.notice(plugins_missing == 1 ? "Plug-in missing: " + fit(plugin_name, 31 - 17) : std::to_string(plugins_missing) + " plug-ins missing");
+        c.notice(ui::Icon::PlugBroken, plugins_missing == 1 ? "Plug-in missing: " + fit(plugin_name, 31 - 17) : std::to_string(plugins_missing) + " plug-ins missing");
         plugins_missing = 0;
     }
     if (!c.library) return;
@@ -193,7 +193,7 @@ void FindMoved::tick(Context& c, uint32_t now) {
         }
     }
     // What the sheets and the Samples page show.
-    auto& v = c.ui.find;
+    auto& v = c.ui.moved_files;
     const auto p = worker.progress();
     v.missing = uint16_t(std::min<size_t>(not_found.size(), 0xffff));
     v.searching = phase == Phase::Searching;
@@ -242,8 +242,8 @@ void FindMoved::done(Context& c, const MovedFiles::Answer& a) {
         if (checks_open) --checks_open;
         if (a.quiet || !a.missing_count || not_found.empty()) return; // all of this check's in place or found
         const unsigned n = unsigned(not_found.size());
-        if (a.indexed) { c.notice(samples_text(n, "not found")); return; } // this session's search answered: nothing to ask
-        if (c.ui.settings.find_moved == Settings::FindOff) c.notice(samples_text(n, "missing"));
+        if (a.indexed) { c.notice(ui::Icon::Warn, samples_text(n, "not found")); return; } // this session's search answered: nothing to ask
+        if (c.ui.settings.find_moved == Settings::FindOff) c.notice(ui::Icon::Warn, samples_text(n, "missing"));
         else ask_due = true; // asked (Always: searched) once the page is free of other sheets and of a search
         return;
     }
@@ -254,17 +254,17 @@ void FindMoved::done(Context& c, const MovedFiles::Answer& a) {
     const bool told = hidden; // HIDE or CANCEL: a notice; else its result where its sheet was (or, replaced, once free)
     hidden = false;
     result_found = uint16_t(std::min<unsigned>(a.found_count, 0xffff));
-    if (a.failed) { c.notice("Card could not be read"); return; }
+    if (a.failed) { c.notice(ui::Icon::Card, "Card unreadable"); return; }
     if (a.too_big) { // what it found in the part it walked is in; not walked again this session
-        c.notice(a.found_count ? "Card too big, found " + std::to_string(a.found_count) : std::string("Card too big to search"));
+        c.notice(ui::Icon::Card, a.found_count ? "Partial: " + std::to_string(a.found_count) + " found" : std::string("Card too big"));
         return;
     }
     if (a.cancelled) { // the rest stay as they were: not searched (no FORGET offered), FIND MISSING searches again
-        c.notice(a.found_count ? "Search stopped, found " + std::to_string(a.found_count) : std::string("Search stopped"));
+        c.notice(ui::Icon::Stop, a.found_count ? "Stopped, " + std::to_string(a.found_count) + " found" : std::string("Search stopped"));
         return;
     }
-    if (!a.missing_count) { c.notice(a.found_count == 1 ? std::string("Found 1 sample") : "Found " + std::to_string(a.found_count) + " samples"); return; }
-    if (told) { c.notice(samples_text(a.missing_count, "not found")); return; } // FORGET is on the Samples page
+    if (!a.missing_count) { c.notice(ui::Icon::Check, a.found_count == 1 ? std::string("Found 1 sample") : "Found " + std::to_string(a.found_count) + " samples"); return; }
+    if (told) { c.notice(ui::Icon::Warn, samples_text(a.missing_count, "not found")); return; } // FORGET is on the Samples page
     result_missing = uint16_t(std::min<unsigned>(a.missing_count, 0xffff));
     result_due = true; // KEEP or FORGET (tick(): now, or once another sheet over it is gone)
 }
@@ -285,14 +285,14 @@ void FindMoved::search(Context& c, bool fresh) {
         job.slots.push_back({n, ref.path});
         searched.push_back(n);
     }
-    if (job.slots.empty()) { c.notice("No samples missing"); return; }
+    if (job.slots.empty()) { c.notice(ui::Icon::Check, "No samples missing"); return; }
     asked = uint16_t(std::min<size_t>(job.slots.size(), 0xffff));
     result_found = 0;
     phase = Phase::Searching;
     hidden = cancelling = result_due = false;
     worker.post(std::move(job));
     ask(c, UiState::Ask::FindSearching, asked);
-    c.ui.find.searching = true; c.ui.find.asked = asked; c.ui.find.found = 0; // drawn at once, before the next pass
+    c.ui.moved_files.searching = true; c.ui.moved_files.asked = asked; c.ui.moved_files.found = 0; // drawn at once, before the next pass
 }
 
 void FindMoved::cancel(Context& c) {
@@ -329,7 +329,7 @@ void FindMoved::forget(Context& c) {
     edit.forget = std::move(f);
     c.edits.push(std::move(edit));
     c.dirty = true; // its next save, by hand or in the background, has no pad on them
-    c.notice(n == 1 ? std::string("Forgot 1 sample") : "Forgot " + std::to_string(n) + " samples");
+    c.notice(ui::Icon::Trash, n == 1 ? std::string("Forgot 1 sample") : "Forgot " + std::to_string(n) + " samples");
 }
 
 void FindMoved::forgot(Context& c, const ForgetSamples& f, bool after) {

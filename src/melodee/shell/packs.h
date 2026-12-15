@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <optional>
 #include <set>
 #include <string>
@@ -25,8 +26,8 @@
 // Expansion.xml's <type>, which says "drum" on the keygroup packs too.
 //
 // The pure parts are here, for the tests; packs.cpp reads the card (juce_core's zip and gzip) on a thread of its own
-// (what the browser lists), the service thread (the folder in view) and ui/covers.cpp's, and keeps what it found for
-// the screen thread, which never reads the card.
+// (the folder in view and what the browser lists) and ui/covers.cpp's, and keeps what it found for the screen thread,
+// which never reads the card, and the service thread, whose listing does not wait for it.
 namespace melodee::packs {
 
 inline std::string lowered(std::string s) {
@@ -53,6 +54,10 @@ inline bool expansions_folder(const std::string& path) {
     const auto slash = p.rfind('/');
     return lowered(slash == std::string::npos ? p : p.substr(slash + 1)) == "expansions";
 }
+// Any other folder lists as the Expansions folder does when expansions (folders with an Expansion.xml, .xpn files)
+// are at least half of its rows: a folder of packs kept elsewhere on the card, not a folder of samples with one
+// pack among them.
+inline bool shelf_by_count(unsigned packs, unsigned rows) { return packs > 0 && packs * 2 >= rows; }
 
 // XML's five entities back to their characters.
 inline std::string unescaped(const std::string& s) {
@@ -248,8 +253,9 @@ struct Pack {
 // holds only the other, 2 it is no pack.
 inline int shelf_rank(const Pack& pack, bool keygroups) { return !pack.pack ? 2 : (keygroups ? pack.keygroups : pack.kits) ? 0 : 1; }
 
-// What packs' own thread reads for the browser (read_soon): a folder's pack, an .xpn's, or a file's cover.
-enum class Read : uint8_t { Folder, Xpn, Art };
+// What packs' own thread reads for the browser (read_soon): a folder's pack, an .xpn's, a file's cover, or how many
+// of a folder's folders are expansions (Shelf).
+enum class Read : uint8_t { Folder, Xpn, Art, Shelf };
 struct Soon {
     std::string path;
     Read read = Read::Folder;
@@ -259,10 +265,11 @@ struct Soon {
 inline std::deque<Soon> soon_after(const std::deque<Soon>& waiting, const std::vector<Soon>& asked) {
     std::deque<Soon> out;
     std::set<std::string> first;
+    auto key = [](const Soon& s) { return char('0' + int(s.read)) + s.path; }; // a folder's Shelf and its Folder are two
     for (const auto& s : asked)
-        if (first.insert(s.path).second) out.push_back(s);
+        if (first.insert(key(s)).second) out.push_back(s);
     for (const auto& s : waiting)
-        if (first.insert(s.path).second) out.push_back(s);
+        if (first.insert(key(s)).second) out.push_back(s);
     return out;
 }
 
@@ -277,10 +284,33 @@ Art art_for(const std::string& path);    // any file or folder (an instrument's 
 void read_soon(const std::vector<Soon>& paths);
 Kind program_kind(const std::string& path);
 // Whether `path` is an MPC drum program, as is_drum_program (shell/mpc_program.h) answers, for the browser's rows:
-// an .xty or .xtd is told kit or keygroup by its first 256 KB (xty_drum) without reading the megabytes of JSON after
-// it; an .xpm, or one whose start does not say, is read as it was. An answer is kept while the file's size and time
+// an .xpm or an MPC 3 keygroup is told by its first 4 KB, an MPC 3 kit by its first 256 KB (xty_drum), without reading
+// the megabytes of JSON after it; one whose start does not say is read as it was. An answer is kept while the file's size and time
 // stay, so a folder listed again reads nothing.
 bool drum_program(const std::string& path);
+// How many of a folder's own folders hold an Expansion.xml: one lookup a folder (the card's driver reads a folder a
+// sector at a time), as the MPC names it, else in small letters. The first 400 folders are enough to tell.
+inline unsigned count_pack_folders(const std::string& path) {
+    namespace fs = std::filesystem;
+    unsigned packs = 0, looked = 0;
+    std::error_code error;
+    for (auto it = fs::directory_iterator(path, fs::directory_options::skip_permission_denied, error);
+         !error && it != fs::directory_iterator() && looked < 400; it.increment(error)) {
+        const auto name = it->path().filename().string();
+        if (name.empty() || name[0] == '.' || !it->is_directory(error)) continue;
+        ++looked;
+        std::error_code missing;
+        packs += fs::is_regular_file(it->path() / "Expansion.xml", missing) || fs::is_regular_file(it->path() / "expansion.xml", missing);
+    }
+    return packs;
+}
+// Packs' own thread (read_soon's Shelf): how many of a folder's own folders hold an Expansion.xml; looked at once,
+// again when the folder changes.
+unsigned pack_folders(const std::string& folder);
+// Screen and service threads, without reading: whether `folder`, listing `rows` rows of which `xpns` are .xpn files,
+// lists as the Expansions folder does (its name, or shelf_by_count once pack_folders has answered). Asked: false
+// while pack_folders has not looked at it yet (the service thread asks for it then).
+bool shelf_folder(const std::string& folder, unsigned xpns, unsigned rows, bool* asked = nullptr);
 // Screen thread: what was read, without reading.
 std::optional<Pack> known(const std::string& path);   // a folder's or an .xpn's
 std::optional<Art> known_art(const std::string& path); // art_for's answer once asked (empty: none)
@@ -289,5 +319,10 @@ void put(const std::string& path, const Pack& pack);
 // The browser on a KEYGROUP track lists keygroups first, on any other kits first (the library's sort reads it).
 void prefer_keygroups(bool keygroups);
 bool keygroups_first();
+// Settings' Expansions row (Settings::shelf_order): 0 track type, 1 name, 2 maker.
+void set_shelf_sort(uint8_t order);
+uint8_t shelf_sort();
+// A pack's place by maker: its <manufacturer> in small letters, one with none after all that have one.
+inline std::string maker_key(const Pack& pack) { return pack.maker.empty() ? std::string(1, '\x7f') : lowered(pack.maker); }
 
 } // namespace melodee::packs

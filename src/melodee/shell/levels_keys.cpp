@@ -62,10 +62,11 @@ unsigned index_of(const Track& t, unsigned pad) { return t.engine == EngineKind:
 void levels_chords_on_now(Context& c) {
     auto& t = c.track();
     if (!t.used() || t.is_audio()) return;
-    if (drum_pads(t)) { c.notice("Chords: not on Drums pads"); return; }
+    if (drum_pads(t)) { c.notice(ui::Icon::Ban, "Not on Drums"); return; }
     type_on(c, LevelsKind::Chords);
     prog_ready(c);
-    c.notice(t.prog.file[0] ? "Chords: " + std::string(t.prog.file).substr(0, 24) : t.prog.empty() ? std::string("Chords: no file, SET makes one") : std::string("Chords"));
+    // A progression with no file: SET makes one.
+    c.notice(ui::Icon::Chord, t.prog.file[0] ? "Chords \xc2\xb7 " + notice_name(std::string(t.prog.file).substr(0, 24)) : t.prog.empty() ? std::string("Chords \xc2\xb7 no file") : std::string("Chords"));
 }
 
 void levels_key(Context& c, unsigned key) {
@@ -74,11 +75,11 @@ void levels_key(Context& c, unsigned key) {
     switch (keys.key[key % 3]) {
     case LevelsKey::Scale:
         type_on(c, LevelsKind::Scale);
-        c.notice("16 Levels: Scale");
+        c.notice(ui::Icon::Scale, "16 Levels \xc2\xb7 Scale", "16 Levels: Scale");
         break;
     case LevelsKey::Chords: levels_chords_on_now(c); break;
     case LevelsKey::File:
-        if (!prog_files_open(c)) { c.notice("No progression files on the card"); break; }
+        if (!prog_files_open(c)) { c.notice(ui::Icon::Ban, "No progression files"); break; } // none on the card
         show_rows(c);
         ui.levels_sheet = levels_sheet_files;
         ui.levels_sheet_track = ui.track;

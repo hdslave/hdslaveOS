@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // The undo list over the page (shell/history_list.h), Shift + Minus held: the steps kept, newest on top, each with
 // its glyph, its track and how long ago; the state in hand marked NOW. The rows above the cursor are dim: they are
-// undone once B3 (UNDO n / REDO n) or Push goes there. B1 BACK.
+// undone once B3 (UNDO n / REDO n) or Push goes there. B1 BACK. No knob cards: the pots wait while it is open.
 #include "melodee/pages/common.h"
 #include "melodee/pages/page.h"
 #include "melodee/shell/history_list.h"
@@ -44,8 +44,14 @@ void draw_history(Paint& p, const Snapshot& s) {
     juce::String go = step < 0 ? "UNDO " + juce::String(-step) : step > 0 ? "REDO " + juce::String(step) : juce::String();
     SoftKeys keys {{"BACK", "", go}, -1, colour_of(s), {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
     if (step < 0) keys.glyphs[2] = Icon::Undo;
-    frame(p, s, keys, h);
-    // Eight rows: the picture and the knob strip's room (K1-K3 wait while the list is open).
+    // No knob strip: K1-K3 wait while the list is open (Shell::pot), and the list takes its room.
+    frame_keys(p, s, keys);
+    header(p, h);
+    if (auto* seen = controls_sink()) { // the preview's controls audit: the pots have no job here
+        seen->knobs_drawn = true;
+        seen->knobs = {};
+    }
+    // Eight rows: the picture and the knob strip's room.
     constexpr unsigned visible = 8;
     unsigned first = cursor < 3 ? 0 : std::min(cursor - 3, rows > visible ? rows - visible : 0);
     for (unsigned n = 0; n < visible && first + n < rows; ++n) {

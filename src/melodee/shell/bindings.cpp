@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/bindings.h"
+#include "melodee/shell/stems.h"
+#include "melodee/shell/workflow.h"
+#include "melodee/shell/screen_view.h"
 #include "melodee/shell/stock_seq.h"
 #include "melodee/shell/song_range.h"
 #include "melodee/shell/motion_points.h"
@@ -39,9 +42,14 @@
 #include "melodee/shell/step_lane.h"
 #include "melodee/model/generators.h"
 #include "melodee/shell/roll.h"
+#include "melodee/shell/sample_memory.h"
 #include <algorithm>
+#include <climits>
 
 namespace melodee {
+// Trim and chop cards hold frames in an int (zoom_view.h handle_card): the longest sample a pad takes
+// (stream_most_seconds) at Settings' highest rate must fit it.
+static_assert(uint64_t(stream_most_seconds) * Settings::rates.back() <= uint64_t(INT_MAX), "trim cards: frames past int");
 namespace {
 using Kind = Binding::Kind;
 
@@ -61,12 +69,26 @@ std::array<Binding, 3> favourite_bindings(const Track& track) {
 
 unsigned page_chain(const Project& project, const UiState& ui) {
     if (ui.page == PageId::Rack && ui.fx_loop >= 0) return loop_chain(unsigned(ui.fx_loop) % loop_tracks); // the Looper's track
-    if (ui.page == PageId::Rack && ui.fx_sub >= 0) return sub_chain(unsigned(ui.fx_sub) % sub_count);    // a mixer submix's
+    if (ui.page == PageId::Rack && ui.fx_sub >= 0) return unsigned(channel_chain(fx_sub_strip(ui)));      // a mixer submix's or the input's
     if (mixer_fx_lit(ui) && channel_chain(mixer_strip(ui)) >= 0) return unsigned(channel_chain(mixer_strip(ui))); // the mixer's FX block
     if (ui.page == PageId::Bus) return bus_chain(ui.sends_bus % bus_count); // the bus in view (Sends' K2)
     if (ui.page == PageId::Master) return master_chain;
     if (ui.page == PageId::PadFx) { const auto& t = project.tracks[ui.track % track_count]; return pad_chain(ui.track % track_count, t.last_pad % sampler_pads); }
     return ui.track % track_count;
+}
+
+int fx_door_chain(const Project& project, const UiState& ui) {
+    if (ui.picker_open) return -1;
+    const auto& t = project.tracks[ui.track % track_count];
+    switch (ui.page) {
+    case PageId::Mixer: return mixer_fx_lit(ui) ? channel_chain(mixer_strip(ui)) : -1;
+    case PageId::Rack: case PageId::Bus: case PageId::Master: return int(page_chain(project, ui));
+    case PageId::PadFx: return t.engine == EngineKind::Sampler ? int(page_chain(project, ui)) : -1; // pad effects belong to a kit's pads
+    case PageId::Stage:
+        if (!t.used() || stage_page_now(ui, t, stage_skip(project, ui, t)).kind != StageKind::Fx) return -1;
+        return int(stage_fx_chain(t, ui.track));
+    default: return -1;
+    }
 }
 
 namespace {
@@ -152,12 +174,24 @@ Binding stock_step_card(const Track& track, const Binding& b) {
 }
 } // namespace
 
+Binding stock_card(const Track& track, const Binding& b) { return stock_step_card(track, b); }
+
 // The mod wheel's lane, as Motion shows it (parity phase 8), and a plug-in track's or a kit's pitch bend.
 const ParamInfo wheel_info {"MOD WHEEL", 0, 127, 0, Format::Number};
 const ParamInfo bend_info {"PITCH BEND", -64, 63, 0, Format::Number};
+const ParamInfo track_mute_info {"TRACK MUTE", 0, 1, 0, Format::Switch}; // issue 179
 const ParamInfo pad_mute_info {"MUTE", 0, 1, 0, Format::Switch}; // issue 32: a kit pad's mute lane
 const ParamInfo cc_info {"CC", 0, 127, 0, Format::Number};          // issue 66: a kit's controller lane
 const ParamInfo pressure_info {"PRESSURE", 0, 127, 0, Format::Number}; // a held key's pressure, as Seq Record took it
+
+// Flex Beat's lanes: the pad by its effect's name, and the mix.
+const std::array<const char*, flex_pads> flex_names = [] {
+    std::array<const char*, flex_pads> names {};
+    for (unsigned n = 0; n < flex_pads; ++n) names[n] = flex_beat(n).name;
+    return names;
+}();
+const ParamInfo flex_info {"FLEX BEAT", 0, int16_t(flex_pads - 1), 0, Format::Choice, flex_names.data()};
+const ParamInfo flex_mix_info {"FLEX MIX", 0, 100, 100, Format::Percent};
 
 // Roadmap P4: the mix's lanes as Motion shows them.
 const ParamInfo level_info {"LEVEL", 0, 127, 100, Format::Level};
@@ -185,6 +219,9 @@ MotionParam motion_param(const Track& track, int lane, const Project* project) {
     int param = int(lane_param(lane));
     if (is_strip_lane(unsigned(param))) // the mixer: the track's strip
         return {&strip_infos[unsigned(param) - motion_strip_base], strip_get(track.strip, strip_lane_part(unsigned(param)))};
+    if (unsigned(param) == motion_track_mute) return {&track_mute_info, int(track.mix.mute)}; // issue 179
+    if (unsigned(param) == motion_flex) return {&flex_info, 0}; // Empty until a point
+    if (unsigned(param) == motion_flex_mix) return {&flex_mix_info, project ? int(project->flex.mix) : 100};
     if (unsigned(param) == motion_wheel) return {&wheel_info, track.wheel};
     if (unsigned(param) == motion_bend) return track.engine == EngineKind::Plugin || track.sampled() ? MotionParam {&bend_info, track.bend} : MotionParam {};
     if (unsigned(param) == motion_cc) return track.sampled() ? MotionParam {&cc_info, 0} : MotionParam {}; // issue 66
@@ -259,6 +296,9 @@ std::string lane_name(const Track& track, int lane, const Project* project) {
 
 Binding lane_binding(const Track& track, unsigned t, int lane, const Project* project, bool any_pad) {
     int param = int(lane_param(lane));
+    if (unsigned(param) == motion_track_mute) return {Kind::TrackMute, 0, 0, 1, int(track.mix.mute)}; // issue 179
+    if (unsigned(param) == motion_flex) return {}; // picked on Flex Beat's pads, no card of its own
+    if (unsigned(param) == motion_flex_mix) return {Kind::FlexMix, 0, 0, 100, project ? int(project->flex.mix) : 100};
     if (unsigned(param) == motion_wheel) return {Kind::ModWheel, 0, 0, 127, track.wheel};
     if (unsigned(param) == motion_bend) return track.engine == EngineKind::Plugin || track.sampled() ? Binding {Kind::PitchBend, 0, -64, 63, track.bend} : Binding {};
     if (unsigned(param) == motion_cc) return {}; // issue 66: recorded from MIDI in, no card of its own
@@ -323,7 +363,9 @@ bool lock_place(const Project& project, const UiState& ui, const Pattern& patter
     unsigned q = pattern.q();
     // Step Edit: a step held (the pads on the steps), or the caret's on LOCK; as long as its longest note on its lane
     // (a step at least)
-    if (ui.page == PageId::StepEdit && (ui.held_step >= 0 || step_set(track, ui.step_cards) == cards_lock)) {
+    // A device's own step button held (melodee/move/, held_step_button) locks on any page too.
+    if ((ui.held_step >= 0 && (ui.page == PageId::StepEdit || ui.held_step_button))
+        || (ui.page == PageId::StepEdit && step_set(track, ui.step_cards) == cards_lock)) {
         unsigned st = unsigned(ui.held_step >= 0 ? ui.held_step : std::max<int>(ui.step_cursor, 0)) % pattern.steps();
         tick = st * q; hold = q;
         int lane = steps_lane(track);
@@ -343,6 +385,13 @@ bool lock_place(const Project& project, const UiState& ui, const Pattern& patter
 Binding nudge_card(const Pattern& pattern, const Event& e) {
     int q = int(pattern.q());
     return {Kind::EventNudge, 0, -(q / 2), (q + 1) / 2 - 1, int(e.tick) - int(nudge_base(pattern, e))};
+}
+
+// Roll's Shift + K3 ZOOM: a stop of roll_zoom_stops(), the one nearest the view now.
+Binding roll_zoom_card(const Project& project, const UiState& ui, const Pattern& pattern) {
+    const unsigned n = project.tracks[ui.track % track_count].pattern, bar = project.bar_ticks(n), beat = project.beat_ticks(n);
+    const unsigned stops = unsigned(roll_zoom_stops(pattern, bar, beat).size());
+    return {Kind::RollZoom, 0, 0, int(stops) - 1, int(roll_zoom_stop(pattern, ui, bar, beat))};
 }
 
 // The kit pad value a card turns (model/pad_params.h), -1 for any other card.
@@ -369,7 +418,9 @@ int turned_lane(const Project& project, unsigned t, const Binding& b) {
     if (int lane = binding_lane(track, b); lane >= 0) return lane;
     switch (b.kind) {
     case Kind::MotionLane: return int(b.id); // Motion's card: its lane
+    case Kind::TrackMute: return motion_lane(motion_track_mute);
     case Kind::PadMute: return motion_lane(motion_pad_mute, unsigned(b.id) % sampler_pads); // a pad's MUTE card: its pad's lane
+    case Kind::FlexMix: return int(motion_flex_mix);
     case Kind::Level: return int(motion_level);
     case Kind::Pan: return int(motion_pan);
     case Kind::Send: return int(motion_send(unsigned(b.id)));
@@ -451,17 +502,12 @@ std::array<Binding, 3> mixer_cards(const Project& project, const UiState& ui, bo
     }
     if (block == block_fx) { // the lit effect of the channel's chain, as its FX page has it (the same cursor and row)
         const int chain = channel_chain(n);
-        if (chain < 0) return {};
-        const auto& c = project.chain(unsigned(chain));
-        const unsigned at = UiState::cursor_of(unsigned(chain)), slot = ui.fx_cursor[at];
-        if (slot >= c.count()) return {}; // the plus
-        if (c.slots[slot].kind == plugin_effect_kind) return shift_row ? std::array<Binding, 3> {} : plugin_cards(ui, unsigned(c.slots[slot].params[0]));
-        return effect_row(unsigned(chain) * 64 + slot * 8, c.slots[slot], shift_row ? 1 - ui.fx_row[at] % 2 : ui.fx_row[at]);
+        return chain < 0 ? std::array<Binding, 3> {} : door_effect_cards(project, ui, unsigned(chain), shift_row);
     }
     shift_row = second;
     switch (block) {
-    case 1: { // EQ: the group's three bands
-        if (shift_row) return {};
+    case 1: { // EQ: the group's three bands; Shift: the strip's TRIM and WIDTH (the input's trim is on INPUT, the master's on its fader)
+        if (shift_row) return {kind == ChannelKind::Input || kind == ChannelKind::Master ? Binding {} : strip(StripPart::Trim), strip(StripPart::Width), Binding {}};
         const unsigned g = ui.mixer_eq_group % 3;
         return {strip(eq_part(g * 3)), strip(eq_part(g * 3 + 1)), strip(eq_part(g * 3 + 2))};
     }
@@ -572,6 +618,14 @@ unsigned effect_rows(const EffectSlot& s, unsigned chain) {
     return own + (fx_keyable(s.kind) && chain < mix_chain_count ? 1 : 0);
 }
 
+unsigned fx_knob_param(uint8_t kind, unsigned position) {
+    // The Compressor's stored THRESH, RATIO, MAKEUP, ATTACK, RELEASE, MIX (core engine/effect_info.cpp; saved projects
+    // keep them so) on the strip COMP's AMOUNT, RATIO, SPEED / -, MIX, GAIN knobs.
+    static constexpr uint8_t compressor[effect_params] {0, 1, 3, 4, 5, 2};
+    position %= effect_params;
+    return EffectKind(kind) == EffectKind::Compressor ? compressor[position] : position;
+}
+
 namespace {
 // One row of an effect's parameters on K1-K3 (row 1 its first three); `id` the binding's chain and slot.
 std::array<Binding, 3> effect_row(unsigned id, const EffectSlot& s, unsigned row) {
@@ -585,7 +639,7 @@ std::array<Binding, 3> effect_row(unsigned id, const EffectSlot& s, unsigned row
         return out;
     }
     for (unsigned k = 0; k < 3; ++k) {
-        unsigned q = row * 3 + k;
+        unsigned q = fx_knob_param(s.kind, row * 3 + k);
         const auto& pi = info.params[q];
         if (pi.label) out[k] = {Kind::FxParam, int32_t(id + q), pi.min, pi.max, s.params[q]};
     }
@@ -604,6 +658,17 @@ std::array<Binding, 3> plugin_cards(const UiState& ui, unsigned entry) {
         }
     return out;
 }
+} // namespace
+
+std::array<Binding, 3> door_effect_cards(const Project& project, const UiState& ui, unsigned chain, bool shift_row) {
+    const auto& c = project.chain(chain);
+    const unsigned at = UiState::cursor_of(chain), slot = ui.fx_cursor[at];
+    if (slot >= c.count()) return {}; // the plus
+    if (c.slots[slot].kind == plugin_effect_kind) return shift_row ? std::array<Binding, 3> {} : plugin_cards(ui, unsigned(c.slots[slot].params[0]));
+    return effect_row(chain * 64 + slot * 8, c.slots[slot], shift_row ? 1 - ui.fx_row[at] % 2 : ui.fx_row[at]);
+}
+
+namespace {
 // Knob FX's row (Shift: its second), while the mode is on.
 std::array<Binding, 3> knob_bindings(const Project& project, bool shift) {
     if (stock_knob_fx()) { // the stock app's insert: its knobs' 0..127 over each value 0..1
@@ -627,6 +692,11 @@ std::array<Binding, 3> knob_bindings(const Project& project, bool shift) {
     return out;
 }
 bool knob_owns(const Project& project, const UiState& ui) {
+    // A plug-in's own screen in full page has K1-K3 for itself: Knob FX steps aside there and is back on leaving
+    // it (issue 130). A screen in an effect's strip leaves the knobs as they are.
+    // (No prints here: on a frozen track's own page Stage draws the print, and ui.plugin_panel.screen is what holds.)
+    const auto place = plugin_screen_place(project, ui, {});
+    if (place.entry >= 0 && place.area == 0 && ui.plugin_panel.screen) return false;
     // The stock app's: its list page's always (sample-purist's Purist), elsewhere while the mode is on.
     if (stock_knob_fx()) return (project.knob_fx.on || ui.page == PageId::KnobFx) && !ui.name.open();
     return project.knob_fx.on && project.knob_fx.kind && !ui.name.open();
@@ -676,7 +746,7 @@ std::array<Binding, 3> pad_page_bindings(const Project& project, const Track& tr
         return {Binding {Kind::PadLevel, 0, 0, 127, pad.level}, Binding {}, Binding {Kind::PadPan, 0, -50, 50, pad.pan}};
     case PageId::PadPage: { // Tune: semitones, cents, Warp (Shift + K3 # Beats); Warp on by Pitch has no Semi or Fine
         bool tuned = !(pad.warped() && track.params[sampler::FollowHow] == 2);
-        return {tuned ? Binding {Kind::PadPitch, 0, -24, 24, pad.pitch} : Binding {}, tuned ? Binding {Kind::PadFine, 0, -50, 50, pad.fine} : Binding {},
+        return {tuned ? Binding {Kind::PadPitch, 0, -24, 24, pad.pitch} : Binding {}, tuned ? Binding {Kind::PadFine, 0, -90, 90, pad.fine} : Binding {},
                 Binding {Kind::PadWarp, 0, 0, warp_card_seq, warp_card(pad.warp)}};
     }
     case PageId::PlayPage: // Mono / Poly, mute group, offset (Shift + K2 Pad Link); row 2 Note On, reverse, loop
@@ -699,14 +769,16 @@ std::array<Binding, 3> pad_page_bindings(const Project& project, const Track& tr
 }
 
 // Their Shift + K cards, as on the MPC: zoom on Trim, the kit's volume on Mix, Decay From on the envelopes,
-// # Beats on Tune, Pad Link on Play; on Stage's CLOUD, Cloud's row 2 (scan, spread, on or off).
-std::array<Binding, 3> pad_page_shift(const Project& project, const Track& track, const UiState& ui, PageId page) {
+// # Beats on Tune, Pad Link on Play (on its row 1: `row2` is the sampler page's second row in view; Stage has none);
+// on Stage's CLOUD, Cloud's row 2 (scan, spread, on or off). A keygroup's sound has the envelopes' only.
+std::array<Binding, 3> pad_page_shift(const Project& project, const Track& track, const UiState& ui, PageId page, bool row2) {
     const auto& pad = track.pads[track.last_pad % sampler_pads];
     if (page == PageId::Trim) {
         if (pad.used() && project.samples[pad.sample % sample_slots].instrument()) return {}; // ZONES: nothing to zoom
         return {trim_zoom(ui, 0), trim_zoom(ui, 1), trim_zoom(ui, 2)};
     }
-    if (track.engine != EngineKind::Sampler) return {};
+    const bool envelope = page == PageId::EnvelopePage || page == PageId::FilterEnvPage;
+    if (track.engine != EngineKind::Sampler && !(track.engine == EngineKind::Keygroup && envelope)) return {};
     switch (page) {
     case PageId::PadMix: return {Binding {}, param(track, sampler::Level), Binding {}};
     case PageId::EnvelopePage: case PageId::FilterEnvPage:
@@ -717,7 +789,7 @@ std::array<Binding, 3> pad_page_shift(const Project& project, const Track& track
         return {Binding {}, Binding {}, Binding {Kind::PadBeats, 0, 0, int(max_pad_beats), pad.beats}};
     case PageId::PlayPage: // Shift + K2 Pad Link (row 1), Shift + K3 the loop's seam crossfade (roadmap P3)
         if (!pad.used()) return {};
-        return {Binding {}, ui.sampler_row ? Binding {} : Binding {Kind::PadLink, 0, 0, 16, pad.link},
+        return {Binding {}, row2 ? Binding {} : Binding {Kind::PadLink, 0, 0, 16, pad.link},
                 Binding {Kind::PadLoopXfade, 0, 0, int(max_loop_xfade), pad.loop_xfade}};
     case PageId::LayersPage: { // Shift + K1 how a hit picks (past RANDOM HOLD: CC 1-127, issue 66); Shift + K2 / K3 the layer's tune and level (layer 1's are the pad's)
         if (!pad.used()) return {};
@@ -747,7 +819,7 @@ std::array<Binding, 3> stock_kit_cards(const Project& project, const Track& trac
     }
     auto cards = pad_page_bindings(project, track, ui, page, false);
     if (!shift_row) return cards;
-    auto shift = pad_page_shift(project, track, ui, page);
+    auto shift = pad_page_shift(project, track, ui, page, false);
     if (page == PageId::PlayPage) shift[2] = Binding {};
     if ((page == PageId::EnvelopePage || page == PageId::FilterEnvPage) && pad.play == PadPlay::Gate) shift[1] = Binding {};
     for (unsigned n = 0; n < 3; ++n)
@@ -783,7 +855,21 @@ std::array<Binding, 3> stage_bindings(const Project& project, const UiState& ui,
             if (stock_steps()) for (auto& c : cards) c = stock_step_card(track, c);
             return cards;
         }
-        if (shift_row) return page.kind == SK::PadMix ? std::array<Binding, 3> {} : pad_page_shift(project, track, ui, kit);
+        if (shift_row) {
+            if (page.kind == SK::PadMix) return {};
+            if (page.kind == SK::Filter) { // F4-B: the kit's filter, after every pad (no Shift row where it is not shown)
+                if (!stage_kit_filter(ui, track)) return {};
+                return {param(track, sampler::Filter), param(track, sampler::Resonance), param(track, sampler::FilterType)};
+            }
+            auto shift = pad_page_shift(project, track, ui, kit, false);
+            // AMP ENV and FILT ENV: Shift + K1 sustain, Shift + K3 the other of decay and release (their pages' row 2),
+            // beside Shift + K2 Decay From.
+            if ((kit == PageId::EnvelopePage || kit == PageId::FilterEnvPage) && shift[1].bound()) {
+                const auto row2 = pad_page_bindings(project, track, ui, kit, true);
+                shift[0] = row2[0]; shift[2] = row2[1];
+            }
+            return shift;
+        }
         auto cards = pad_page_bindings(project, track, ui, kit, false);
         if (page.kind == SK::PadMix && track.pads[track.last_pad % sampler_pads].used()) cards[1] = param(track, sampler::Level); // K2 the kit's volume
         return cards;
@@ -820,9 +906,9 @@ std::array<Binding, 3> stage_bindings(const Project& project, const UiState& ui,
         if (shift_row) return {};
         auto ms = [](uint32_t frames) { return int((uint64_t(frames) * 10 + 220) / 441); };
         const int take_ms = ms(r.take_frames), start = ms(r.offset), end = ms(r.offset + r.frames), length = end - start;
-        if (page.kind == SK::Clip)
-            return {Binding {Kind::RegionGain, 0, region_gain_min, region_gain_max, r.gain}, Binding {Kind::RegionStart, 0, 0, std::max(end - 1, 1), start},
-                    Binding {Kind::RegionEnd, 0, std::min(start + 1, take_ms - 1), std::max(take_ms, 1), end}};
+        if (page.kind == SK::Clip) // START K1, END K2 as on Trim, Chop and the browser's trim ((b) step 7), its LEVEL K3
+            return {Binding {Kind::RegionStart, 0, 0, std::max(end - 1, 1), start}, Binding {Kind::RegionEnd, 0, std::min(start + 1, take_ms - 1), std::max(take_ms, 1), end},
+                    Binding {Kind::RegionGain, 0, region_gain_min, region_gain_max, r.gain}};
         return {Binding {Kind::RegionFadeIn, 0, 0, std::max(length, 1), ms(r.fade_in)}, Binding {Kind::RegionFadeOut, 0, 0, std::max(length, 1), ms(r.fade_out)},
                 Binding {Kind::RegionReverse, 0, 0, 1, int(r.reverse)}};
     }
@@ -850,11 +936,8 @@ std::array<Binding, 3> stage_bindings(const Project& project, const UiState& ui,
         if (shift_row) return {Binding {Kind::ChordOn, 0, 0, 1, track.chord}, Binding {}, Binding {Kind::ArpHold, 0, 0, 1, track.arp_latch}};
         return {Binding {Kind::ChordType, 0, 0, 5, track.chord_type}, Binding {Kind::ChordVoicing, 0, 0, 3, track.chord_voicing},
                 Binding {Kind::ChordInvert, 0, 0, 3, track.chord_invert}};
-    case SK::Fx: {
-        unsigned slot = ui.fx_cursor[UiState::cursor_of(t)];
-        if (slot >= track.fx.count()) return {};
-        return effect_row(t * 64 + slot * 8, track.fx.slots[slot], shift_row ? 1 : 0);
-    }
+    case SK::Fx: // the track's chain; on a kit the last pad's own (F4-B, the PadFx page's): as the mixer's FX block has it
+        return door_effect_cards(project, ui, stage_fx_chain(track, t), shift_row);
     case SK::PluginSound: // the three performance knobs, the same on every plug-in (engine/macros.h)
         if (shift_row) return {};
         return {param(track, plugin_track::Macro1), param(track, plugin_track::Macro2), param(track, plugin_track::Macro3)};
@@ -868,7 +951,7 @@ std::array<Binding, 3> stage_bindings(const Project& project, const UiState& ui,
 }
 
 namespace {
-// The project's key: K1 and K2 wherever the pads can play in it.
+// The project's key: Keys' K1 and K2, 16 Levels SCALE's K2 and K3 (its two homes, D3).
 std::array<Binding, 3> project_key(const Project& project, Binding third = {}) {
     return {Binding {Binding::Kind::Root, 0, 0, 11, project.root},
             Binding {Binding::Kind::Scale, 0, 0, int(scales().size()) - 1, project.scale}, third};
@@ -876,7 +959,7 @@ std::array<Binding, 3> project_key(const Project& project, Binding third = {}) {
 } // namespace
 
 Binding length_card(const Project& project, const UiState& ui, const Pattern& pattern) {
-    uint32_t shown = free_shown(pattern, ui.column_ticks), bar = std::max(project.bar_ticks(), 1u);
+    uint32_t shown = free_shown(pattern, ui.column_ticks), bar = std::max(project.bar_ticks(project.tracks[ui.track % track_count].pattern), 1u);
     int low = free_offered(pattern, ui.column_ticks) ? -1 : 0, top = int(pattern_length_count) - 1;
     if (!shown) return Binding {Kind::PatternLength, 0, low, top, -1};
     unsigned bars = std::max(1u, unsigned((shown + bar - 1) / bar)), index = 0;
@@ -927,13 +1010,23 @@ std::array<Binding, 3> trig_cards(const Event& e, bool step) {
             Binding {step ? Kind::StepRamp : Kind::EventRamp, 0, -100, 100, e.ramp},
             Binding {step ? Kind::StepCondition : Kind::EventCondition, 0, 0, int(trig_count) - 1, e.condition}};
 }
+// A step held (a device's step buttons, on any page; Step Edit's STEPS): its locks, or with held_trig its lane's
+// note's TRIG, none when it holds no note.
+std::array<Binding, 3> held_step_cards(const Project& project, const UiState& ui, const Pattern& pattern) {
+    const unsigned st = unsigned(std::max<int>(ui.held_step, 0)) % pattern.steps();
+    if (!ui.held_trig) return lock_cards(project, ui, pattern, st * pattern.q());
+    const int n = lane_event(pattern, st, steps_lane(project.tracks[ui.track % track_count]));
+    if (n < 0) return {};
+    return trig_cards(pattern.events[size_t(n)], true);
+}
 // Patterns' cards, and Seq held's on any page (shell/seq_layer.h): the selected track's pattern,
-// K1 length by the bar, K2 Q, K3 swing; Shift: the length in sixteenths (issue 27), the time signature, the metronome's
-// level (as on the MPC).
+// K1 length by the bar, K2 Q, K3 its swing (D2-A: Time Correct's K3 too; the project's swing is on Tempo alone; the
+// stock profile keeps the project's here); Shift: the length in sixteenths (issue 27), the time signature, the track's
+// speed.
 std::array<Binding, 3> pattern_cards(const Project& project, const UiState& ui, const Pattern& pattern) {
     return {length_card(project, ui, pattern),
             Binding {Kind::Division, 0, 0, int(Division::Count) - 1, int(pattern.division)},
-            Binding {Kind::Swing, 0, 50, 75, project.swing}};
+            stock_sequencer() ? Binding {Kind::Swing, 0, 50, 75, project.swing} : Binding {Kind::FeelSwing, 0, 50, 75, pattern.feel.swing}};
 }
 std::array<Binding, 3> pattern_shift_cards(const Project& project, const UiState& ui, const Pattern& pattern) {
     uint32_t length = free_shown(pattern, ui.column_ticks);
@@ -942,7 +1035,7 @@ std::array<Binding, 3> pattern_shift_cards(const Project& project, const UiState
     const auto& track = project.tracks[ui.track % track_count];
     const Binding speed = track.used() ? Binding {Kind::TrackSpeed, int(ui.track % track_count), 0, int(speed_count) - 1, track.speed % int(speed_count)} : Binding {};
     return {Binding {Kind::PatternSteps, 0, 1, int(pattern_step_max), int(steps)},
-            Binding {Kind::TimeSignature, 0, 0, int(melodee_signature_count) - 1, project.signature},
+            Binding {Kind::TimeSignature, 0, 0, int(melodee_signature_count) - 1, int(project.signature_index(track.pattern))},
             speed}; // the track's playback speed (roadmap P1; since the mixer, here: the click level is on Tempo)
 }
 } // namespace
@@ -953,6 +1046,7 @@ std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui,
     if (ui.seq_held) return pattern_shift_cards(project, ui, pattern); // Seq held: the pattern's, on any page
     if ((ui.pad_bank && !stock_controls()) || ui.copying == UiState::Copying::Tracks) return {}; // Pad Bank held (or a track move): the track's strip has one row
     if (ui.levels_held || ui.levels_sheet) return {}; // 16 Levels held, or its FILE or SET: no Shift row
+    if (ui.held_step >= 0 && ui.held_step_button && ui.page != PageId::StepEdit) return {}; // a device's step held: its locks have no Shift row
     if (auto pads = sample_held_page(project, ui); pads != PageId::Count) { // Sample held: its pads' (Pads, Keys)
         UiState on = ui; on.page = pads; on.sample_held = false;
         return shift_bindings(project, on, pattern);
@@ -980,11 +1074,11 @@ std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui,
             return track.used() ? std::array<Binding, 3> {Binding {Kind::FollowOther, 0, 0, int(FollowAction::Count) - 1, pattern.follow.other}, Binding {}, Binding {}}
                                 : std::array<Binding, 3> {};
         return pattern_shift_cards(project, ui, pattern);
-    case PageId::Samples: { // Shift + K2 / K3: the trim sheet's zoom at START or END, as on Trim
+    case PageId::Samples: { // Shift + K1 / K2: the trim sheet's zoom at START or END, as on Trim (either raises it)
         if (stock_browser()) return {Binding {}, Binding {}, Binding {Kind::PreviewLevel, 0, 0, 100, ui.preview_volume < 0 ? 71 : ui.preview_volume}}; // the stock app's Preview Vol
         if (ui.sheet_open || !(ui.browse.up() || ui.files_audio)) return {};
         const auto zoom = browse_zoom_cards(project, ui.browse);
-        return {Binding {}, zoom[0], zoom[1]};
+        return {zoom[0], zoom[1], Binding {}};
     }
     case PageId::Scenes: // roadmap P5: Shift + K1 the follow action's second, on the odds the first leaves
         if (!follow_shown(ui)) return pattern_shift_cards(project, ui, pattern); // Basic: as Patterns' Shift row
@@ -1010,14 +1104,14 @@ std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui,
                 if (n < 0) return {};
                 return {Binding {}, Binding {Kind::StepPitchRamp, 0, -max_pitch_ramp, max_pitch_ramp, pattern.events[size_t(n)].pitch_ramp}, Binding {}};
             }
-            if (set == cards_euclid || ui.step_pads) {
+            if (set == cards_euclid || ui.step_pads()) {
                 unsigned own = std::clamp<unsigned>((pattern.lane_length(unsigned(lane)) + q - 1) / q, 1, steps);
                 return {Binding {Kind::LaneLength, lane, 1, int(std::max(steps, 2u)), int(own)}, Binding {}, Binding {}};
             }
         }
         return {length_card(project, ui, pattern),
                 Binding {Kind::Division, 0, 0, int(Division::Count) - 1, int(pattern.division)},
-                Binding {Kind::TimeSignature, 0, 0, int(melodee_signature_count) - 1, project.signature}};
+                Binding {Kind::TimeSignature, 0, 0, int(melodee_signature_count) - 1, int(project.signature_index(track.pattern))}};
     }
     case PageId::Roll: { // Shift + K1 NUDGE (round 2): the note in focus off its grid line; the TRIG row: Shift + K2 a kit pad's pitch ramp
         int at = roll_focus(pattern, ui, roll_lane(track));
@@ -1027,15 +1121,20 @@ std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui,
             for (auto n : roll_marked_events(pattern, ui)) notes.push_back(pattern.events[n]);
             if (notes.size() >= 2) ramp = Binding {Kind::MarksRamp, 0, -100, 100, ramp_of(notes)};
         }
-        if (at < 0) return {Binding {}, ramp, Binding {}};
+        const Binding zoom = roll_zoom_card(project, ui, pattern); // Shift + K3 ZOOM, with a note in focus or not
+        if (!ui.trig_cards && roll_selected(ui, track.pattern)) { // marked notes: NUDGE moves them all, read off the lead
+            int lead = roll_marks_lead(pattern, ui, roll_lane(track));
+            if (lead >= 0) return {nudge_card(pattern, pattern.events[size_t(lead)]), ramp, zoom};
+        }
+        if (at < 0) return {Binding {}, ramp, zoom};
         const auto& e = pattern.events[size_t(at)];
-        if (!ui.trig_cards) return {nudge_card(pattern, e), ramp, Binding {}};
-        if (track.engine != EngineKind::Sampler) return {};
-        return {Binding {}, Binding {Kind::EventPitchRamp, 0, -max_pitch_ramp, max_pitch_ramp, e.pitch_ramp}, Binding {}};
+        if (!ui.trig_cards) return {nudge_card(pattern, e), ramp, zoom};
+        if (track.engine != EngineKind::Sampler) return {Binding {}, Binding {}, zoom};
+        return {Binding {}, Binding {Kind::EventPitchRamp, 0, -max_pitch_ramp, max_pitch_ramp, e.pitch_ramp}, zoom};
     }
     case PageId::Trim: case PageId::PadMix: case PageId::EnvelopePage: case PageId::FilterEnvPage: case PageId::PadPage: case PageId::PlayPage:
     case PageId::LayersPage:
-        return pad_page_shift(project, track, ui, ui.page);
+        return pad_page_shift(project, track, ui, ui.page, ui.sampler_row != 0);
     case PageId::ModPage: { // roadmap P4: a modulator's kind, then an LFO's shape and clock or a follower's source and fall; a macro target's low
         if (ui.mod_view == 1) {
             const auto& g = project.macros[ui.macro_index % macro_count].targets[ui.macro_target % macro_targets];
@@ -1063,12 +1162,9 @@ std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui,
             amount = {Kind::ChopAmount, int32_t(mode), lows[mode], highs[mode], ui.chop_amount[mode]};
         return {Binding {Kind::ChopZoom, 0, 0, zoom_top, ui.chop_zoom}, Binding {Kind::ChopZoom, 1, 0, zoom_top, ui.chop_zoom}, amount};
     }
-    case PageId::Rack: case PageId::Bus: case PageId::Master: case PageId::PadFx: { // Shift + K: the device's other row (as Knob FX's Shift + K on the MPC)
-        unsigned chain = page_chain(project, ui), slot = ui.fx_cursor[UiState::cursor_of(chain)];
-        const auto& c = project.chain(chain);
-        if (slot >= c.count() || ui.picker_open) return {};
-        return effect_row(chain * 64 + slot * 8, c.slots[slot], 1 - ui.fx_row[UiState::cursor_of(chain)] % 2);
-    }
+    case PageId::Rack: case PageId::Bus: case PageId::Master: case PageId::PadFx: // Shift + K: the device's other row (as Knob FX's Shift + K on the MPC)
+        if (ui.picker_open) return {};
+        return door_effect_cards(project, ui, page_chain(project, ui), true);
     case PageId::Punch: // an MPC Pad FX in hand: Shift + K1-K3 are Melodee's depth, snap and tail
         if (ui.punch_selected < 0 || !punch_is_mpc(PunchKind(ui.punch_selected))) return {};
         return {Binding {Kind::PunchDepth, 0, 0, 100, project.punch_depth}, Binding {Kind::PunchSnap, 0, 0, 3, project.punch_snap},
@@ -1077,7 +1173,8 @@ std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui,
         if (stock_comp()) return {Binding {}, Binding {}, Binding {Kind::CompBoost, 0, 0, 127, int(std::lround(project.stock_comp.values[3] * 127.0f))}};
         return {Binding {}, Binding {}, Binding {Kind::CompBoost, 0, 0, 24, project.compressor.boost}};
     case PageId::Stage: return stage_bindings(project, ui, pattern, true);
-    case PageId::Pads: case PageId::Tempo: return project_key(project); // Shift + K1 / K2: the project's key, no synth track needed
+    // Pads and Tempo: no Shift row. The project's key is set on its two homes, Keys (Sample held on an instrument
+    // track) and 16 Levels' SCALE (D3, 2026-12-09); Tempo shows it in its header, Pads while Shift is held.
     case PageId::TimeCorrect: { // Shift: humanize, its velocity, the groove's amount (B2 GROOVE held + a pad picks the groove)
         auto feel = feel_cards(pattern, 0), more = feel_cards(pattern, 1);
         return {feel[2], more[0], more[2]};
@@ -1111,12 +1208,16 @@ std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, 
 
 std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, const Pattern& pattern) {
     const auto& track = project.tracks[ui.track % track_count];
+    if (ui.name.target == NameTarget::ProjectFind) return {}; // FIND: the pads type, the wheel walks what is found
     if (ui.name.open()) { // the Name sheet over the page: ready names, the character at the cursor
         std::array<const char*, max_suggestions> names {};
         unsigned count = name_suggestions(ui.name, names);
-        return {Binding {Kind::NameSuggest, 0, 0, int(std::max(count, 2u)) - 1, std::min<int>(ui.name.suggestion, int(count) - 1)},
+        // K1: while a word is open its readings and the longer words (shell/t9.h), else the ready names.
+        return {ui.name.choices ? Binding {Kind::NameSuggest, 1, 0, std::max<int>(ui.name.choices, 2) - 1, ui.name.reading}
+                                : Binding {Kind::NameSuggest, 0, 0, int(std::max(count, 2u)) - 1, std::min<int>(ui.name.suggestion, int(count) - 1)},
                 Binding {Kind::NameChar, 0, 0, int(NameEntry::charset_size()) - 1, int(ui.name.char_at())},
-                ui.name.place ? Binding {Kind::NamePlace, 0, 0, 1, ui.name.internal ? 0 : 1} : Binding {}}; // K3: the stock app's Save sheet's place
+                ui.name.place ? Binding {Kind::NamePlace, 0, 0, 1, ui.name.internal ? 0 : 1}                    // K3: the stock app's Save sheet's place,
+                : ui.name.picks_folder() ? Binding {Kind::NameFolder, 0, 0, int(ui.name.folder_count()) - 1, int(ui.name.folder)} : Binding {}}; // or the folder
     }
     if (ui.seq_held) return pattern_cards(project, ui, pattern); // Seq held: the pattern's, on any page
     if ((ui.pad_bank && !stock_controls()) || ui.copying == UiState::Copying::Tracks) { // Pad Bank held (the stock app: the page's cards), or a track move or copy picking its tracks:
@@ -1133,6 +1234,8 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
                 Binding {Kind::BuildInvert, 0, 0, int(built_inversions) - 1, ui.chord_invert}};
     if (ui.levels_sheet) return {}; // FILE's list, or SET waiting for its pad: no cards
     if (levels_held_cards(project, ui)) return levels_cards(project, track); // 16 Levels held: its settings, on any page
+    if (ui.held_step >= 0 && ui.held_step_button && ui.page != PageId::StepEdit) return held_step_cards(project, ui, pattern); // a device's step held
+    if (stock_fader() && ui.page == PageId::FaderPage) return {}; // the stock app's Fader page: a list, no cards
     if (ui.page == PageId::Looper) { // the Looper (docs/LOOPER.md): LOOPS, the loop tracks' MIX, or the loop's sheet
         unsigned l = ui.loop % loop_tracks;
         const auto& m = project.loop_mix[l];
@@ -1151,14 +1254,21 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         return {Binding {Kind::LoopPick, 0, 0, int(loop_tracks) - 1, int(l)}, length, level};
     }
     switch (ui.page) {
+    case PageId::Workflow: return {workflow_card(project, ui, pattern, ui.workflow_row), Binding {}, Binding {}}; // shell/workflow.h
     case PageId::Keys:
         if (prog_pads(track)) // the progression's key and voicing (the wheel picks the progression)
             return {Binding {Kind::ProgKey, 0, 0, 11, int(prog_key(track))}, Binding {Kind::ProgVoicing, 0, 0, int(ProgVoicing::Count) - 1, track.prog_voicing},
                     Binding {Kind::Layout, 0, 0, int(PadLayout::Count) - 1, int(track.layout)}};
-        return project_key(project, Binding {Kind::Layout, 0, 0, int(PadLayout::Count) - 1, int(track.layout)});
-    case PageId::Sounds: { // every list: K1 jumps, the other pots draw nothing (the engine is Stage PRESET's K3)
+    {
+        Binding layout {Kind::Layout, 0, 0, int(PadLayout::Count) - 1, int(track.layout)};
+        if (drum_pads(track)) return {Binding {}, Binding {}, layout}; // notes 36 up whatever the key: no root, no scale
+        auto key = project_key(project, layout);
+        if (track.layout == PadLayout::Chromatic) key[1] = {}; // every semitone from the root: the scale changes nothing
+        return key;
+    }
+    case PageId::Sounds: { // every list: K1 jumps (STARRED and RECENT too), the other pots draw nothing (the engine is Stage PRESET's K3)
         std::array<uint16_t, max_listed> list {};
-        unsigned listed = sound_list(track, ui, list);
+        unsigned listed = sound_list(track, ui, list) + sound_lead(ui);
         return {Binding {Kind::Jump, 0, 0, int(std::max(listed, 1u)) - 1, std::min<int>(ui.sounds_cursor, int(listed) - 1)}, Binding {}, Binding {}};
     }
     case PageId::PluginPresets: return plugin_cards(ui, ui.presets_entry); // its row on K1-K3 while presets are heard
@@ -1206,7 +1316,7 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
                 out[k].value = std::clamp<int>(m->value, out[k].min, out[k].max);
         return out;
     }
-    case PageId::Patterns: { // the pattern's cards; SEQUENCE: the sequence in hand's tempo and colour; FOLLOW: the pattern's follow action
+    case PageId::Patterns: { // the pattern's cards; SCENE: the sequence in hand's tempo and colour; FOLLOW: the pattern's follow action
         if (ui.sheet_open) return {Binding {Kind::VaryAmount, 0, 0, 100, ui.vary_amount}, Binding {}, Binding {}}; // the VARY sheet
         if (ui.patterns_cards == 1) {
             unsigned scene = project.scene % pattern_count; // the sequence in hand
@@ -1252,7 +1362,8 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         unsigned at = unsigned(std::max<int>(ui.step_cursor, 0)) % pattern.steps();
         const unsigned set = step_set(track, ui.step_cards);
         if (sounds_open(ui)) return sound_cards(project, track, pattern, sound_step(ui, pattern)); // the sounds on the pads: the step's
-        if (ui.held_step >= 0) { // STEPS, held: its SOUND row on SOUND, else locks
+        if (ui.held_step >= 0) { // STEPS, held: its SOUND row on SOUND, else locks (TRIG while held_trig)
+            if (ui.held_trig) return held_step_cards(project, ui, pattern);
             if (set == cards_sound) return sound_cards(project, track, pattern, unsigned(ui.held_step) % pattern.steps());
             return lock_cards(project, ui, pattern, unsigned(ui.held_step) % pattern.steps() * pattern.q());
         }
@@ -1276,7 +1387,7 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         }
         default: break;
         }
-        if (ui.step_pads) { // NOTE with the pads on the steps: the caret's step, as the pads show it
+        if (ui.step_pads()) { // NOTE with the pads on the steps: the caret's step, as the pads show it
             if (spare) return {};
             int n = lane_event(pattern, at, lane);
             if (n < 0) return {};
@@ -1285,13 +1396,20 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
             return {Binding {Kind::StepLength, 0, 1, 16, int(length)}, Binding {Kind::StepVelocity, 0, 1, 127, e.velocity},
                     Binding {Kind::StepChance, 0, 0, 100, e.chance}};
         }
+        // NOTE, step entry, after a pad wrote: that pad's note on its step, its own values (issue 125)
+        if (int n = written_note(pattern, ui, ui.track, track.pattern); n >= 0) {
+            const auto& e = pattern.events[size_t(n)];
+            unsigned q = pattern.q(), length = std::clamp<unsigned>((e.length + q / 2) / q, 1, 16);
+            return {Binding {Kind::StepLength, 1, 1, 16, int(length)}, Binding {Kind::StepVelocity, 1, 1, 127, e.velocity},
+                    Binding {Kind::StepChance, 1, 0, 100, e.chance}};
+        }
         // NOTE, step entry: what a pad writes, its length in steps of Q, velocity (0 as played), chance
         return {Binding {Kind::EntryLength, 0, 1, 16, ui.entry_length}, Binding {Kind::EntryVelocity, 0, 0, 127, ui.entry_velocity},
                 Binding {Kind::EntryChance, 0, 0, 100, ui.entry_chance}};
     }
-    case PageId::TimeCorrect: { // time-correct C: Q (the pattern's), and the strength and swing heard live (its feel)
+    case PageId::TimeCorrect: { // time-correct C: the strength heard live, Q (the pattern's, on K2 as on Patterns: (b) step 7), its swing
         auto feel = feel_cards(pattern, 0);
-        return {Binding {Kind::Division, 0, 0, int(Division::Count) - 1, int(pattern.division)}, feel[0], feel[1]};
+        return {feel[0], Binding {Kind::Division, 0, 0, int(Division::Count) - 1, int(pattern.division)}, feel[1]};
     }
     case PageId::AutoSample: { // the AUTO SAMPLE sheet: its row of three; nothing while it runs
         const auto& sheet = ui.auto_sheet;
@@ -1313,7 +1431,9 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         }
         }
     }
-    case PageId::Stems: return {}; // the STEMS sheet: no cards
+    case PageId::Stems: // the STEMS sheet: what the job makes; none while it runs
+        if (ui.stems_sheet.running) return {};
+        return {Binding {Kind::StemsMake, 0, 0, int(StemsMake::Count) - 1, ui.settings.stems_make}, Binding {}, Binding {}};
     case PageId::Print: { // freeze plan F2c: K1 TAP, K2 TAIL; K3 empty (no Song lane print yet); still while printing
         const auto& sheet = ui.print_sheet;
         if (sheet.printing || project.tracks[sheet.track % track_count].engine == EngineKind::Midi) return {};
@@ -1325,23 +1445,21 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
             return {Binding {Kind::JamFrom, 0, 1, std::max<int>(ui.jam_pick_bars, 2), ui.jam_from + 1},
                     Binding {Kind::JamTo, 0, 1, std::max<int>(ui.jam_pick_bars, 2), ui.jam_to}, Binding {}};
         int clip = project.song.clip_at(ui.track, ui.song_cursor);
+        const Binding zoom {Kind::SongZoom, 0, 0, int(sizeof(song_zooms) / sizeof(song_zooms[0])) - 1, ui.song_zoom};
+        if (clip < 0 && ui.copying == UiState::Copying::Bars) return {zoom, Binding {}, Binding {}}; // Push places what is in hand, not the next clip
         int pattern_value = clip >= 0 ? project.song.clips[size_t(clip)].pattern : ui.song_pattern;
         int length_value = clip >= 0 ? project.song.clips[size_t(clip)].bars : ui.song_length;
         const auto list = song_pattern_list(ui.song_used, unsigned(pattern_value)); // issue 60: the patterns that hold notes, and the next empty
-        return {Binding {Kind::SongZoom, 0, 0, int(sizeof(song_zooms) / sizeof(song_zooms[0])) - 1, ui.song_zoom},
+        return {zoom,
                 Binding {Kind::SongPattern, int16_t(clip), 0, int(list.size()) - 1, int(song_pattern_index(list, unsigned(pattern_value)))},
                 Binding {Kind::SongLength, int16_t(clip), 1, int(max_bars), length_value}};
     }
     case PageId::Rack:
     case PageId::Bus:
     case PageId::Master:
-    case PageId::PadFx: {
-        unsigned chain = page_chain(project, ui), slot = ui.fx_cursor[UiState::cursor_of(chain)];
-        const auto& c = project.chain(chain);
-        if (slot >= c.count() || ui.picker_open) return {};
-        if (c.slots[slot].kind == plugin_effect_kind) return plugin_cards(ui, unsigned(c.slots[slot].params[0]));
-        return effect_row(chain * 64 + slot * 8, c.slots[slot], ui.fx_row[UiState::cursor_of(chain)]); // a keyed kind's KEY last (roadmap P4)
-    }
+    case PageId::PadFx: // the effect in hand's row (the wheel steps them, a keyed kind's KEY last: roadmap P4)
+        if (ui.picker_open) return {};
+        return door_effect_cards(project, ui, page_chain(project, ui), false);
     case PageId::Pads: {
         if (track.engine != EngineKind::Sampler) return favourite_bindings(track); // a synth: its own three
         const auto& pad = track.pads[track.last_pad % sampler_pads];
@@ -1396,7 +1514,7 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
     case PageId::Project: // the list: K1 jumps, K2 sorts; the tiles and the sheets have no pots
         if (!ui.project_list || ui.sheet_open || ui.move_open) return {};
         return {Binding {Kind::ProjectJump, 0, 0, std::max(int(ui.project_rows) - 1, 1), ui.project_cursor},
-                Binding {Kind::ProjectSort, 0, 0, 1, ui.project_sort}, Binding {}};
+                Binding {Kind::ProjectSort, 0, 0, 1, ui.settings.project_sort}, Binding {}};
     case PageId::Tempo:
         return {Binding {Kind::Tempo, 0, 30, 300, int(project.tempo_of(ui.lead_pattern) / 10)}, Binding {Kind::Swing, 0, 50, 75, project.swing},
                 Binding {Kind::ClickLevel, 0, 0, 100, ui.settings.click_level}};
@@ -1432,12 +1550,14 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
     }
     case PageId::FlexBeat: // K1 One Shot / Loop, K3 mix (as on the MPC)
         return {Binding {Kind::FlexMode, 0, 0, 1, project.flex.mode}, Binding {}, Binding {Kind::FlexMix, 0, 0, 100, project.flex.mix}};
-    case PageId::Samples: { // every list: K1 jumps; on an audio file K2 START, K3 END (the trim sheet, shell/browse_trim.h)
+    case PageId::Samples: { // every list: K1 jumps; on an audio file K2 END raises the trim sheet (shell/browse_trim.h), and
+        // while it is up K1 START, K2 END, K3 JUMP, as TRIM's K1 START, K2 END
         if (stock_browser()) return {}; // the stock app's: no cards
         const Binding jump {Kind::FileJump, 0, 0, std::max(int(ui.files_count) - 1, 1), ui.files_cursor};
         if (ui.sheet_open || !(ui.browse.up() || ui.files_audio)) return {jump, Binding {}, Binding {}};
         const auto trim = browse_cards(project, ui.browse);
-        return {jump, trim[0], trim[1]};
+        if (!ui.browse.up()) return {jump, trim[1], Binding {}};
+        return {trim[0], trim[1], jump};
     }
     case PageId::Plugins:
         return {Binding {Kind::PluginJump, 0, 0, std::max(int(ui.plugins_count) - 1, 1), ui.plugins_cursor}, Binding {}, Binding {}};
@@ -1469,11 +1589,16 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         return {Binding {Kind::SettingRow, int16_t(row), 0, int(ui.settings.choices(row)) - 1, int(at)}, Binding {}, Binding {}};
     }
     case PageId::MidiConfig: { // K1 the row under the cursor; MIDI Panic and Reset have none (Push)
+        if (stock_midi_config()) return {}; // the stock app's: Push and the wheel
         unsigned row = ui.midi_cursor, count = midi_row_choices(row);
         if (!count) return {};
         return {Binding {Kind::MidiRow, int16_t(row), 0, int(count) - 1, int(midi_row_choice(ui.settings, track, row))}, Binding {}, Binding {}};
     }
-    case PageId::About: return {};
+    case PageId::System: return {};
+    case PageId::UsbDevice: { // K1 where the main mix plays, K2 the device's out level, K3 its in gain (Settings rows)
+        auto row = [&](unsigned r) { return Binding {Kind::SettingRow, int16_t(r), 0, int(ui.settings.choices(r)) - 1, int(ui.settings.choice(r))}; };
+        return {row(Settings::UsbDevOut), row(Settings::UsbDevLevel), row(Settings::UsbDevGain)};
+    }
     case PageId::Mixer: return mixer_cards(project, ui, false);
     default: return favourite_bindings(track);
     }

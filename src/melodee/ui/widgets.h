@@ -15,6 +15,9 @@ namespace melodee::ui {
 // right-aligned when `right` is set (x is then the right edge).
 float page_dots(Paint& p, float x, float cy, int count, int at, juce::Colour c, bool right = false);
 
+constexpr float list_row_h = 23, list_row_gap = 1;
+constexpr int list_rows = 6; // rows in the picture zone
+
 // A row of a list (sounds, samples, projects, sheets): number, name and an
 // optional tag on the right. The current row is raised with an accent bar.
 struct ListRow {
@@ -38,52 +41,43 @@ struct ListRow {
     juce::String badge, chip;
     // A cover (ui/covers.h) in the glyph's place, a little larger: the path it is for. The glyph shows until it is in.
     std::string picture;
+    // A setting's value at the right edge (Settings, MIDI Config), amber while it `waits` to be taken.
+    juce::String value;
+    bool waits = false;
+    // A taller row (Layers: a layer a row): its height, a line under the name, and room kept free at the right for
+    // the page's own drawing of the row.
+    float h = list_row_h;
+    juce::String sub;
+    float lane = 0;
 };
-void list_row(Paint& p, float x, float y, float w, const ListRow& row);
-constexpr float list_row_h = 23, list_row_gap = 1;
-constexpr int list_rows = 6; // rows in the picture zone
+// Returns where the row's right-hand facts begin (a page draws a mark of its own just before them).
+float list_row(Paint& p, float x, float y, float w, const ListRow& row);
+
+// A fact, not a knob (Auto Sample's SAMPLES / TIME / CARD, Stems' LENGTH / TAKES, Print's SPEED / LEFT): a label in
+// capitals over a value, a unit beside it. A value too wide for `w` gives up size down to the list's.
+void fact(Paint& p, float x, float y, float w, const juce::String& caps, const juce::String& value, const juce::String& unit,
+          juce::Colour value_colour);
 
 // A thin level bar, horizontal: track LINE, `fill` 0..1 in `c`.
 void gauge(Paint& p, float x, float y, float w, float fill, juce::Colour c, float thickness = 2);
 
-// A sheet: a raised card over a dimmed picture, with an optional power icon,
-// a title and a line or two of body text (the Exit question and its kin).
-struct Sheet {
-    juce::String title, body;
-    bool power_icon = false;
-};
-void sheet(Paint& p, const Sheet& s);
-
-// Menu rows: a name and its value (the Vary sheet's).
-struct MenuRow {
-    juce::String name, value;
-    bool on = false, danger = false;
-    bool off = false; // not possible here: drawn dim
-};
-struct MenuSheet {
-    juce::String title, detail;
-    std::array<MenuRow, 8> rows {};
-    unsigned count = 0, current = 0;
-    juce::Colour accent = colour::text;
-    juce::Colour detail_colour = colour::mid;
-};
-
-// Menu rows as a wide card over the whole picture, two columns of up to
-// four, with a chip and a title (Steps' Vary sheet).
-void wide_sheet(Paint& p, const MenuSheet& sheet, const juce::String& chip_text, juce::Colour chip_colour);
-
-// A card sheet (Roll's note, an effect's slot, a project on the card): its jobs as cards two to a row over the
-// page, three rows in view. The wheel moves the highlight from card to card, the rows scrolling once it passes the
-// third; Push does the card lit; B1 is BACK and B2 / B3 do nothing. A chip, a title and a detail sit in the header.
+// A card sheet (Roll's note, an effect's slot, a project on the card, Steps' VARY): its jobs as cards two to a row
+// over the page, three rows in view. The wheel moves the highlight from card to card, the rows scrolling once it
+// passes the third; Push does the card lit; B1 is BACK and B2 / B3 do nothing. A chip, a title and a detail sit in
+// the header. With `knobs` the knob strip stays in view (VARY: K1 its amount) and the cards are shorter.
 struct CardItem {
     Icon icon = Icon::None;
     juce::String word, sub; // the job, and a line under it (its state, what it acts on)
     bool on = false;        // a state that is on: the line under in the accent
     bool danger = false;    // a loss: glyph and words in REC
     bool off = false;       // not possible here: drawn dim
+    bool toggle = false;    // a thing on or off: an LED after the word, lit while `on` (as SoftKeys::toggles), no words
 };
 inline CardItem card_item(Icon i, juce::String word, juce::String sub = {}, bool on = false, bool danger = false, bool off = false) {
     CardItem c; c.icon = i; c.word = std::move(word); c.sub = std::move(sub); c.on = on; c.danger = danger; c.off = off; return c;
+}
+inline CardItem card_toggle(Icon i, juce::String word, bool on) {
+    CardItem c = card_item(i, std::move(word), {}, on); c.toggle = true; return c;
 }
 struct CardSheet {
     juce::String chip, title, detail;
@@ -91,6 +85,7 @@ struct CardSheet {
     juce::Colour chip_colour = colour::text, accent = colour::text, detail_colour = colour::mid;
     std::array<CardItem, 12> items {};
     unsigned count = 0, current = 0;
+    bool knobs = false;
 };
 void card_sheet(Paint& p, const CardSheet& sheet);
 
@@ -109,8 +104,9 @@ struct KeyTile {
 void key_tiles(Paint& p, const std::array<KeyTile, 3>& tiles, float y = zone::picture_y + 12, float h = 116);
 
 // A carousel: choices as cards in one row, the one lit big in the middle, its neighbours a size smaller at the
-// edges, a dot each under them. The wheel moves along the row, Push takes the card in the middle. `position` is
-// the card in the middle, between two while a move eases in (cards slide, grow and brighten as they near it).
+// edges (their words fading out before the screen's edge, the glyph kept), a dot each under them. The wheel moves along
+// the row, Push takes the card in the middle. `position` is the card in the middle, between two while a move eases in
+// (cards slide, grow and brighten as they near it).
 struct CarouselCard {
     Icon icon = Icon::None;
     juce::String kind, word, sub; // what it is (small, over the glyph), its name, and a line under it
@@ -127,13 +123,13 @@ inline KeyTile word_sub_tile(Icon i, juce::String word, juce::String sub, bool p
     KeyTile t; t.icon = i; t.word = std::move(word); t.sub = std::move(sub); t.primary = primary; return t;
 }
 // The question before an erase or a loss, asked in words as a person would:
-// a glyph and the question ("Clear pattern 2?"), one or two short plain lines
+// a glyph and the question ("Clear clip 2?"), one or two short plain lines
 // saying what goes and whether undo brings it back, and at the foot what it
 // is about as a chip and a name, with the undo keys (Shift + Minus) when it
 // can be undone. Over a dimmed picture, outlined in REC.
 struct ConfirmSheet {
     Icon icon = Icon::Trash;
-    juce::String title;                  // "Clear pattern 2?"
+    juce::String title;                  // "Clear clip 2?"
     std::array<juce::String, 2> lines;   // "24 notes of track 3 go.", "Undo brings them back."
     juce::String chip, name;             // "P2" in `chip_colour`; "TRACK 3"
     juce::Colour chip_colour = colour::text;

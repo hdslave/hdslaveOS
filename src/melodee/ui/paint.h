@@ -25,9 +25,10 @@ const char* face_name(unsigned face);
 // An app built from Melodee's code with a typeface of its own (sample-purist's Purist), drawn in place of Settings'
 // Font from then on: one variable font, whose wght axis gives the four weights, or four files, Regular, Medium,
 // SemiBold and Bold. `scale`: its size against the size asked for; `tracking`: letter spacing added to every string,
-// in em. Set once, before anything is drawn; Melodee sets none.
+// in em; `ligatures` false: the face's standard ligatures ("liga": "ff", "fi") off, each letter drawn on its own. Set
+// once, before anything is drawn; Melodee sets none.
 struct FaceFile { const unsigned char* data; size_t size; };
-void use_app_face(std::vector<FaceFile> files, float scale = 1, float tracking = 0);
+void use_app_face(std::vector<FaceFile> files, float scale = 1, float tracking = 0, bool ligatures = true);
 
 class Paint {
 public:
@@ -69,11 +70,23 @@ public:
 };
 
 // Host checks (the preview tool): while a sink is set, Paint::text reports
-// each string asked for under type::floor (it is drawn at the floor) and each
-// one wider than its box, which would be cut. nullptr stops reporting.
+// each string asked for under type::floor (it is drawn at the floor), each
+// one wider than its box, which would be cut, and an ellipsis. With `why`
+// set, the other checks, on the ink of each string as drawn (the FM-1 render
+// lint's): "overlaps" another string drawn before it that no opaque fill has
+// covered since (`with`), "partly covered" by a later opaque fill, "cut by the
+// clip", "off the screen", "shortened" (a word cut to fit: a longer string
+// that starts with it, `with`, was measured in the same style and did not fit
+// the box), "box shorter" than its size (`box` the box's height). A frame
+// starts when the sink is set; nullptr stops reporting. The ink checks are
+// reported as the frame ends (the next audit_text call), for the strings no
+// later fill covered whole (a page's text under a sheet is not its fault).
 struct TextIssue {
     juce::String text;
-    float size, needed, box; // asked size; drawn width against the box's
+    float size = 0, needed = 0, box = 0; // asked size; drawn width against the box's
+    juce::String why, with;
+    TextIssue(juce::String t, float s, float n, float b, juce::String w = {}, juce::String o = {})
+        : text(std::move(t)), size(s), needed(n), box(b), why(std::move(w)), with(std::move(o)) {}
 };
 void audit_text(std::vector<TextIssue>* sink);
 // For layouts that find their own text does not fit (pieces that overlap).
@@ -84,9 +97,24 @@ struct ControlsSeen {
     bool keys_drawn = false, knobs_drawn = false;
     std::array<juce::String, 3> keys, knobs;
     std::array<bool, 3> back {}; // a key drawn with the Back icon
+    // The soft row's tabs as drawn (ui::SoftKeys), for the console's L1 / R1 (melodee/console/): the page's own key,
+    // each key's cycle of pages and the one in view, the toggles.
+    int active = -1;
+    std::array<uint8_t, 3> dots {}, dot_at {};
+    uint8_t toggles = 0;
+    uint8_t shift = 0;              // keys with the Shift arrow, a bit each
+    std::array<float, 3> group {};  // each key's drawn width: glyphs, label, LED and arrow
+    // A grid of cells laid out as the pads (Patterns, Sequences, the tracks), each pad's (0-15) at 320 x 240, for
+    // the console's cursor over them; a bit each drawn.
+    std::array<juce::Rectangle<float>, 16> cells {};
+    uint16_t cells_drawn = 0;
 };
 void audit_controls(ControlsSeen* sink);
 ControlsSeen* controls_sink();
+// A page's grid: pad `pad`'s cell where it is drawn (nothing unless a sink is set).
+inline void report_cell(unsigned pad, float x, float y, float w, float h) {
+    if (auto* seen = controls_sink()) { seen->cells[pad % 16] = {x, y, w, h}; seen->cells_drawn = uint16_t(seen->cells_drawn | 1u << (pad % 16)); }
+}
 
 // Style shorthands that match the boards.
 inline Paint::Text caps_text(juce::Colour c, float size = type::caps) { return {size, Weight::SemiBold, c, true}; }

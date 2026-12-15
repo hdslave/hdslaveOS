@@ -9,13 +9,14 @@
 
 namespace melodee {
 
-void InputRoute::service(Hardware& hardware, bool plugged) {
+void InputRoute::service(Hardware& hardware, bool plugged, const std::string& host_target) {
     uint16_t want_now = wanted.load(std::memory_order_relaxed);
     auto source = InputSource((want_now & 0x7f) % unsigned(InputSource::Count));
     bool mute = want_now & 0x80;
     unsigned loops = want_now >> 8 & 7u;
     int key = int(source) | int(loops) << 8;
-    if (key != routed) {
+    const std::string target = host_target.empty() ? std::string("auto") : host_target;
+    if (key != routed || (usb_live.load(std::memory_order_relaxed) && target != usb_target)) {
         bool usb_wanted = from_usb(source) || (loops & need_usb);
         // A loop or MIDI track on the rear inputs or the mic routes the ADC to it (the rear inputs first).
         const char* adc = adc_route(source, loops);
@@ -23,7 +24,10 @@ void InputRoute::service(Hardware& hardware, bool plugged) {
         if (!usb_wanted) { usb_live.store(false, std::memory_order_release); usb.stop(); }
         if (hardware.mixer.available() && !hardware.mixer.input(adc)) hardware.mixer.input("off");
         if (usb_wanted) {
-            if (usb.state() == UsbStreamState::Stopped) usb.start("auto");
+            // A computer over USB-C, or while the port is a USB host the audio device on it (shell/usb_host.h).
+            if (usb.state() == UsbStreamState::Stopped || usb_target != target) { usb_live.store(false, std::memory_order_release); usb.start(target); }
+            usb_target = target;
+            host_live.store(target != "auto", std::memory_order_relaxed);
             usb_live.store(true, std::memory_order_release);
         }
         routed = key;
@@ -40,6 +44,12 @@ const float* InputRoute::usb_block(unsigned frames) {
     if (!usb_live.load(std::memory_order_acquire)) return nullptr;
     frames = std::min(frames, 128u);
     if (!usb.pull(block, frames)) std::fill(block, block + 2 * frames, 0.0f); // silent until enough is buffered
+    if (host_live.load(std::memory_order_relaxed)) { // a device on the port: IN GAIN, and its peak for the USB DEVICE page
+        const float gain = host_gain.load(std::memory_order_relaxed);
+        float top = 0;
+        for (unsigned i = 0; i < 2 * frames; ++i) { block[i] *= gain; top = std::max(top, std::fabs(block[i])); }
+        if (top > host_peak.load(std::memory_order_relaxed)) host_peak.store(top, std::memory_order_relaxed);
+    }
     // The loop probe: the first frame 18 dB over the loudest of the 20 ms before (and over -46 dB).
     float before = 0;
     for (float p : recent) before = std::max(before, p);

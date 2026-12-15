@@ -39,8 +39,8 @@ void restore_track(Context& c, unsigned t, const TrackState& state) {
 void copy_track(Context& c, unsigned from, unsigned to) {
     from %= track_count; to %= track_count;
     if (from == to) return;
-    if (c.ui.recording) { c.notice("Copy track: not in a take"); return; }
-    std::string what = "Copy track " + std::to_string(from + 1) + " to " + std::to_string(to + 1);
+    if (c.ui.recording) { c.notice(ui::Icon::Ban, "Not in take"); return; }
+    std::string what = "Copy to T" + std::to_string(to + 1); // the History's row and Undo's notice: three words at most
     Edit edit = c.begin_edit(what.c_str(), to, -1, false);
     edit.track_before = std::make_unique<TrackState>(track_state(c, to));
     auto next = std::make_unique<TrackState>(track_state(c, from));
@@ -48,28 +48,30 @@ void copy_track(Context& c, unsigned from, unsigned to) {
     restore_track(c, to, *next); // the source's motion comes in its patterns
     c.own_plugins(to, &edit); // its plug-ins in entries of their own now, so a redo brings back these, not new ones each time
     edit.track_after = std::make_unique<TrackState>(track_state(c, to));
-    const auto dropped = c.undo_dropped_note();
-    c.notice(dropped.empty() ? what : dropped);
+    const auto dropped = c.undo_dropped_note(); // undo steps let go for those entries: said in place of the copy's own
+    c.notice(ui::Icon::Copy, dropped.empty() ? "T" + std::to_string(from + 1) + " to T" + std::to_string(to + 1) : dropped);
     c.edits.push(std::move(edit));
 }
 
+// For a notice (N9-A): "Not in take", "L1 recording", "Recording".
 std::string swap_waits(const Context& c, unsigned a, unsigned b) {
     a %= track_count; b %= track_count;
-    if (c.ui.recording) return "not in a take";
+    if (c.ui.recording) return "Not in take";
     for (unsigned l = 0; l < loop_tracks; ++l) {
         uint8_t source = c.project.looper.loops[l].source;
         if (!looper::source_is_track(source) || (source - 1u != a && source - 1u != b)) continue;
         auto state = c.host.looper().view(l).state; // the Looper keeps its source through a take
-        if (state == Looper::State::Recording || state == Looper::State::Overdub) return "after L" + std::to_string(l + 1) + "'s take";
+        if (state == Looper::State::Recording || state == Looper::State::Overdub) return "L" + std::to_string(l + 1) + " recording";
     }
     const auto& in = c.ui.settings.input;
-    if (in.source == InputSource::Track && (in.track == a || in.track == b) && c.host_recording()) return "after the recording";
+    if (in.source == InputSource::Track && (in.track == a || in.track == b) && c.host_recording()) return "Recording";
     return {};
 }
 
 void trade_tracks(Context& c, unsigned a, unsigned b) {
     a %= track_count; b %= track_count;
     if (a == b) return;
+    if (c.ui.copying == UiState::Copying::Bars) c.ui.stop_copying(); // a section in hand on Song names its tracks by number
     c.stage_tick(UINT32_MAX); // a sound still waiting to load lands on the track it was turned on first
     auto changed = swap_tracks(c.project, c.patterns, a, b);
     swap_track_views(c.ui, a, b);
@@ -80,6 +82,7 @@ void trade_tracks(Context& c, unsigned a, unsigned b) {
                       records.end());
     }
     std::swap(c.chain_queued[a], c.chain_queued[b]);
+    std::swap(c.chain_queued_start[a], c.chain_queued_start[b]);
     c.free_retired();
     send_track(c, a);
     send_track(c, b);
@@ -122,33 +125,47 @@ void trade_tracks(Context& c, unsigned a, unsigned b) {
 void move_track(Context& c, unsigned from, unsigned to) {
     from %= track_count; to %= track_count;
     if (from == to) return;
-    if (auto why = swap_waits(c, from, to); !why.empty()) { c.notice("Move track: " + why); return; }
+    if (auto why = swap_waits(c, from, to); !why.empty()) { c.notice(ui::Icon::Ban, why); return; }
     bool trade = track_clearable(c.project.tracks[to], c.patterns.at[to]); // something there: the two trade places
     std::string a = std::to_string(from + 1), b = std::to_string(to + 1);
-    std::string what = trade ? "Swap tracks " + a + " and " + b : "Move track " + a + " to " + b;
+    std::string what = (trade ? "Swap with T" : "Move to T") + b; // the History's row and Undo's notice
     Edit edit = c.begin_edit(what.c_str(), to, -1, false);
     edit.swap_a = int8_t(from); edit.swap_b = int8_t(to);
     trade_tracks(c, from, to);
-    c.notice(what);
+    c.notice(ui::Icon::Swap, "T" + a + (trade ? " and T" : " to T") + b);
     c.edits.push(std::move(edit));
 }
 
 void clear_track(Context& c, unsigned t) {
     t %= track_count;
     std::string name = "Track " + std::to_string(t + 1);
-    if (c.ui.recording) { c.notice("Clear track: not in a take"); return; }
-    if (!track_clearable(c.project.tracks[t], c.patterns.at[t])) { c.notice(name + " is empty"); return; }
+    if (c.ui.recording) { c.notice(ui::Icon::Ban, "Not in take"); return; }
+    if (!track_clearable(c.project.tracks[t], c.patterns.at[t])) { c.notice(ui::Icon::Ban, name + " empty"); return; }
     std::string what = "Clear track " + std::to_string(t + 1);
     Edit edit = c.begin_edit(what.c_str(), t, -1, false);
     edit.track_before = std::make_unique<TrackState>(track_state(c, t));
     auto next = std::make_unique<TrackState>();
     next->track.mix = c.project.tracks[t].mix; // the strip stays, and its colour (issue 69)
+    next->track.mix.mute = next->track.mix.solo = false; // not its mute or solo: an empty track has no MUTE to undo them (issue 161)
     next->track.colour = c.project.tracks[t].colour;
-    for (auto& p : next->patterns) p.length = c.project.bar_ticks();
+    for (unsigned n = 0; n < pattern_count; ++n) next->patterns[n].length = c.project.bar_ticks(n);
     restore_track(c, t, *next);
     edit.track_after = std::move(next);
-    c.notice(name + " cleared");
+    c.notice(ui::Icon::Trash, name + " cleared");
     c.edits.push(std::move(edit));
+}
+
+void remove_sound(Context& c, unsigned t) {
+    t %= track_count;
+    if (c.project.tracks[t].engine == EngineKind::None) return;
+    c.close_gesture();
+    std::string what = "Remove T" + std::to_string(t + 1) + " sound";
+    Edit edit = c.begin_edit(what.c_str(), t, -1, false);
+    edit.track_before = std::make_unique<TrackState>(track_state(c, t));
+    c.load_sound(t, EngineKind::None, 0);
+    edit.track_after = std::make_unique<TrackState>(track_state(c, t));
+    c.edits.push(std::move(edit));
+    c.dirty = true;
 }
 
 } // namespace melodee

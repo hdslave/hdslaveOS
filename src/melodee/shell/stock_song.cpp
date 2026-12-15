@@ -37,7 +37,7 @@ void move(Context& c, int delta) {
 void insert_step(Context& c) {
     auto& s = c.project.stock_song;
     auto& ui = c.ui;
-    if (s.count >= Project::StockSong::most) { c.notice("Song: full"); return; }
+    if (s.count >= Project::StockSong::most) { c.notice(ui::Icon::Bars, "Song full"); return; }
     const unsigned at = s.count ? std::min<unsigned>(ui.song_step, s.count - 1) + 1u : 0u;
     for (unsigned n = s.count; n > at; --n) s.steps[n] = s.steps[n - 1];
     s.steps[at] = uint8_t(c.project.scene % pattern_count);
@@ -64,7 +64,7 @@ void remove_step(Context& c) {
 // Export > Sequence: the song as the lowest free sequence, one undo step for its patterns.
 void song_to_sequence(Context& c) {
     const int column = stock_song_target(c.project, c.patterns);
-    if (column < 0) { c.notice("Song: no empty sequence"); return; }
+    if (column < 0) { c.notice(ui::Icon::Ban, "No empty sequence"); return; }
     auto made = std::make_unique<std::array<Pattern, track_count>>();
     bool cut = false;
     if (!stock_song_sequence(c.project, c.patterns, stock_song_fresh_tempo(c), *made, cut)) return;
@@ -88,7 +88,7 @@ void song_to_sequence(Context& c) {
     c.project.stock_song.from_song[size_t(column) / 32] |= 1u << (unsigned(column) % 32);
     c.edits.push(std::move(edit));
     c.dirty = true;
-    if (cut) c.notice("Song: cut to " + std::to_string(max_bars) + " bars");
+    if (cut) c.notice(ui::Icon::Bars, std::to_string(max_bars) + " bars max"); // the song cut to it
 }
 } // namespace
 

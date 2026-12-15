@@ -29,6 +29,7 @@ PadJob pad_job(const UiState& ui);
 // Overlays drawn over any page. draw_overlays() draws whichever are open,
 // after the page (the app and the previews both call it).
 void draw_overlays(ui::Paint& p, const Snapshot& s);
+void draw_options(ui::Paint& p, const Snapshot& s); // a device's options over the page (shell/options_sheet.h)
 void draw_track_overlay(ui::Paint& p, const Snapshot& s); // a track move or copy: the sixteen tracks
 void draw_seq_sheet(ui::Paint& p, const Snapshot& s);     // Seq held a moment: the track's patterns (pages/seq_sheet.cpp)
 void draw_repeat_keys(ui::Paint& p, const Snapshot& s);   // Note Repeat on: its rates on B1-B3

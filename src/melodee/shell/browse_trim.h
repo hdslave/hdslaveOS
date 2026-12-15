@@ -4,10 +4,11 @@
 #include "melodee/shell/zoom_view.h"
 #include <array>
 
-// Samples' trim sheet: the audio file under the cursor trimmed before it goes onto a pad. K2 is its START, K3 its END
-// (UiState::BrowseTrim). The first turn reads the file into a sample slot, as Push would, and raises the sheet over the
-// list: the whole file, and a closer view round the handle turned last. Unzoomed, each pot turns across the whole
-// file and the view (about 120 ms) follows its handle; Shift + K2 / K3 set a zoom as on Trim, and then the pot turns
+// Samples' trim sheet: the audio file under the cursor trimmed before it goes onto a pad (UiState::BrowseTrim). On the
+// list K1 is JUMP and K2 END; a turn of K2 (or Shift + K1 / K2) reads the file into a sample slot, as Push would, and
+// raises the sheet over the list: the whole file, and a closer view round the handle turned last. While it is up K1
+// is START, K2 END and K3 JUMP, as TRIM's K1 START, K2 END (bindings.cpp). Unzoomed, each pot turns across the whole
+// file and the view (about 120 ms) follows its handle; Shift + K1 / K2 set a zoom as on Trim, and then the pot turns
 // across the view on screen. The wheel moves the handle turned last, finer, as on Trim. Push or Shift + pad load the
 // file with START and END on the pad; the file on the card is not changed. Pure, so the test runs it as it is.
 namespace melodee {
@@ -41,7 +42,7 @@ inline void browse_moved(BrowseTrim& b, const Project& project, FrameView was) {
     zoom_follow(b.view, browse_key(b), was, h.at(b.focus), h.frames, b.zoom);
 }
 
-// K2 START and K3 END (K1 is JUMP). Not read yet: cards with no range the pots can drive, so a turn raises the sheet
+// START and END (K1 and K2 while the sheet is up). Not read yet: cards with no range the pots can drive, so a turn raises the sheet
 // and moves nothing. With an own zoom the pot covers the view on screen, else the whole file.
 inline std::array<Binding, 2> browse_cards(const Project& project, const BrowseTrim& b) {
     using K = Binding::Kind;

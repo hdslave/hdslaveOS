@@ -18,6 +18,7 @@ bool tight = false;       // an outline face's letters closed up a little, for a
 struct AppFace {
     std::vector<FaceFile> files; // one variable font, or the four weights
     float scale = 1, tracking = 0;
+    bool ligatures = true;
     bool set() const { return !files.empty(); }
 } app_face;
 
@@ -75,6 +76,7 @@ juce::Font make_font(float size, Weight weight, bool caps) {
     if (pixel_face()) return juce::Font(juce::FontOptions(typefaces()[size_t(weight)]).withPointHeight(pixel_size(size)));
     if (app_face.set()) { // the app's face: its own scale and spacing, the kerning factor a share of its own height
         auto options = juce::FontOptions(typefaces()[size_t(weight)]).withPointHeight(size * app_face.scale);
+        if (!app_face.ligatures) options = options.withFeatureDisabled("liga");
         float tracking = app_face.tracking + (caps ? type::caps_tracking : 0) - (tight ? 0.04f : 0);
         if (tracking != 0) {
             const float height = juce::Font(juce::FontOptions(typefaces()[0]).withPointHeight(100)).getHeight() / 100;
@@ -151,6 +153,14 @@ struct LayoutHash {
 
 std::vector<TextIssue>* audit = nullptr;
 
+// The frame the audit sees (audit_text() starts one): each string's ink as drawn and not covered since, and the
+// strings measured, for the checks Paint::text makes beside the box's (TextIssue's `why`).
+struct Inked { juce::String text; juce::Rectangle<float> ink; std::vector<TextIssue> pending; }; // pending: reported at the frame's end unless covered
+struct Measured { juce::String text; float size; Weight weight; bool caps; };
+std::vector<Inked> inked;
+std::vector<Measured> measured;
+constexpr size_t measured_kept = 256;
+
 template <typename Map> void bound(Map& map, size_t most) { if (map.size() >= most) map.clear(); }
 
 const juce::Font& cached_font(float size, Weight weight, bool caps) {
@@ -187,16 +197,82 @@ const juce::GlyphArrangement& cached_layout(const juce::String& value, float siz
     arrangement.justifyGlyphs(0, arrangement.getNumGlyphs(), 0, 0, w, h, justify);
     return layouts.emplace(std::move(key), std::move(arrangement)).first->second;
 }
+
+bool word_char(juce::juce_wchar c) { return juce::CharacterFunctions::isLetterOrDigit(c); }
+
+// The audit's checks on a string as drawn at x, y (its layout's ink, the clip and the screen, the strings drawn and
+// measured before it in the frame), each a TextIssue with its `why`; then its ink is kept for the next.
+void check_drawn(juce::Graphics& g, const juce::String& value, const juce::GlyphArrangement& layout, float x, float y,
+                 float w, float h, const Paint::Text& style) {
+    juce::Path path;
+    layout.createPath(path);
+    if (path.isEmpty()) return; // spaces
+    const auto ink = path.getBounds().translated(x, y);
+    const auto clip = g.getClipBounds().toFloat();
+    const auto screen = juce::Rectangle<float>(0, 0, float(zone::width), float(zone::height));
+    const float size = std::max(style.size, type::floor);
+    if (!screen.intersects(ink) || !clip.intersects(ink)) return; // not seen at all
+    std::vector<TextIssue> found;
+    if (!screen.expanded(0.5f).contains(ink)) found.push_back({value, style.size, ink.getWidth(), ink.getWidth(), "off the screen"});
+    else if (!clip.expanded(0.5f).contains(ink)) found.push_back({value, style.size, ink.getWidth(), ink.getWidth(), "cut by the clip"});
+    if (h + 0.5f < size) found.push_back({value, style.size, size, h, "box shorter"});
+    // A longer string in this style, the same up to the middle of a word, measured since the string drawn before and
+    // too wide for the box: this one is it cut to fit (a loop dropping letters, an abbreviation by prefix).
+    for (auto m = measured.rbegin(); m != measured.rend(); ++m) {
+        if (m->size != size || m->weight != style.weight || m->caps != style.caps || m->text.length() <= value.length()) continue;
+        if (!m->text.startsWith(value) || !word_char(value.getLastCharacter()) || !word_char(m->text[value.length()])) continue;
+        if (juce::CharacterFunctions::isDigit(value.getLastCharacter()) && juce::CharacterFunctions::isDigit(m->text[value.length()])) continue; // 1 and 128: two numbers
+        const float whole = cached_width(m->text, size, style.weight, style.caps);
+        if (whole > w + 0.5f) {
+            found.push_back({value, style.size, whole, ink.getWidth(), "shortened", m->text});
+            break;
+        }
+    }
+    const auto seen = ink.getIntersection(clip);
+    for (const auto& other : inked) {
+        if (other.text == value && other.ink.getPosition().getDistanceFrom(seen.getPosition()) < 0.5f) continue; // drawn again in place
+        const auto both = other.ink.getIntersection(seen);
+        if (both.getWidth() > 1 && both.getHeight() > 1) { found.push_back({value, style.size, both.getWidth(), both.getHeight(), "overlaps", other.text}); break; }
+    }
+    inked.push_back({value, seen, std::move(found)});
+    measured.clear(); // what the next string's own fit measures
+}
+
+// A fill over strings drawn before it: opaque, it covers them (gone from the overlap check; one only partly under
+// it is reported); a see-through one over the whole string dims it into the background, out of the check too. A
+// line (under 3 px across: a playhead, a mark) crossing a string covers nothing.
+void check_fill(juce::Graphics& g, juce::Rectangle<float> area, juce::Colour c) {
+    area = area.getIntersection(g.getClipBounds().toFloat());
+    if (area.isEmpty()) return;
+    const bool opaque = c.isOpaque() && area.getWidth() >= 3 && area.getHeight() >= 3;
+    for (auto it = inked.begin(); it != inked.end();) {
+        const auto both = area.getIntersection(it->ink);
+        if (area.contains(it->ink)) { it = inked.erase(it); continue; }
+        if (opaque && both.getWidth() > 1 && both.getHeight() > 1) {
+            for (auto& issue : it->pending) audit->push_back(std::move(issue));
+            audit->push_back({it->text, 0, both.getWidth(), both.getHeight(), "partly covered"});
+            it = inked.erase(it);
+            continue;
+        }
+        ++it;
+    }
+}
 } // namespace
 
 void use_face(unsigned face) { face_in_use = face % face_choices; }
-void use_app_face(std::vector<FaceFile> files, float scale, float tracking) { app_face = {std::move(files), scale, tracking}; }
+void use_app_face(std::vector<FaceFile> files, float scale, float tracking, bool ligatures) { app_face = {std::move(files), scale, tracking, ligatures}; }
 unsigned face_count() { return face_choices; }
 const char* face_name(unsigned face) { return faces[face % faces.size()].name; }
 
 juce::Font font(float size, Weight weight, bool caps) { return cached_font(std::max(size, type::floor), weight, caps); }
 
-void audit_text(std::vector<TextIssue>* sink) { audit = sink; }
+void audit_text(std::vector<TextIssue>* sink) {
+    if (audit) // the frame's end: what is still seen reports what was found on it
+        for (auto& drawn : inked) for (auto& issue : drawn.pending) audit->push_back(std::move(issue));
+    audit = sink;
+    inked.clear();
+    measured.clear();
+}
 namespace { ControlsSeen* seen_controls = nullptr; }
 void audit_controls(ControlsSeen* sink) { seen_controls = sink; }
 ControlsSeen* controls_sink() { return seen_controls; }
@@ -204,6 +280,10 @@ void report_text_issue(const TextIssue& issue) { if (audit) audit->push_back(iss
 
 float Paint::width(const juce::String& asked, const Text& style) const {
     auto value = shown(asked);
+    if (audit && value.isNotEmpty()) { // a string measured: a shorter one drawn after it may be it cut to fit
+        if (measured.size() >= measured_kept) measured.erase(measured.begin(), measured.begin() + measured_kept / 2);
+        measured.push_back({value, std::max(style.size, type::floor), style.weight, style.caps});
+    }
     return cached_width(value, std::max(style.size, type::floor), style.weight, style.caps);
 }
 
@@ -267,6 +347,7 @@ float Paint::text(const juce::String& original, float x, float y, float w, float
     if (g.clipRegionIntersects(area.getSmallestIntegerContainer()))
     {
         const auto& layout = cached_layout(value, style.size, style.weight, style.caps, w, h, justify);
+        if (audit) check_drawn(g, value, layout, x, y, w, h, style);
         if (pixel_face() && layout.getNumGlyphs() > 0) { // the first glyph's corner and baseline on whole pixels, so every square is sharp
             const auto& first = layout.getGlyph(0);
             float gx = x + first.getLeft(), gy = y + first.getBaselineY();
@@ -309,6 +390,7 @@ void Paint::background(int y, int height) {
 }
 
 void Paint::fill(float x, float y, float w, float h, juce::Colour c, float radius) {
+    if (audit) check_fill(g, {x, y, w, h}, c);
     g.setColour(c);
     radius = corner(radius);
     if (radius > 0) g.fillRoundedRectangle(x, y, w, h, radius);

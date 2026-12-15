@@ -5,8 +5,8 @@
 #include "melodee/shell/ui_state.h"
 
 // Note Repeat, as on the MPC (MELODEE_PARITY.md, phase 1c): it stays on the
-// page. A tap latches it, a hold lasts while held. While it is on, B1-B3 pick its rate, 1/8, 1/16, 1/32, and with Shift held
-// their triplets; the repeats swing with the project. Every pad held repeats,
+// page. A tap latches it, a hold lasts while held. While it is held (latched: on the note pages, repeat_keys()),
+// B1-B3 pick its rate, 1/8, 1/16, 1/32, and with Shift held their triplets; the repeats swing with the project. Every pad held repeats,
 // together (engine/note_repeat.h); the arp is apart (Stage's ARP). MIDI thread.
 namespace melodee {
 
@@ -15,13 +15,19 @@ class Context;
 constexpr uint32_t repeat_hold_ms = 400;   // longer than this, Note Repeat was held, not tapped
 
 void repeat_button(Context& c, bool pressed);
-// Whether B1-B3 pick the rate here: repeat on, and not on Song or the Looper, whose own keys stay (the Looper's
-// pads are the loop grid, which repeats nothing).
-// On Stage only while Note Repeat is held: latched, B1-B3 stay Stage's (its ARP page has the rate on K2).
+// The pages where a latched Note Repeat keeps B1-B3 for its rate: those whose pads write notes, Roll and Step Edit
+// with its pads on PLAY. Elsewhere B1-B3 stay the page's (BACK on a list page, a hub's row, Stage's sections, whose
+// ARP has the rate on K2). Keys and Pads show only while SAMPLE is held, which takes B1-B3 first (sample_key).
+inline bool repeat_latched_page(const UiState& ui) {
+    return ui.page == PageId::Roll || (ui.page == PageId::StepEdit && !ui.step_pads());
+}
+// Whether B1-B3 pick the rate here: repeat on, not on Song or the Looper, whose own keys stay (the Looper's pads are
+// the loop grid, which repeats nothing); while NOTE REPEAT is held, or latched on repeat_latched_page(). The stock
+// app: whenever it is on.
 inline bool repeat_keys(const Project& project, const UiState& ui) {
-    if (ui.page == PageId::Stage && !stock_controls()) return project.tracks[ui.track % track_count].repeat && ui.repeat_held;
     if (stock_sequencer() && (ui.page == PageId::Scenes || ui.page == PageId::StepEdit || ui.page == PageId::TimeCorrect)) return false; // the stock app: those pages' own keys
-    return project.tracks[ui.track % track_count].repeat && ui.page != PageId::Song && ui.page != PageId::Looper;
+    if (!project.tracks[ui.track % track_count].repeat || ui.page == PageId::Song || ui.page == PageId::Looper) return false;
+    return stock_controls() || ui.repeat_held || repeat_latched_page(ui);
 }
 // The arp rate (engine/arp.h) B1-B3 pick: 1/8, 1/16, 1/32; with Shift, 1/8T, 1/16T, 1/32T. The lit key again
 // steps on (roadmap P1): B1 to 1/4, B3 to 1/64 (and their triplets), and back; B2 stays.

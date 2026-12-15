@@ -31,7 +31,7 @@ enum class PadContext : uint8_t {
     KeyCopy,      // Shift + Erase on a synth's play page, Roll or Step Edit: the key whose notes to copy, then where
     StepCopy,     // Shift + Erase on Step Edit, the pads on the steps: the step to copy, then where
     PadErase,     // Erase held on a kit: the pad, or its notes while playing
-    KeyErase,     // Erase held where the pads play a synth's keys: that key's notes, asked first
+    KeyErase,     // Erase held where the pads play a synth's keys: that key's notes (one undo)
     Page,         // the page's own job (pages/page.h pad_job)
 };
 
@@ -62,9 +62,9 @@ inline PadContext pad_context(const UiState& ui, const Track& track, const PadFa
     if (ui.page == PageId::Scenes) return C::Page;       // Scenes' pads launch scenes; Erase + pad clears one
     if (ui.resample_pick) return C::ResamplePick;
     if (facts.kit_pads && ui.copying == UiState::Copying::Pads) return C::PadCopy;
-    if (ui.copying == UiState::Copying::Keys && (facts.key_pads || ui.page == PageId::Roll || (ui.page == PageId::StepEdit && !ui.step_pads)))
+    if (ui.copying == UiState::Copying::Keys && (facts.key_pads || ui.page == PageId::Roll || (ui.page == PageId::StepEdit && !ui.step_pads())))
         return C::KeyCopy;
-    if (ui.copying == UiState::Copying::Steps && ui.page == PageId::StepEdit && ui.step_pads) return C::StepCopy;
+    if (ui.copying == UiState::Copying::Steps && ui.page == PageId::StepEdit && ui.step_pads()) return C::StepCopy;
     if (facts.kit_pads && ui.erase) return C::PadErase;
     if (facts.key_pads && ui.erase) return C::KeyErase;
     return C::Page;

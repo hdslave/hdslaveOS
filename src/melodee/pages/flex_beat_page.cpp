@@ -10,6 +10,8 @@
 #include "melodee/engine/pad_fx_info.h"
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
+#include "melodee/shell/app_profile.h"
+#include "melodee/ui/pad_grid.h"
 
 namespace melodee {
 namespace {
@@ -20,9 +22,10 @@ void draw(Paint& p, const Snapshot& s) {
     const auto& f = s.project.flex;
     Header h = header_of(s);
     h.left.push_back(pill("FLEX BEAT"));
-    // Two chips at most: stopped, what it waits for (it plays over a running transport only); playing, its mode (K1's).
+    // Stopped, what it waits for (it plays over a running transport only). Its mode is K1's MODE card's; the stock
+    // app's pill says it again while playing.
     if (!s.playing) h.left.push_back(pill(Icon::Play, "PRESS PLAY", colour::amber));
-    else h.left.push_back(pill(f.mode ? "LOOP" : "ONE SHOT", colour::mid));
+    else if (stock_flex_beat()) h.left.push_back(pill(f.mode ? "LOOP" : "ONE SHOT", colour::mid));
     h.right.push_back(label("MASTER", colour::mid));
     SoftKeys keys {{"", "", "QUANTIZE"}, -1, c};
     keys.toggles = 4; // on or off: its LED
@@ -35,9 +38,10 @@ void draw(Paint& p, const Snapshot& s) {
     juce::StringArray names; // one case for all sixteen
     for (unsigned n = 0; n < flex_pads; ++n) names.add(juce::String(flex_beat(n).name).toUpperCase());
     bool capitals = cells_in_capitals(p, names, plain(c, type::small, Weight::SemiBold), w - 8);
+    const PadGrid grid {zone::pad, top, w, ch, gap, gap};
     for (unsigned n = 0; n < flex_pads; ++n) {
-        unsigned row = 3 - n / 4, column = n % 4;
-        float x = zone::pad + column * (w + gap), y = top + row * (ch + gap);
+        const PadCell at = grid.at(n);
+        const float x = at.x, y = at.y;
         bool on = n == playing, chosen = n == s.ui.flex_chosen && !on && n;
         p.fill(x, y, w, ch, on ? c : n == 0 ? colour::quiet : colour::surf, 4);
         if (chosen) p.ring(x, y, w, ch, c, 4, 1); // waiting for its sixteenth

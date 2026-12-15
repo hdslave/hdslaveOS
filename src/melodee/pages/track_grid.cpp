@@ -5,6 +5,8 @@
 // Pad Bank is held (its pads pick a track) or a track copy picks its tracks.
 #include "melodee/pages/common.h"
 #include "melodee/shell/pad_bank.h"
+#include "melodee/shell/pattern_name.h"
+#include "melodee/ui/pad_grid.h"
 #include <cmath>
 
 namespace melodee {
@@ -29,6 +31,7 @@ float meter_of(const Snapshot& s, unsigned t) {
 
 // One cell: number, the pattern it plays, the engine as a glyph, the level up its right edge; muted, a crossed speaker.
 void cell(Paint& p, const Snapshot& s, unsigned t, float x, float y, int copying) {
+    report_cell(t, x, y, cell_w, cell_h); // the console's cursor over the pads (melodee/console/)
     const auto& track = s.project.tracks[t];
     auto number = juce::String(t + 1);
     if (!track.used()) {
@@ -36,12 +39,12 @@ void cell(Paint& p, const Snapshot& s, unsigned t, float x, float y, int copying
         p.text(number, x + 6, y + 2, 24, 16, plain(colour::dim, type::body, Weight::Bold));
         return;
     }
-    bool selected = t == s.ui.track, muted = track.mix.mute;
+    bool selected = t == s.ui.track, muted = s.track_muted(t);
     auto c = track_colour(t);
     p.fill(x, y, cell_w, cell_h, selected ? colour::raised : colour::surf, 3);
     if (selected) p.fill(x, y, 2.5f, cell_h, c, 1);
     p.text(number, x + 6, y + 2, 20, 16, plain(muted ? colour::dim : c, type::body, Weight::Bold));
-    p.text("P" + juce::String(track.pattern + 1), x + 6, y + 16, 24, 14, plain(colour::dim, type::small, Weight::Medium));
+    p.text(juce::String(pattern_name(track.pattern)), x + 6, y + 16, 24, 14, plain(colour::dim, type::small, Weight::Medium));
     bool frozen = s.freeze[t].frozen(); // freeze plan F2c: a snowflake in place of the engine (F2d: on a tile, deep)
     Icon snow = s.freeze[t].state == FreezeState::Deep ? Icon::DeepSnow : Icon::Snow;
     icon(p, muted ? Icon::SpeakerOff : frozen ? snow : engine_icon(track.engine), x + 26, y + 5, 12,
@@ -70,8 +73,8 @@ void strip(Paint& p, const Snapshot& s) {
     for (int l = 0; l < lines.size(); ++l) p.text(lines[l], x + 6, y + 19 + l * 12, iw, 14, p.fit(lines[l], name, iw, type::floor));
     float fy = y + 48, fh = h - 56;
     column(p, x + 8, fy, 7, fh, track.mix.level / 127.0f, c);
-    column(p, x + 18, fy, 3, fh, track.mix.mute ? 0 : meter_of(s, t), c.withAlpha(0.6f));
-    if (track.mix.mute) icon(p, Icon::SpeakerOff, x + 40, fy + fh - 14, 12, colour::rec, 1.4f);
+    column(p, x + 18, fy, 3, fh, s.track_muted(t) ? 0 : meter_of(s, t), c.withAlpha(0.6f));
+    if (s.track_muted(t)) icon(p, Icon::SpeakerOff, x + 40, fy + fh - 14, 12, colour::rec, 1.4f);
     // Pan: an arc over the top, the needle where it points.
     float cx = x + 46, cy = fy + 22, r = 12;
     juce::Path arc;
@@ -97,9 +100,10 @@ void strip(Paint& p, const Snapshot& s) {
 
 void track_grid(Paint& p, const Snapshot& s) {
     int copying = s.ui.copying == UiState::Copying::Tracks ? s.ui.copy_from : -1;
+    constexpr PadGrid grid {zone::pad, top, cell_w, cell_h, gap, gap};
     for (unsigned t = 0; t < track_count; ++t) {
-        unsigned row = 3 - t / 4, col = t % 4; // pad 1 bottom left
-        cell(p, s, t, zone::pad + col * (cell_w + gap), top + row * (cell_h + gap), copying);
+        const PadCell at = grid.at(t); // pad 1 bottom left
+        cell(p, s, t, at.x, at.y, copying);
     }
     strip(p, s);
 }

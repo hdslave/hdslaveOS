@@ -24,6 +24,7 @@
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/print_engine.h"
 #include "melodee/shell/sample_library.h"
+#include "melodee/shell/pattern_name.h"
 #include <filesystem>
 #include <algorithm>
 
@@ -43,11 +44,10 @@ std::vector<uint8_t> Context::export_bytes(unsigned& left) {
     return melodee::save_project(*laid, *bank, &states, &prints);
 }
 
-static std::string export_said(bool live) { return live ? "Live Set: " : "MPC 3: "; }
-
-static std::string exporting_note(bool live, unsigned left) {
-    return left ? export_said(live) + "exporting; " + std::to_string(left) + (left == 1 ? " slice hit plays" : " slice hits play") + " its whole pad, no pad free"
-                : export_said(live) + "exporting";
+// The export just handed over: the header's job pill shows it while it runs (Context::job_tick); slice hits that found no
+// free pad (each plays its whole pad in the export) are said here, as a count of the pads short.
+static void exporting_note(Context& c, unsigned left) {
+    if (left) c.notice(ui::Icon::Pads, std::to_string(left) + (left == 1 ? " pad short" : " pads short"));
 }
 
 // The export, handed to the store's thread.
@@ -59,7 +59,7 @@ static void hand_over(ProjectStore& store, bool live, const std::string& path, s
 void Context::song_export_soft(int key) {
     ui.song_export = false;
     if (key == 1) { // roadmap P4: the wheel picked what (a MIDI file needs no song: the patterns playing then)
-        if (!project.song.length() && ui.export_kind < export_kinds::midi) { notice("Mixdown: the song is empty"); return; }
+        if (!project.song.length() && ui.export_kind < export_kinds::midi) { notice(ui::Icon::Ban, "Song empty", "Mixdown: the song is empty"); return; }
         open_name(NameTarget::Mixdown, project.name[0] ? project.name : "Song", sizeof(project.name) - 1, false);
     }
     if (key == 2) song_to_pattern();
@@ -69,25 +69,24 @@ void Context::song_export_soft(int key) {
 // a pattern whose print is up to date), a track at a time, then the export starts (export_tick()).
 void Context::export_project(const std::string& name, bool live) {
     if (!store) return;
-    if (store->exporting() || export_waiting) { notice(export_said(live) + "an export runs"); return; }
+    if (store->exporting() || export_waiting) { notice(ui::Icon::Ban, "Export busy"); return; }
     uint32_t tracks = 0;
     for (unsigned t = 0; t < track_count; ++t) {
         if (project.tracks[t].engine != EngineKind::Plugin) continue;
         for (const auto& pattern : patterns.at[t]) if (!pattern.empty()) { tracks |= 1u << t; break; }
     }
     if (tracks && printer) {
-        if (project_path.empty()) { notice(export_said(live) + "save first, prints go beside the project"); return; }
+        if (project_path.empty()) { notice(ui::Icon::Ban, "Save first"); return; } // its prints go beside the project
         export_name = name;
         export_live = live;
         export_pending = tracks;
         export_printing = -1;
-        export_waiting = true;
-        notice(export_said(live) + "printing plug-in tracks");
+        export_waiting = true; // the header's job pill shows it while it runs (Context::job_tick)
         return;
     }
     unsigned left = 0;
     hand_over(*store, live, project_path, export_bytes(left), name);
-    notice(exporting_note(live, left));
+    exporting_note(*this, left);
 }
 
 void Context::export_tick() {
@@ -109,20 +108,19 @@ void Context::export_tick() {
         job.known = prints;
         if (!printer->start(std::move(job))) return; // busy after all: the next pass
         export_pending &= ~(1u << t);
-        export_printing = int(t);
-        notice(export_said(export_live) + "printing track " + std::to_string(t + 1));
+        export_printing = int(t); // the header's job pill shows it while it runs (Context::job_tick)
         return;
     }
     export_waiting = false;
     unsigned left = 0;
     hand_over(*store, export_live, project_path, export_bytes(left), export_name);
-    notice(exporting_note(export_live, left));
+    exporting_note(*this, left);
 }
 
 void Context::song_to_pattern() {
     const auto& song = project.song;
     unsigned bars = song.length();
-    if (!bars) { notice("Song: empty"); return; }
+    if (!bars) { notice(ui::Icon::Ban, "Song empty"); return; }
     bool cut = bars > max_bars;
     bars = std::min(bars, max_bars);
     uint32_t bar = project.bar_ticks();
@@ -133,9 +131,9 @@ void Context::song_to_pattern() {
         for (unsigned n = 0; n < song.count && free; ++n) free = song.clips[n].pattern != p;
         if (free) column = int(p);
     }
-    if (column < 0) { notice("Song: no empty pattern"); return; }
+    if (column < 0) { notice(ui::Icon::Ban, "No empty clip"); return; }
     Edit edit;
-    edit.what = "Song to P" + std::to_string(column + 1);
+    edit.what = "Song to " + pattern_name(unsigned(column));
     edit.track = ui.track;
     edit.column = int16_t(column);
     bool full = false;
@@ -146,12 +144,13 @@ void Context::song_to_pattern() {
         edit.column_before.emplace_back(uint8_t(t), patterns.at[t][size_t(column)]);
         edit.column_after.emplace_back(uint8_t(t), std::move(out));
     }
-    if (edit.column_after.empty()) { notice("Song: no notes"); return; }
+    if (edit.column_after.empty()) { notice(ui::Icon::Ban, "No notes"); return; }
     for (const auto& [t, value] : edit.column_after) restore_pattern(t, unsigned(column), value);
     std::string what = edit.what;
     edits.push(std::move(edit));
     dirty = true;
-    notice(what + (cut ? ", 128 bars" : full ? ", notes full" : ""));
+    const std::string to = pattern_name(unsigned(column)); // "B5 · 128 bars": the song was longer; "notes full": some left out
+    notice(ui::Icon::Pattern, cut ? to + " \xc2\xb7 128 bars" : full ? to + " \xc2\xb7 notes full" : what);
 }
 
 } // namespace melodee

@@ -15,6 +15,9 @@ namespace {
 constexpr uint32_t move_gesture = 0x40710000u;  // Shift + wheel's moves, one undo while they go on
 constexpr uint32_t value_gesture = 0x40720000u; // a control's turns of a point's value (^ its card's key)
 
+// A lane of picks, not of a value that moves: its points hold, no lines between.
+bool lane_holds(unsigned param) { return param == motion_pad_mute || param == motion_track_mute || param == motion_flex; }
+
 int hand_lane(Context& c) { return motion_hand_lane(c.project, c.ui, c.pattern()); }
 
 // The lane's own points (locks aside) strictly between `from` and `to`, the nearest to `from`; -1 for none.
@@ -44,11 +47,11 @@ void take_lane(Context& c, int lane) {
     auto it = std::find(lanes.begin(), lanes.end(), lane);
     if (it == lanes.end()) return;
     motion_take(c.ui, lanes, unsigned(it - lanes.begin()));
-    c.ui.last_pot = int8_t((it - lanes.begin()) % 3); c.ui.last_pot_shift = false; c.ui.turning = -1;
+    c.ui.last_pot = int8_t((it - lanes.begin()) % 3); c.ui.last_pot_shift = false; c.ui.last_pot_page = c.ui.page; c.ui.turning = -1;
 }
 
 bool lane_editable(Context& c, int lane) {
-    if (lane < 0 || !motion_param(c.track(), lane, &c.project).info) { c.notice("No lane here"); return false; }
+    if (lane < 0 || !motion_param(c.track(), lane, &c.project).info) { c.notice(ui::Icon::Ban, "No lane here"); return false; }
     return !c.frozen_edit(c.ui.track); // freeze plan F2b: asks to unfreeze first
 }
 
@@ -56,7 +59,7 @@ bool lane_editable(Context& c, int lane) {
 
 bool motion_too_many_ramps(Context& c, const Pattern& p) {
     if (p.ramps_at_once() <= motion_ramps_at_once) return false;
-    c.notice("Too many lines at once");
+    c.notice(ui::Icon::Motion, std::to_string(motion_ramps_at_once) + " lines max"); // lanes going in a line at once (model/limits.h)
     return true;
 }
 
@@ -117,7 +120,7 @@ void motion_draw_toggle(Context& c) {
     }
     ui.motion_lane = hand_lane(c); // off: the point under the cursor stays the cursor's
     release_pots(ui); // the cards may show the points' values now
-    c.notice(ui.motion_draw ? "Draw on" : "Draw off");
+    c.notice(ui::Icon::Motion, ui.motion_draw ? "Draw on" : "Draw off");
 }
 
 void motion_point_push(Context& c) {
@@ -127,9 +130,9 @@ void motion_point_push(Context& c) {
     unsigned lp = lane_param(lane), lk = lane_pad(lane) % sampler_pads;
     uint32_t at = motion_cursor(c.ui, c.pattern());
     if (const auto* here = motion_point_here(c)) { // Push on a point: a line to the next, or hold
-        bool ramp = !here->ramp && lp != motion_pad_mute;
-        if (ramp == here->ramp) { c.notice("MUTE points hold"); return; }
-        if (!ramp && here->tick >= c.pattern().length) { c.notice("The end's point is a line"); return; } // held there, it would hide
+        bool ramp = !here->ramp && !lane_holds(lp);
+        if (ramp == here->ramp) { c.notice(ui::Icon::Ban, lp == motion_flex ? "FLEX points hold" : "MUTE points hold"); return; }
+        if (!ramp && here->tick >= c.pattern().length) { c.notice(ui::Icon::Ban, "End cannot hold"); return; } // the end's point is a line: held there, it would hide
         bool kept = false;
         c.edit_pattern(c.ui.track, c.track().pattern, ramp ? "Motion point: line" : "Motion point: hold", [&] {
             MotionPoint was = *here, m = was;
@@ -139,15 +142,15 @@ void motion_point_push(Context& c) {
             kept = true;
             c.sync_pattern(c.ui.track, c.track().pattern);
         });
-        if (kept) c.notice(ramp ? "Line to the next point" : "Point holds");
+        if (kept) c.notice(ui::Icon::Motion, ramp ? "Line to next" : "Point holds");
         return;
     }
-    if (c.pattern().lock_at(at, lp, lk)) { c.notice("A lock is here"); return; } // a lock stays a lock (a new point would replace it)
+    if (c.pattern().lock_at(at, lp, lk)) { c.notice(ui::Icon::Lock, "Lock here"); return; } // a lock stays a lock (a new point would replace it)
     MotionPoint m; // a new point at the value the lane has there
     m.tick = at; m.param = uint8_t(lp); m.pad = uint8_t(lk);
     m.value = int16_t(c.pattern().lane_value(at, lp, lk, motion_param(c.track(), lane, &c.project).value));
-    m.ramp = lp != motion_pad_mute; // a mute is on or off: it holds
-    if (!m.ramp && at >= c.pattern().length) { c.notice("No MUTE point on the end"); return; } // only a line sits on the end
+    m.ramp = !lane_holds(lp); // a mute is on or off, a Flex Beat pad picked: it holds
+    if (!m.ramp && at >= c.pattern().length) { c.notice(ui::Icon::Ban, "End cannot hold"); return; } // only a line sits on the end, a MUTE or FLEX BEAT point holds
     bool kept = false, full = false;
     c.edit_pattern(c.ui.track, c.track().pattern, "Add motion point", [&] {
         if (!c.pattern().write_motion(m)) { full = true; return; }
@@ -155,12 +158,12 @@ void motion_point_push(Context& c) {
         kept = true;
         c.sync_pattern(c.ui.track, c.track().pattern);
     });
-    if (full) c.notice("Motion full");
+    if (full) c.notice(ui::Icon::Motion, "Motion full");
     if (!kept) return;
     take_lane(c, lane); // it holds points now: listed, and kept in hand
     c.ui.motion_lane = lane;
     release_pots(c.ui); // the cards show the new point's value now, the lane's there: picked up afresh, no jump
-    c.notice("Point added: " + lane_name(c.track(), lane, &c.project));
+    c.notice(ui::Icon::Motion, notice_name(lane_name(c.track(), lane, &c.project)) + " point");
 }
 
 const MotionPoint* motion_point_for(Context& c, const Binding& b) {

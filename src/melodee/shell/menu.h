@@ -5,6 +5,7 @@
 #include "melodee/shell/features.h"
 #include "melodee/shell/lesson.h"
 #include "melodee/shell/levels_keys.h"
+#include "melodee/shell/sequences.h"
 #include "melodee/shell/ui_state.h"
 #include "surface/controls.h"
 #include <algorithm>
@@ -50,7 +51,7 @@ inline const std::array<MenuPlace, 16>& menu_places() {
     static const std::array<MenuPlace, 16> places {{
         {"STAGE", "SAMPLE", 0, PageId::Stage}, {"BROWSER", "SAMPLE SELECT", 0, PageId::Samples},
         {"RECORD", "SAMPLE RECORD", 0, PageId::Record}, {"CHOP", "CHOP", 0, PageId::Chop},
-        {"SEQUENCE", "SEQ", 1, PageId::Scenes}, {"ROLL", "SEQ, B2", 1, PageId::Roll}, // SEQUENCES is wider than a tile's label at the text floor
+        {"SCENES", "SEQ", 1, PageId::Scenes}, {"ROLL", "SEQ, B2", 1, PageId::Roll},
         {"STEP EDIT", "SHIFT + SEQ", 1, PageId::StepEdit}, {"MOTION", "SEQ, B3", 1, PageId::Motion},
         {"MIXER", "PAD FX + KNOB FX", 2, PageId::Mixer}, {"", "", 2, PageId::Sends}, // pad 10: free since the mixer (step 6), never shown
         {"EFFECTS", "SHIFT + KNOB FX", 2, PageId::Rack}, {"LOOPER", "LOOP + 16 LEVELS", 2, PageId::Looper},
@@ -95,7 +96,7 @@ inline unsigned menu_tile_turn(const UiState& ui, unsigned tile, int delta) {
 enum class MenuJob : uint8_t {
     None, SequenceCapture, SequenceName, SequenceFollowAll, SequenceLaunch, SequenceClear,
     PatternDouble, PatternHalf, PatternClear, TrackMove, TrackCopy, TrackClear, Looper, Freeze, ModAdd, Chords, ChordFile, Stems,
-    TrackName, TrackColour, SequenceColour, Flatten,
+    TrackName, TrackColour, SequenceColour, Flatten, SequenceToSong, SongCopyPart, RollTrig,
 };
 struct MenuItem {
     MenuJob job = MenuJob::None;
@@ -107,8 +108,8 @@ constexpr unsigned menu_here_max = 10;
 // The page's name on the MENU's header, "" for a page with nothing to list.
 inline const char* menu_page_name(PageId page) {
     switch (page) {
-    case PageId::Scenes: return "SEQUENCES";
-    case PageId::Patterns: return "PATTERNS";
+    case PageId::Scenes: return "SCENES";
+    case PageId::Patterns: return "CLIPS";
     case PageId::Roll: return "ROLL";
     case PageId::Motion: return "MOTION";
     case PageId::ModPage: return "MOD";
@@ -116,6 +117,7 @@ inline const char* menu_page_name(PageId page) {
     case PageId::Mixer: return "MIXER";
     case PageId::Rack: case PageId::Bus: case PageId::Master: case PageId::PadFx: return "EFFECTS";
     case PageId::Stage: return "STAGE";
+    case PageId::Song: return "SONG";
     default: return "";
     }
 }
@@ -129,6 +131,7 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
     };
     switch (ui.page) {
     case PageId::Scenes:
+        if (!stock_song()) add(J::SequenceToSong, "INSERT INTO SONG", ""); // issue 129: in hand on Song, to place
         add(J::SequenceCapture, "CAPTURE", "SHIFT + B2");
         add(J::SequenceName, "NAME", "PUSH");
         add(J::SequenceColour, "COLOUR", "SHIFT + ENCODER"); // the colour sheet (shell/track_colours.h)
@@ -137,21 +140,26 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
         add(J::SequenceClear, "CLEAR", "ERASE", true);
         break;
     case PageId::Patterns:
-        add(J::SequenceLaunch, "LAUNCH SEQUENCE", "PUSH");
-        add(J::SequenceColour, "SEQUENCE COLOUR", "SHIFT + B1, K2");
+        if (sequences_on(ui)) add(J::SequenceLaunch, "LAUNCH SCENE", "PUSH"); // Sequences Off: none to launch
+        add(J::SequenceColour, "SCENE COLOUR", "SHIFT + B1, K2");
         add(J::PatternDouble, "DOUBLE", "SHIFT + PAD 3");
         add(J::PatternHalf, "HALF", "SHIFT + PAD 2");
         freeze();
-        add(J::PatternClear, "CLEAR PATTERN", "SEQ + ERASE + PAD", true);
+        add(J::PatternClear, "CLEAR CLIP", "SEQ + ERASE + PAD", true);
         break;
     case PageId::Roll: case PageId::Motion: case PageId::StepEdit:
+        if (ui.page == PageId::Roll && !stock_controls() && !stock_sequencer()) // K1-K3's other cards (the stock app has none)
+            add(J::RollTrig, ui.trig_cards ? "NOTE CARDS" : "TRIG CARDS", "ROLL, B2");
         add(J::PatternDouble, "DOUBLE", "SHIFT + PAD 3");
         add(J::PatternHalf, "HALF", "SHIFT + PAD 2");
         freeze();
-        add(J::PatternClear, "CLEAR PATTERN", "SEQ + ERASE + PAD", true);
+        add(J::PatternClear, "CLEAR CLIP", "SEQ + ERASE + PAD", true);
         break;
     case PageId::ModPage: // MOD and MACRO: the lane last turned onto the modulator or macro in hand
         add(J::ModAdd, "ADD TARGET", "SHIFT + B3");
+        break;
+    case PageId::Song: // issue 129: the part at the cursor in hand, to place again
+        if (project.song.count && !ui.song_export && !ui.jam_sheet && !stock_song()) add(J::SongCopyPart, "COPY PART", "");
         break;
     case PageId::Mixer: case PageId::Rack: case PageId::Bus: case PageId::Master: case PageId::PadFx: case PageId::Stage:
         if (ui.page == PageId::Stage && levels_keys(track).key[0] != LevelsKey::None) { // the pads as chords (shell/levels_keys.h), and their file

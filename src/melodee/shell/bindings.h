@@ -3,6 +3,7 @@
 #pragma once
 #include "melodee/model/project.h"
 #include "melodee/shell/ui_state.h"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -14,8 +15,10 @@
 namespace melodee {
 
 struct Binding {
-    enum class Kind : uint8_t {
+    enum class Kind : uint16_t {
         None, Param, Level, Pan, Send, Root, Scale, Layout, Engine, Jump, Audition, StepLength, StepVelocity, StepChance,
+        // StepLength / StepVelocity / StepChance with id 1: step entry's note a pad wrote last (UiState::entry_note), its
+        // own values; what pads write next keeps the Entry values (issue 125).
         ModSource, ModDest, ModAmount, // id: the route
         PatternSteps, Division, Swing, // Patterns: PatternSteps the length in sixteenths (Shift + K1, issue 27)
         PatternLength, TimeSignature,  // Patterns: K1 1, 2, 3 .. 16, 24 .. 128 bars; Shift + K2 the project's signature
@@ -37,6 +40,8 @@ struct Binding {
         ChordType, ChordVoicing, ChordInvert, // Chord
         PadFine, PadPlayMode, PadGroup, PadReverse, PadAttack, PadDecay, PadRelease, PadSustain, // sampler pages
         PunchDepth, PunchSnap, PunchTail,          // Punch
+        StemsMake,                                 // the STEMS sheet: what the job makes (issue 144)
+        NameFolder,                                // ... and the folder SAVE AS saves into (issue 168)
         NameSuggest, NameChar,                     // the Name sheet
         Transpose,                                 // Keys, Shift + K3: the pads by semitones
         EventVelocity, EventLength,                // Step Edit: the selected event (length in steps of Q)
@@ -127,8 +132,9 @@ struct Binding {
         // WARP (B1's third page): K1 0 Off, 1 Stretch, 2 Repitch; K2 the tempo it was recorded at (tenths of a BPM); K3
         // its semitones, Shift + K3 its cents (Stretch moves its pitch by them).
         RegionWarp, RegionBpm, RegionSemi, RegionFine,
-        SceneColour, // Patterns' SEQUENCE K2 (issue 19): the sequence in view's colour, 0 none, 1-16 a track colour
+        SceneColour, // Patterns' SCENE K2 (issue 19): the sequence in view's colour, 0 none, 1-16 a track colour
         JamFrom, JamTo, // JAMS on Song (shell/jam_jobs.cpp): the first and last bar of the picked jam to play or take
+        TrackMute, // issue 179, Motion's card of the track's own mute lane
         PadMute, // issue 32, Motion's card of a kit pad's mute lane: pad id muted (1) or not, as Mute + pad
         // The mixer (docs/MIXER_PLAN.md): one value of a strip, id = strip number << 8 | StripPart (model/strip.h); a
         // track's output, id the track, 0 the master or out_sub(s); a submix's level, pan or send, id = submix << 8 |
@@ -139,7 +145,7 @@ struct Binding {
         InputMonitor, InputWet,
         PadOut, // Stage's SENDS on a kit, Shift + K2: the last pad's output (PadSound::out), 0 the kit, 1-8 a submix
         // Samples' trim sheet (shell/browse_trim.h): the file under the cursor's START and END in frames (id 1: not read
-        // yet, the card shows no value), Shift + K2 / K3 its zoom 0..100 (id 0 at START, 1 at END).
+        // yet, the card shows no value), Shift + K1 / K2 its zoom 0..100 (id 0 at START, 1 at END).
         BrowseStart, BrowseEnd, BrowseZoom,
         PreviewLevel, // the browser's preview level (Settings::preview_level), the fader's job on Samples
         // Motion's cards (K1-K3 on its three lanes, motion_lanes()): lane `id`, shown and turned as the lane's own card
@@ -154,6 +160,7 @@ struct Binding {
         // power of two (0..7), and in bars (Shift); Q, one of the stock app's six (0..5: 1/8 .. 1/32T); the project's
         // time signature, one of the stock app's thirteen (model/project.h stock_signatures); RT Swing 0-100 %.
         StockLength, StockBars, StockDivision, StockSignature, RtSwing,
+        RollZoom, // Roll's Shift + K3: the view's width, a stop of roll_zoom_stops() (shell/roll.h)
     };
     Kind kind = Kind::None;
     int32_t id = 0;      // Param: the parameter
@@ -169,10 +176,16 @@ struct Binding {
     // range wider than the pot's 128 places would otherwise step over it (ZONES' TUNE went -1, +1), and a card
     // whose middle is "none" (a trim, a tune, a pan) must turn back to it by hand.
     int at(int position) const {
-        if (min < 0 && max > 0 && position == (-min * 127 + (max - min) / 2) / (max - min)) return 0;
-        return min + (position * (max - min) + 63) / 127;
+        // In 64 bits: a trim's range is the sample's frames, and (frames * 127) passes INT_MAX from 6:23 at 44.1 kHz.
+        const int64_t span = int64_t(max) - min;
+        if (min < 0 && max > 0 && position == (-int64_t(min) * 127 + span / 2) / span) return 0;
+        return int(min + (int64_t(position) * span + 63) / 127);
     }
 };
+
+// A kit card as Sample mode shows it under app_profile stock_steps (Volume, the envelopes, Cutoff, Reso, Depth and
+// Fine Tune at the stock app's steps, the kit's volume in hundredths); any other card as it is.
+Binding stock_card(const Track& track, const Binding& b);
 
 // The cards for a page; `pattern` is the selected track's playing pattern.
 // While Shift is held a card with a second parameter (shift_bindings())
@@ -248,15 +261,33 @@ inline Binding strip_card(unsigned n, StripPart part, const Strip& s) {
 }
 // The chain a page shows: the selected track's, its bus's, or the master's.
 unsigned page_chain(const Project& project, const UiState& ui);
+// One FX map on every door to a chain ((b) step 6, as the mixer's FX block since 2026-11-24): the chain whose effect in
+// hand the page in view shows, -1 none. The mixer's FX block (its channel's), a chain page (Rack, Bus, Master, a kit's
+// PadFx), Stage's FX (the track's; a kit's last pad's). None while the picker is up. On each, Minus / Plus the effect
+// before or after (fx_door_step), a MUTE tap switches it off or on, Push edits it, ERASE takes it out.
+int fx_door_chain(const Project& project, const UiState& ui);
+// Minus / Plus on a door: the effect before or after in chain `n`, the open slot (the plus) after the last.
+inline void fx_door_step(UiState& ui, const Chain& chain, unsigned n, int way) {
+    const unsigned at = UiState::cursor_of(n), last = std::min<unsigned>(chain.count(), chain.size - 1);
+    ui.fx_cursor[at] = uint8_t(std::clamp(int(std::min<unsigned>(ui.fx_cursor[at], last)) + way, 0, int(last)));
+    ui.fx_row[at] = 0;
+}
+// The effect in hand's three on K1-K3 on any door, its FX page's row (fx_row); `shift_row` its other one. A plug-in's
+// own three (none on Shift); none on the plus.
+std::array<Binding, 3> door_effect_cards(const Project& project, const UiState& ui, unsigned chain, bool shift_row);
+// The parameter a knob position of an effect holds (row * 3 + knob): as stored, but the Compressor's knobs keep the
+// mixer strip COMP's order ((b) step 7): THRESH, RATIO, ATTACK; Shift RELEASE, MIX, MAKEUP (KEY its own row after).
+unsigned fx_knob_param(uint8_t kind, unsigned position);
 // Patterns' K1: lengths in bars, as on the MPC: every bar to 16 (issue 52: 3, 5, 7 ..), then longer steps to 128 so
 // the pot's travel still finds each; Shift + K1 in sixteenths, 1 to pattern_step_max (issue 27: 5/16 against a
 // 16-step pattern on another track).
 constexpr unsigned pattern_lengths[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 24, 32, 48, 64, 96, 128};
 constexpr unsigned pattern_step_max = 64;
 constexpr unsigned pattern_length_count = sizeof(pattern_lengths) / sizeof(pattern_lengths[0]);
-// A pattern's length in whole bars of the project's signature, rounded up.
-inline unsigned pattern_bars(const Project& project, const Pattern& pattern) {
-    return std::max(1u, unsigned((pattern.length + project.bar_ticks() - 1) / project.bar_ticks()));
+// A pattern's length in whole bars of its signature (pattern number n's, issue 93), rounded up.
+inline unsigned pattern_bars(const Project& project, const Pattern& pattern, unsigned n) {
+    const unsigned bar = std::max(1u, project.bar_ticks(n));
+    return std::max(1u, unsigned((pattern.length + bar - 1) / bar));
 }
 // K1's pattern length card: 1, 2, 3 .. 16, 24 .. 128 bars by index, and -1 Free below them on an empty pattern whose sequence
 // has no notes on another track (shell/free_length.h). A Free pattern shows the length a take on it would get.

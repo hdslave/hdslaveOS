@@ -7,6 +7,7 @@
 // that pattern may change after).
 #include "melodee/shell/context.h"
 #include "melodee/model/step_order.h"
+#include "melodee/shell/pattern_name.h"
 #include <algorithm>
 
 namespace melodee {
@@ -27,8 +28,8 @@ void Context::set_feel(Binding::Kind kind, int value) {
         if (!from) { f.groove_offsets.clear(); f.groove_levels.clear(); break; }
         const auto& source = patterns.at[unsigned(from - 1) / pattern_count][unsigned(from - 1) % pattern_count];
         groove_of(source, f);
-        if (f.groove_offsets.empty()) notice("Groove: no notes in T" + std::to_string((from - 1) / int(pattern_count) + 1) + " P" +
-                                             std::to_string((from - 1) % int(pattern_count) + 1));
+        if (f.groove_offsets.empty()) notice(ui::Icon::Ban, "T" + std::to_string((from - 1) / int(pattern_count) + 1) + " " +
+                                                               pattern_name(unsigned(from - 1)) + " empty"); // no notes to take a groove from
         break;
     }
     default: return;
@@ -45,7 +46,7 @@ void Context::set_speed(unsigned t, int speed) {
     tr.speed = s;
     send({Command::Type::TrackSpeed, uint8_t(t), 0, 0, int16_t(s)});
     for (unsigned p = 0; p < pattern_count; ++p) sync_pattern(t, p);
-    notice("Track " + std::to_string(t + 1) + " " + speed_name(s));
+    notice(ui::Icon::Clock, "Track " + std::to_string(t + 1) + " " + speed_name(s));
 }
 
 // A track's direction: its patterns' steps forward, backward, or each pass shuffled; the notes stay as written. An
@@ -59,13 +60,14 @@ void Context::set_direction(unsigned t, unsigned direction) {
     tr.direction = uint8_t(d);
     dirty = true;
     send({Command::Type::TrackDirection, uint8_t(t), 0, 0, int16_t(d)});
-    notice("Track " + std::to_string(t + 1) + " " + direction_name(d));
+    const ui::Icon glyph = d == PlayDirection::Reverse ? ui::Icon::PlayBack : d == PlayDirection::Random ? ui::Icon::Dice : ui::Icon::Play;
+    notice(glyph, "Track " + std::to_string(t + 1) + " " + direction_name(d));
 }
 
 void Context::cycle_direction() {
     const auto& tr = track();
     if (!tr.used()) return;
-    if (tr.is_audio()) { notice("An audio track plays forward"); return; }
+    if (tr.is_audio()) { notice(ui::Icon::Ban, "Audio plays forward"); return; }
     if (frozen_edit(ui.track)) return; // a frozen track's prints hold how it played: "Unfreeze track N?" first
     set_direction(ui.track, (tr.direction + 1u) % unsigned(PlayDirection::Count));
 }

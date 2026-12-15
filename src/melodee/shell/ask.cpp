@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/app_profile.h"
+#include "melodee/pages/pages.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/context.h"
@@ -13,6 +14,7 @@
 #include "melodee/shell/stock_song.h"
 #include "melodee/shell/track_copy.h"
 #include "melodee/shell/update.h"
+#include "melodee/shell/pattern_name.h"
 #include <algorithm>
 #include <filesystem>
 
@@ -33,9 +35,98 @@ void begin_update(Context& c) {
     if (c.dirty && !v.root.empty() && app_profile().stock_projects) { u.after_save = int(c.store->saves()) + 1; c.autosave_temp(); } // the stock app's temp project
     else if (c.dirty && !v.root.empty() && !stock_project_path(c.project_path)) { u.after_save = int(c.store->saves()) + 1; c.save_project(); } // an .xpj: only SAVE writes it
 }
+// B3 on a question, or what undo restores done at once (D1-A): the job asked about.
+void do_asked(Context& c, UiState::Ask kind) {
+    auto& ui = c.ui;
+    if (kind == UiState::Ask::EraseKeyEvents) erase_key_events(c, int(ui.ask_target));
+    else if (kind == UiState::Ask::EraseLane) c.clear_lane(int(ui.ask_target));
+    else if (kind == UiState::Ask::ResetSettings) c.reset_settings();
+    else if (kind == UiState::Ask::NewProject) c.start_new_project();
+    else if (kind == UiState::Ask::ClearLoop) { looper_do(c, looper::Do::Clear, unsigned(ui.ask_target)); c.notice(ui::Icon::Trash, "L" + std::to_string(ui.ask_target + 1) + " cleared"); }
+    else if (kind == UiState::Ask::LooperOff) set_looper(c, false);
+    else if (kind == UiState::Ask::ClearPattern) { // Seq held + Erase + pad: that pattern of the selected track
+        unsigned n = unsigned(ui.ask_target) % pattern_count;
+        c.edit_pattern(ui.track, n, "Clear clip", [&] { c.clear_pattern(ui.track, n); });
+        c.notice(ui::Icon::Trash, pattern_name(n) + " cleared");
+    } else if (kind == UiState::Ask::ErasePunches) c.erase_punches(); // Erase + KEEP on Pad FX (pad-fx C)
+    else if (kind == UiState::Ask::ClearTrack) clear_track(c, unsigned(ui.ask_target)); // Pad Bank held + Erase + pad
+    else if (kind == UiState::Ask::DeleteFile) delete_asked(c);    // shell/delete_jobs.h: Erase in a browser
+    else if (kind == UiState::Ask::ReplacePlugin && c.plugins) { // the plug-in asked about, picked again
+        // Its row as listed now when it is there (a web page change may have moved it), else as it was asked about,
+        // still on the card (the picker may show another folder by now); one taken away from the card loads nothing.
+        const auto& files = c.plugin_view.files;
+        const auto same = [&](const PluginFile& f) { return f.path == c.plugin_asked.path && f.id == c.plugin_asked.id; };
+        const auto it = std::find_if(files.begin(), files.end(), same);
+        std::error_code missing;
+        if (it != files.end() || std::filesystem::exists(c.plugin_asked.path, missing)) {
+            const PluginFile file = it != files.end() ? *it : c.plugin_asked;
+            // The yes is for the track asked about: with another in hand since, that one is asked about first.
+            ui.plugin_replace = c.plugin_asked_track < 0 || c.plugin_asked_track == int(ui.track % track_count);
+            c.choose_plugin(file);
+        } else {
+            c.notice(ui::Icon::Ban, "Not on card");
+        }
+        ui.plugin_replace = false;
+    }
+    else if (kind == UiState::Ask::InstallUpdate) begin_update(c); // shell/update.h
+    else if (kind == UiState::Ask::MissingSamples && c.store) c.store->settle_missing(true); // RESOLVE: opened without them
+    else if (kind == UiState::Ask::OverwriteMixdown) { c.mixdown_overwrite = true; c.mixdown(ui.ask_name.data()); } // Yes: written over
+    else if (kind == UiState::Ask::LoadProject && c.store && !c.load_asked.empty()) { // Yes: opened, then Sample mode, as the stock app
+        c.store->load(c.load_asked);
+        c.load_asked.clear();
+        ui.project_list = false;
+        c.open(PageId::Stage);
+    }
+    else if (kind == UiState::Ask::Flatten) { // the stock app's Resample Pad, with the tail asked (offered again next time)
+        ui.flatten_tail = std::clamp<int32_t>(ui.ask_target, 0, flatten_tail_max);
+        c.flatten_pad();
+    }
+    else if (kind == UiState::Ask::Rechop) { // issue 24 (3b): the change asked about, and no more asking this visit
+        ui.chop_rechop_ok = true;
+        auto change = std::move(c.chop_pending);
+        c.chop_pending = nullptr;
+        if (change) change();
+    }
+    else if (kind == UiState::Ask::DeleteProject || kind == UiState::Ask::RevertProject || kind == UiState::Ask::LoadLoses)
+        project_ask_yes(c, kind); // the Project list's DELETE, REVERT, LOAD (pages/project_page.cpp)
+    else if (kind == UiState::Ask::Unfreeze) { // freeze plan F2c: live again at once; its prints stay for the next freeze
+        unsigned t = unsigned(ui.ask_target) % track_count;
+        c.unfreeze(t); // hdslaveOS: unfreeze() says itself when the track is live or thawing
+    }
+    else if (c.moved && kind == UiState::Ask::FindMissing) c.moved->search(c, false); // hdslaveOS: find moved files, SEARCH
+    else if (c.moved && kind == UiState::Ask::FindSearching) c.moved->hide(c);        // HIDE: it goes on
+    else if (c.moved && kind == UiState::Ask::FindResult) c.moved->forget(c);         // FORGET what was not found
+}
+
+// Done at once (D1-A): what goes, said before it goes ("A01 · 2 notes"); empty: the job's own notice stays.
+std::string gone_text(Context& c, UiState::Ask kind, int target) {
+    const auto& t = c.track();
+    auto count = [](unsigned n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); };
+    switch (kind) {
+    case UiState::Ask::EraseKeyEvents: {
+        unsigned n = 0;
+        for (const auto& e : c.pattern().events) n += e.key == target;
+        return key_label(t, target) + " \xc2\xb7 " + count(n, "note", "notes");
+    }
+    case UiState::Ask::EraseLane:
+        return notice_name(lane_name(t, target, &c.project)) + " \xc2\xb7 " + count(c.pattern().lane_points(lane_param(target), lane_pad(target)), "move", "moves");
+    case UiState::Ask::ClearPattern: return pattern_name(unsigned(target)) + " cleared";
+    case UiState::Ask::ErasePunches: return count(unsigned(c.pattern().punches.size()), "punch", "punches");
+    case UiState::Ask::ClearTrack: return "Track " + std::to_string(unsigned(target) % track_count + 1) + " cleared";
+    default: return {};
+    }
+}
 } // namespace
 
 void ask(Context& c, UiState::Ask kind, int target) {
+    if (acts_at_once(kind, asks_before_undoable())) { // D1-A: done, and undo brings it back
+        c.ui.ask_target = target;
+        const std::string gone = gone_text(c, kind, target);
+        const unsigned pushes = c.edits.pushes;
+        do_asked(c, kind);
+        if (c.edits.pushes != pushes && !gone.empty()) c.undo_notice(ui::Icon::Trash, gone); // something went: what, with the undo keys
+        return;
+    }
     c.ui.ask = kind;
     c.ui.ask_target = target;
     c.ui.ask_pick = 0; // the wheel starts on CANCEL
@@ -79,56 +170,7 @@ bool ask_button(Context& c, SurfaceButton button) {
     if (button != B::TopRight) return true;                                  // the rest wait
     auto kind = ui.ask;
     ui.ask = UiState::Ask::None;                                              // Do it
-    if (kind == UiState::Ask::EraseKeyEvents) erase_key_events(c, int(ui.ask_target));
-    else if (kind == UiState::Ask::EraseLane) c.clear_lane(int(ui.ask_target));
-    else if (kind == UiState::Ask::ResetSettings) c.reset_settings();
-    else if (kind == UiState::Ask::NewProject) c.start_new_project();
-    else if (kind == UiState::Ask::ClearLoop) { looper_do(c, looper::Do::Clear, unsigned(ui.ask_target)); c.notice("L" + std::to_string(ui.ask_target + 1) + " cleared"); }
-    else if (kind == UiState::Ask::LooperOff) set_looper(c, false);
-    else if (kind == UiState::Ask::ClearPattern) { // Seq held + Erase + pad: that pattern of the selected track
-        unsigned n = unsigned(ui.ask_target) % pattern_count;
-        c.edit_pattern(ui.track, n, "Clear pattern", [&] { c.clear_pattern(ui.track, n); });
-        c.notice("P" + std::to_string(n + 1) + " cleared");
-    } else if (kind == UiState::Ask::ErasePunches) c.erase_punches(); // Erase + KEEP on Pad FX (pad-fx C)
-    else if (kind == UiState::Ask::ClearTrack) clear_track(c, unsigned(ui.ask_target)); // Pad Bank held + Erase + pad
-    else if (kind == UiState::Ask::DeleteFile) delete_asked(c);    // shell/delete_jobs.h: Erase in a browser
-    else if (kind == UiState::Ask::ReplacePlugin && c.plugins) { // the plug-in asked about, picked again
-        // Its row as listed now when it is there (a web page change may have moved it), else as it was asked about,
-        // still on the card (the picker may show another folder by now); one taken away from the card loads nothing.
-        const auto& files = c.plugin_view.files;
-        const auto same = [&](const PluginFile& f) { return f.path == c.plugin_asked.path && f.id == c.plugin_asked.id; };
-        const auto it = std::find_if(files.begin(), files.end(), same);
-        std::error_code missing;
-        if (it != files.end() || std::filesystem::exists(c.plugin_asked.path, missing)) {
-            const PluginFile file = it != files.end() ? *it : c.plugin_asked;
-            // The yes is for the track asked about: with another in hand since, that one is asked about first.
-            ui.plugin_replace = c.plugin_asked_track < 0 || c.plugin_asked_track == int(ui.track % track_count);
-            c.choose_plugin(file);
-        } else {
-            c.notice("Not on the card");
-        }
-        ui.plugin_replace = false;
-    }
-    else if (kind == UiState::Ask::InstallUpdate) begin_update(c); // shell/update.h
-    else if (kind == UiState::Ask::MissingSamples && c.store) c.store->settle_missing(true); // RESOLVE: opened without them
-    else if (kind == UiState::Ask::OverwriteMixdown) { c.mixdown_overwrite = true; c.mixdown(ui.ask_name.data()); } // Yes: written over
-    else if (kind == UiState::Ask::Flatten) { // the stock app's Resample Pad, with the tail asked (offered again next time)
-        ui.flatten_tail = std::clamp<int32_t>(ui.ask_target, 0, flatten_tail_max);
-        c.flatten_pad();
-    }
-    else if (kind == UiState::Ask::Rechop) { // issue 24 (3b): the change asked about, and no more asking this visit
-        ui.chop_rechop_ok = true;
-        auto change = std::move(c.chop_pending);
-        c.chop_pending = nullptr;
-        if (change) change();
-    }
-    else if (kind == UiState::Ask::Unfreeze) { // freeze plan F2c: live again at once; its prints stay for the next freeze
-        unsigned t = unsigned(ui.ask_target) % track_count;
-        c.unfreeze(t);
-    }
-    else if (c.moved && kind == UiState::Ask::FindMissing) c.moved->search(c, false); // hdslaveOS: find moved files, SEARCH
-    else if (c.moved && kind == UiState::Ask::FindSearching) c.moved->hide(c);        // HIDE: it goes on
-    else if (c.moved && kind == UiState::Ask::FindResult) c.moved->forget(c);         // FORGET what was not found
+    do_asked(c, kind);
     return true;
 }
 
@@ -142,18 +184,22 @@ std::string ask_title(const Project& project, const UiState& ui) {
     case UiState::Ask::TakeCardBack: return "Eject anyway?";
     case UiState::Ask::ClearLoop: return "Clear L" + std::to_string(ui.ask_target + 1) + "?";
     case UiState::Ask::LooperOff: return "Turn the Looper off?";
-    case UiState::Ask::ClearPattern: return "Clear P" + std::to_string(ui.ask_target % pattern_count + 1) + " of track " + std::to_string(ui.track % track_count + 1) + "?";
+    case UiState::Ask::ClearPattern: return "Clear " + pattern_name(ui.ask_target) + " of track " + std::to_string(ui.track % track_count + 1) + "?";
     case UiState::Ask::ErasePunches: return "Erase kept punches?";
     case UiState::Ask::ClearTrack: return "Clear track " + std::to_string(ui.ask_target % track_count + 1) + "?";
     case UiState::Ask::InstallUpdate: return std::string("Update to ") + ui.update.version + "?";
     case UiState::Ask::OverwriteMixdown: return "Sample Already Exists";
+    case UiState::Ask::LoadProject: return "Load project";
     case UiState::Ask::Flatten: return "Flatten pad " + key_label(t, int(t.last_pad % sampler_pads)) + "?";
     case UiState::Ask::Unfreeze: return "Unfreeze track " + std::to_string(ui.ask_target % track_count + 1) + "?";
     case UiState::Ask::DeleteFile: return std::string("Delete ") + ui.ask_name.data() + "?";
     case UiState::Ask::ReplacePlugin: return std::string("Replace ") + ui.ask_name.data() + "?";
+    case UiState::Ask::DeleteProject: return std::string("Delete ") + ui.ask_name.data() + "?";
+    case UiState::Ask::RevertProject: return std::string("Revert ") + ui.ask_name.data() + "?";
+    case UiState::Ask::LoadLoses: return std::string("Load ") + ui.ask_name.data() + "?";
     case UiState::Ask::Rechop: return std::string("Rechop ") + (ui.chop_sample < sample_slots ? project.samples[ui.chop_sample].name : "") + "?";
     case UiState::Ask::FindMissing: return std::to_string(ui.ask_target) + (ui.ask_target == 1 ? " sample missing" : " samples missing");
-    case UiState::Ask::FindSearching: return "Searching for " + std::to_string(ui.find.asked) + (ui.find.asked == 1 ? " sample" : " samples");
+    case UiState::Ask::FindSearching: return "Searching for " + std::to_string(ui.moved_files.asked) + (ui.moved_files.asked == 1 ? " sample" : " samples");
     case UiState::Ask::FindResult: return std::to_string(ui.ask_target) + (ui.ask_target == 1 ? " sample not found" : " samples not found");
     case UiState::Ask::MissingSamples: return ui.ask_target == 1 ? "Sample not found" : std::to_string(ui.ask_target) + " samples not found.";
     default: return {};
@@ -162,7 +208,7 @@ std::string ask_title(const Project& project, const UiState& ui) {
 
 std::string ask_detail(const Project& project, const UiState& ui, const Pattern& pattern) {
     const auto& t = project.tracks[ui.track % track_count];
-    std::string where = " in P" + std::to_string(t.pattern % pattern_count + 1);
+    std::string where = " in " + pattern_name(t.pattern);
     unsigned count = 0;
     if (ui.ask == UiState::Ask::EraseKeyEvents) {
         for (const auto& e : pattern.events) count += e.key == ui.ask_target;
@@ -180,20 +226,24 @@ std::string ask_detail(const Project& project, const UiState& ui, const Pattern&
     if (ui.ask == UiState::Ask::TakeCardBack) return "What the computer was writing may be lost.";
     if (ui.ask == UiState::Ask::ClearLoop) return "Its audio and its undo go.";
     if (ui.ask == UiState::Ask::LooperOff) return "Every loop goes, and L1-L4 with them.";
-    if (ui.ask == UiState::Ask::ClearPattern) return "Its notes and motion go; Shift + Minus brings them back.";
-    if (ui.ask == UiState::Ask::ClearTrack) return "Its sound and patterns go; Shift + Minus brings them back.";
+    if (ui.ask == UiState::Ask::ClearPattern) return "Its notes, audio and motion go; Shift + Minus brings them back.";
+    if (ui.ask == UiState::Ask::ClearTrack) return "Its sound and clips go; Shift + Minus brings them back.";
     if (ui.ask == UiState::Ask::InstallUpdate) return "The project is saved first, then Melodee restarts.";
     if (ui.ask == UiState::Ask::Unfreeze) return "Its sound plays live again; prints stay until what made them changes.";
     if (ui.ask == UiState::Ask::DeleteFile) return "It goes from the card. Undo can't bring it back.";
+    if (ui.ask == UiState::Ask::DeleteProject) return "Its file goes from the card. Undo can't bring it back.";
+    if (ui.ask == UiState::Ask::RevertProject) return "Changes since the last save go. Undo can't bring them back.";
+    if (ui.ask == UiState::Ask::LoadLoses) return ui.ask_target == 2 ? "This project was never saved. Its changes are lost." : "This project stays as last saved. Its changes are lost.";
     if (ui.ask == UiState::Ask::ReplacePlugin) return "Its sound and settings go. Undo brings them back.";
     if (ui.ask == UiState::Ask::Rechop)
         return std::to_string(ui.ask_target) + (ui.ask_target == 1 ? " slice hit changes" : " slice hits change") + " sound. Undo brings them back.";
     if (ui.ask == UiState::Ask::FindMissing)
         return ui.ask_target == 1 ? "Search the card for it? Play and Stop work meanwhile." : "Search the card for them? Play and Stop work meanwhile.";
-    if (ui.ask == UiState::Ask::FindSearching) return std::to_string(ui.find.found) + " found, " + std::to_string(ui.find.looked) + " files looked at.";
-    if (ui.ask == UiState::Ask::FindResult) return "Found " + std::to_string(ui.find.found) + " of " + std::to_string(ui.find.asked) + ". Forget the rest?";
+    if (ui.ask == UiState::Ask::FindSearching) return std::to_string(ui.moved_files.found) + " found, " + std::to_string(ui.moved_files.looked) + " files looked at.";
+    if (ui.ask == UiState::Ask::FindResult) return "Found " + std::to_string(ui.moved_files.found) + " of " + std::to_string(ui.moved_files.asked) + ". Forget the rest?";
     if (ui.ask == UiState::Ask::MissingSamples) // the stock app's words
         return ui.ask_target == 1 ? std::string(ui.ask_name.data()) : "Resolving the issue will remove them from your project.";
+    if (ui.ask == UiState::Ask::LoadProject) return "This will replace everything in memory. Do you want to continue?"; // the stock app's words
     if (ui.ask == UiState::Ask::NewProject)
         return ui.ask_target == 1 ? "Changes are saved first." : ui.ask_target == 2 || ui.ask_target == 3 ? "Unsaved changes are lost." : "The open project closes.";
     return {};

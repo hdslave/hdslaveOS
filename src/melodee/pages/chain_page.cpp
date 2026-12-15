@@ -5,27 +5,34 @@
 // stop along the signal, Stage's FX strip: up to six effects in a row (a
 // pad's chain is the last pad hit's, four slots), each its family's glyph
 // and name, and under it the one in hand drawn as what it does to sound.
-// B1-B3 are the MIX hub's TRACKS, SENDS, FX (the lit FX steps along the chains,
-// shell/mix_hub.h); the header names the chain. The wheel picks a device,
-// the three pots hold three of its parameters and Minus / Plus the other row
-// (two dots by its name). Push on a device opens its sheet: change, presets,
-// bypass, move, remove as cards, Bypass lit; the wheel moves, Push does it,
-// B1 back. A plug-in that draws its own screen (shell/screen_view.h) draws
-// everything under the slots instead, K1-K3 its three; Push opens its full
-// page (the wheel, Push and Minus / Plus its own, a B key or Shift + Push
-// back), and Shift + B3 opens its sheet (on any device). Push on the plus opens the
-// picker: 41 effects in six families, each with its glyph; Push enters a
-// family, B3 adds, B1 backs out. A bus or the master has no track, so it is
-// drawn in neutral. On PAD EFFECTS Shift + B1 FLATTEN renders the pad into a
-// sample of its own (shell/flatten_jobs.cpp); while it renders, CANCEL.
+// B1-B3 are the MIX hub's MIXER, none, FX (FX again steps along the chains,
+// shell/mix_hub.h); the header names the chain. The mixer's FX block's map,
+// as on every door to a chain ((b) step 6, shell/bindings.h fx_door_chain):
+// Minus / Plus the effect before or after (the plus after the last), a MUTE
+// tap switches it off or on, ERASE takes it out. The three pots hold three of
+// its parameters, Shift its other row; the wheel steps its rows (two dots by
+// its name; a KEY row last, a plug-in's rows). Push on a device opens its
+// sheet: change, presets, bypass, move, remove as cards, Bypass lit; the
+// wheel moves, Push does it, B1 back. A plug-in that draws its own screen
+// (shell/screen_view.h) draws everything under the slots instead, K1-K3 its
+// three; Push opens its full page (the wheel, Push and Minus / Plus its own,
+// a B key or Shift + Push back), and Shift + B3 opens its sheet (on any
+// device). Push on the plus opens the picker: 41 effects in six families,
+// each with its glyph; Push enters a family, B3 adds, B1 backs out; opened
+// from the mixer's or Stage's plus, it goes back there. A bus or the master
+// has no track, so it is drawn in neutral. On PAD EFFECTS Shift + B1 FLATTEN
+// renders the pad into a sample of its own (shell/flatten_jobs.cpp); while it
+// renders, CANCEL.
 #include "melodee/engine/effect_info.h"
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/screen_view.h"
+#include "melodee/ui/app_look.h"
 #include "melodee/ui/widgets.h"
 #include <algorithm>
+#include <optional>
 
 namespace melodee {
 namespace {
@@ -100,11 +107,10 @@ void draw(Paint& p, const Snapshot& s) {
     unsigned count = chain.count(), cursor = std::min<unsigned>(s.ui.fx_cursor[UiState::cursor_of(n)], count);
     Header h = header_of(s);
     SoftKeys keys {{"", "TRACK", "SENDS"}, 1, c};
-    // B1 and B3 the chains before and after, a chevron pointing the way.
-    auto ends = [&](juce::String before, juce::String here, juce::String after) {
-        keys.labels = {before, here, after};
-        keys.glyphs[0] = before.isEmpty() ? Icon::None : Icon::ChevronLeft;
-        keys.after[2] = after.isEmpty() ? Icon::None : Icon::ChevronRight;
+    // A loop's or a submix's chain: B1 goes to the page it belongs to, B2 is the chain in view.
+    auto chain_of = [&](const char* page, const juce::String& here) {
+        keys.labels = {page, here, ""};
+        keys.glyphs[0] = Icon::ArrowRight;
     };
     if (pad && !kit) { // pad effects belong to a kit's pads
         keys = mix_keys(s);
@@ -117,20 +123,31 @@ void draw(Paint& p, const Snapshot& s) {
         unsigned last = s.track().last_pad % sampler_pads;
         char label[4]; pad_label(last, label);
         juce::String name = "PAD " + juce::String(label);
-        if (s.track().pads[last].used()) name += juce::String::fromUTF8(" \xc2\xb7 ") + name_case(pad_name(s, last, false));
+        if (s.track().pads[last].used()) name += juce::String::fromUTF8(" \xc2\xb7 ") + name_case(pad_name(s, last));
         h.left.push_back(pill(name, c));
         h.right.push_back(tag_of(s, s.ui.track));
     } else if (track && s.ui.fx_loop >= 0) { // a loop track's chain (docs/LOOPER.md): B1 back to the Looper
         unsigned l = unsigned(s.ui.fx_loop) % loop_tracks;
         c = loop_colour(l);
         keys.accent = c;
-        ends("LOOPER", "L" + juce::String(l + 1), "");
+        chain_of("LOOPER", "L" + juce::String(l + 1));
         h.right.push_back(chip("L" + juce::String(l + 1), c));
+    } else if (track && s.ui.fx_sub == UiState::fx_sub_input) { // the input's chain: B1 back to Record or the mixer, B2 MONITOR, B3 REC WET
+        c = channel_shade(strip_input, 0);
+        keys.accent = c;
+        const auto monitor = s.ui.settings.input.monitor;
+        keys = SoftKeys {{s.ui.fx_from_record ? "RECORD" : "MIXER", "MONITOR", "REC WET"}, -1, c};
+        keys.glyphs[0] = Icon::ArrowRight;
+        keys.toggles = 2 | 4;
+        keys.lit = uint8_t((monitor != Monitor::Off ? 2 : 0) | (s.project.input_wet ? 4 : 0)); // REC WET: takes have the effects
+        keys.leds[1] = monitor == Monitor::Auto ? colour::amber : colour::play; // as Record's
+        if (s.ui.fx_panel) { keys.labels[0] = "BACK"; keys.glyphs[0] = Icon::None; keys.icons[0] = KeyIcon::Back; } // a plug-in's full page: to the chain
+        h.left.push_back(pill("INPUT FX", c));
     } else if (track && s.ui.fx_sub >= 0) { // a mixer submix's chain (Shift + Knob FX on the mixer): B1 back to the mixer
         unsigned sub = unsigned(s.ui.fx_sub) % sub_count;
         c = sub_colour(sub);
         keys.accent = c;
-        ends("MIXER", "S" + juce::String(sub + 1), "");
+        chain_of("MIXER", "S" + juce::String(sub + 1));
         h.left.push_back(pill("SUBMIX FX", c));
         const auto& name = s.project.subs[sub].name;
         h.right.push_back(label(name[0] ? name_case(name) : "S" + juce::String(sub + 1), colour::mid));
@@ -144,21 +161,35 @@ void draw(Paint& p, const Snapshot& s) {
         h.right.push_back(label("MASTER", colour::mid));
     }
     if (pad) keys = mix_keys(s); // the pad's name is in the header
+    std::optional<SoftKeys> shift;
     if (pad) { // Flatten (shell/flatten_jobs.cpp): Shift + B1 renders the pad into a sample of its own; while it does, calls it off
         const unsigned last = s.track().last_pad % sampler_pads;
         const auto& sound = s.track().pads[last];
         const bool flattening = s.ui.flatten_track == int8_t(s.ui.track % track_count) && s.ui.flatten_pad == last;
         if (s.ui.flatten_track >= 0) h.left.push_back(pill(Icon::Wav, flattening ? "FLATTEN" : "FLATTEN T" + juce::String(s.ui.flatten_track + 1), colour::amber));
-        if (s.ui.shift && s.ui.flatten_track >= 0) keys = SoftKeys {{"CANCEL", "", ""}, -1, c};
-        else if (s.ui.shift && sound.used() && !s.project.samples[sound.sample % sample_slots].instrument()) {
-            keys = SoftKeys {{"FLATTEN", "", ""}, -1, c};
-            keys.glyphs[0] = Icon::Wav;
+        auto shift_b1 = [&](const char* job) { // B3 steps FX with Shift held too: it stays
+            shift = own_marks() ? keys : SoftKeys {{"", "", ""}, -1, c};
+            shift->labels[0] = job;
+        };
+        if (s.ui.flatten_track >= 0) shift_b1("CANCEL");
+        else if (sound.used() && !s.project.samples[sound.sample % sample_slots].instrument()) {
+            shift_b1("FLATTEN");
+            shift->glyphs[0] = Icon::Wav;
         }
+    } else if (own_marks() && cursor < count) { // Shift + B3 OPTIONS: the cards of the effect under the cursor; B1, B2 as they are
+        shift = keys;
+        shift->labels[2] = "OPTIONS";
+        shift->glyphs[2] = shift->after[2] = Icon::None;
+        shift->dots[2] = shift->dot_at[2] = 0;
+        shift->toggles &= 3; shift->lit &= 3; // OPTIONS is no toggle
+        if (shift->active == 2) shift->active = -1;
     }
+    if (shift && !s.ui.picker_open && !(s.ui.sheet_open && cursor < count)) keys = key_rows(s, std::move(keys), std::move(*shift));
     if (s.ui.sheet_open && cursor < count) // the device's cards: B1 BACK, the wheel and Push the rest
         keys = SoftKeys {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
     if (s.ui.picker_open) {
-        keys = SoftKeys {{"BACK", "", s.ui.picker_replaces ? "CHANGE" : "ADD"}, 2, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}};
+        keys = SoftKeys {{"BACK", "", s.ui.picker_replaces ? "CHANGE" : "ADD"}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}};
+        keys.bright = 4; // a Push does it too
         h.left.clear();
         h.left.push_back(pill(juce::String(effect_count()) + " EFFECTS"));
         h.left.push_back(pill("SLOT " + juce::String(cursor + 1), c));
@@ -191,10 +222,10 @@ void draw(Paint& p, const Snapshot& s) {
             switch (actions[r]) {
             case Action::Change: m.items[r] = card_item(Icon::Swap, "CHANGE", ""); break;
             case Action::Presets: m.items[r] = card_item(Icon::Star, "PRESETS", juce::String(int(s.ui.plugin_panel.programs))); break;
-            case Action::Bypass: m.items[r] = card_item(Icon::Power, "BYPASS", slot.bypass ? "ON" : "OFF", bool(slot.bypass)); break;
+            case Action::Bypass: m.items[r] = card_toggle(Icon::Power, "BYPASS", bool(slot.bypass)); break;
             case Action::Transport: {
                 bool on = unsigned(slot.params[0]) < max_plugins && s.project.plugins[unsigned(slot.params[0])].transport;
-                m.items[r] = card_item(Icon::Play, "TRANSPORT", on ? "ON" : "OFF", on);
+                m.items[r] = card_toggle(Icon::Play, "TRANSPORT", on);
                 break;
             }
             case Action::Left: m.items[r] = card_item(Icon::ArrowLeft, "MOVE LEFT", "", false, false, cursor == 0); break;
@@ -227,6 +258,28 @@ void add_from_picker(Context& c) {
     c.picker_done();
 }
 
+// The effect in hand's rows: its other row, a KEY last (roadmap P4); a plug-in's rows, one at a time.
+void row_step(Context& c, int way) {
+    unsigned n = chain_here(c), at = UiState::cursor_of(n);
+    const auto& chain = c.project.chain(n);
+    unsigned cursor = c.ui.fx_cursor[at];
+    if (cursor < chain.count() && plugin_slot(chain.slots[cursor])) {
+        unsigned entry = unsigned(chain.slots[cursor].params[0]);
+        const auto& panel = c.ui.plugin_panel;
+        if (entry >= max_plugins || panel.entry != entry || !panel.rows) return;
+        auto& row = c.ui.plugin_row[entry];
+        row = uint16_t(std::clamp<int>(row + way, 0, panel.rows - 1));
+        c.ui.plugin_panel.row = row;
+        c.plugin_panel_at = 0;
+        return;
+    }
+    if (cursor >= chain.count()) return; // the plus: none
+    unsigned count = effect_rows(chain.slots[cursor], n);
+    c.ui.fx_row[at] = uint8_t(std::clamp(int(std::min<unsigned>(c.ui.fx_row[at], count - 1)) + way, 0, int(count) - 1));
+}
+
+// The wheel: the effect in hand's rows (Minus / Plus pick the effect, as on the mixer's FX block); in the picker and
+// the sheet, their lists; on a plug-in's full page, its own.
 void wheel(Context& c, int delta) {
     auto& ui = c.ui;
     if (ui.fx_panel) { c.plugin_screen_input(ScreenKey::Wheel, delta); return; } // its full page's
@@ -247,10 +300,7 @@ void wheel(Context& c, int delta) {
         ui.sheet_row = uint8_t(std::clamp<int>(ui.sheet_row + delta, 0, int(rows) - 1));
         return;
     }
-    const auto& chain = c.project.chain(n);
-    unsigned last = std::min<unsigned>(chain.count(), chain.size - 1);
-    ui.fx_cursor[at] = uint8_t(std::clamp<int>(ui.fx_cursor[at] + delta, 0, int(last)));
-    ui.fx_row[at] = 0;
+    row_step(c, delta);
 }
 
 void push(Context& c) {
@@ -318,46 +368,44 @@ void soft(Context& c, int key) {
         }
         return;
     }
+    if (ui.page == PageId::Rack && ui.fx_sub == UiState::fx_sub_input) { // the input's: B2 and B3 work over a plug-in's full page too
+        if (key == 1) c.cycle_monitor();
+        else if (key == 2) c.apply({Binding::Kind::InputWet, 0, 0, 1, c.project.input_wet}, !c.project.input_wet);
+        else if (ui.fx_panel) ui.fx_panel = false;
+        else if (ui.fx_from_record) c.open(PageId::Record);
+        else { pick_other(ui, strip_input); c.open(PageId::Mixer); }
+        return;
+    }
     if (ui.fx_panel) { // its full page: the lit key back to the chain, the others where they go
         ui.fx_panel = false;
         if (key == 2) return;
     }
     if (ui.page == PageId::Rack && ui.fx_loop >= 0) { if (key == 0) c.open(PageId::Looper); return; } // a loop track's chain
     if (ui.page == PageId::Rack && ui.fx_sub >= 0) { // a submix's: B1 the mixer, on it
-        if (key == 0) { pick_other(ui, strip_sub(unsigned(ui.fx_sub))); c.open(PageId::Mixer); }
+        if (key == 0) { pick_other(ui, fx_sub_strip(ui)); c.open(PageId::Mixer); }
         return;
     }
     mix_soft(c, key); // the MIX hub's row
 }
 
-// Minus / Plus: the device's other row of parameters; a plug-in's rows, one at a time.
+// Minus / Plus: the effect before or after, the plus after the last (the mixer's FX block's map, (b) step 6); in the
+// picker and the sheet, as the wheel; on a plug-in's full page, its own.
 void nudge(Context& c, int way) {
     if (c.ui.fx_panel) { c.plugin_screen_input(ScreenKey::Step, way); return; } // its full page's
-    unsigned n = chain_here(c), at = UiState::cursor_of(n);
-    const auto& chain = c.project.chain(n);
-    unsigned cursor = c.ui.fx_cursor[at];
-    if (cursor < chain.count() && plugin_slot(chain.slots[cursor])) {
-        unsigned entry = unsigned(chain.slots[cursor].params[0]);
-        const auto& panel = c.ui.plugin_panel;
-        if (entry >= max_plugins || panel.entry != entry || !panel.rows) return;
-        auto& row = c.ui.plugin_row[entry];
-        row = uint16_t(std::clamp<int>(row + way, 0, panel.rows - 1));
-        c.ui.plugin_panel.row = row;
-        c.plugin_panel_at = 0;
-        return;
-    }
-    unsigned rows = cursor < chain.count() ? effect_rows(chain.slots[cursor], n) : 2; // a KEY row after (roadmap P4)
-    c.ui.fx_row[at] = uint8_t(std::clamp(int(std::min<unsigned>(c.ui.fx_row[at], rows - 1)) + way, 0, int(rows) - 1));
+    if (c.ui.picker_open || c.ui.sheet_open) { wheel(c, way); return; }
+    if (c.ui.page == PageId::PadFx && c.track().engine != EngineKind::Sampler) return; // pad effects belong to a kit's pads
+    unsigned n = chain_here(c);
+    fx_door_step(c.ui, c.project.chain(n), n, way);
 }
 } // namespace
 
-// Erase tapped on a chain page (shell/erase_copy.h): the effect in focus out, as REMOVE. False on an empty slot or
-// with the picker open.
+// Erase tapped on a door to a chain (shell/erase_copy.h; a chain page, the mixer's FX block, Stage's FX): the effect
+// in focus out, as REMOVE. False on an empty slot or with the picker open.
 bool chain_erase(Context& c) {
     auto& ui = c.ui;
-    if (ui.picker_open) return false;
-    if (ui.page == PageId::PadFx && c.track().engine != EngineKind::Sampler) return false;
-    unsigned n = chain_here(c), at = UiState::cursor_of(n), cursor = ui.fx_cursor[at];
+    const int door = fx_door_chain(c.project, ui);
+    if (door < 0) return false;
+    unsigned n = unsigned(door), at = UiState::cursor_of(n), cursor = ui.fx_cursor[at];
     const auto& chain = c.project.chain(n);
     if (cursor >= chain.count()) return false;
     std::string name = effect_info(EffectKind(chain.slots[cursor].kind)).name;
@@ -366,27 +414,27 @@ bool chain_erase(Context& c) {
     ui.sheet_open = false;
     ui.fx_panel = false;
     ui.fx_row[at] = 0;
-    c.notice(name + " removed");
+    c.undo_notice(ui::Icon::Trash, notice_name(name)); // undo puts it back, a plug-in as it was heard (Context::keep_let_go)
     return true;
 }
 
-// Shift + Erase on a chain page: the effect in focus again in the slot after it, its values and bypass too (the
+// Shift + Erase on a door to a chain: the effect in focus again in the slot after it, its values and bypass too (the
 // rest move along one); the cursor goes onto the copy. Not a plug-in, and not into a full chain.
 bool chain_copy(Context& c) {
     auto& ui = c.ui;
-    if (ui.picker_open) return false;
-    if (ui.page == PageId::PadFx && c.track().engine != EngineKind::Sampler) return false;
-    unsigned n = chain_here(c), at = UiState::cursor_of(n), cursor = ui.fx_cursor[at];
+    const int door = fx_door_chain(c.project, ui);
+    if (door < 0) return false;
+    unsigned n = unsigned(door), at = UiState::cursor_of(n), cursor = ui.fx_cursor[at];
     const auto& chain = c.project.chain(n);
     unsigned count = chain.count();
     if (cursor >= count) return false;
-    if (plugin_slot(chain.slots[cursor])) { c.notice("Copy: not a plug-in"); return true; }
-    if (count >= chain.size) { c.notice("The chain is full"); return true; }
+    if (plugin_slot(chain.slots[cursor])) { c.notice(ui::Icon::Ban, "No plug-in copy"); return true; }
+    if (count >= chain.size) { c.notice(ui::Icon::Ban, "Chain full"); return true; }
     c.copy_effect(n, cursor);
     ui.fx_cursor[at] = uint8_t(cursor + 1);
     ui.fx_row[at] = 0;
     ui.sheet_open = false;
-    c.notice(std::string(effect_info(EffectKind(chain.slots[cursor].kind)).name) + " copied");
+    c.notice(ui::Icon::Copy, notice_name(effect_info(EffectKind(chain.slots[cursor].kind)).name));
     return true;
 }
 

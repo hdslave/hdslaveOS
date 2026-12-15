@@ -27,6 +27,15 @@ inline int selected_event(const Pattern& pattern, const UiState& ui) {
     if (!in.count) return -1;
     return int(in.first + std::min<unsigned>(ui.step_event, in.count - 1));
 }
+// The note a step entry wrote last (UiState::entry_note) in pattern `p`, track `t`'s `pattern`: its index in p.events,
+// or -1 when there is none or it is gone (issue 125: Step Edit's NOTE cards edit that pad's note, not every pad's).
+inline int written_note(const Pattern& p, const UiState& ui, unsigned track, unsigned pattern) {
+    const auto& w = ui.entry_note;
+    if (w.tick < 0 || w.track != track || w.pattern != pattern) return -1;
+    for (size_t n = p.lower(uint32_t(w.tick)); n < p.events.size() && p.events[n].tick == uint32_t(w.tick); ++n)
+        if (p.events[n].key == w.key) return int(n);
+    return -1;
+}
 // The key a pad stands for on a track: a kit pad of the bank in view, or the
 // note a synth's pad plays; -1 for none. Inline: the pad lights
 // (shell/pad_lights.cpp) use it in the host tests too.
@@ -98,7 +107,7 @@ void midi_entry(Context& c, int key, int pitch, uint8_t velocity, bool down);
 // Roll's Shift + K1 NUDGE: the note in focus `offset` ticks off its nearest grid line of Q (bindings.h nudge_card()),
 // the cursor following it so it stays in focus.
 void set_event_nudge(Context& c, int offset);
-// Erase + pad, once B3 says so: every event of `key` in the pattern (one undo, or part of a take).
+// Erase + pad: every event of `key` in the pattern (one undo, or part of a take).
 void erase_key_events(Context& c, int key);
 
 } // namespace melodee

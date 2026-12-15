@@ -23,6 +23,7 @@
 #include "melodee/shell/app_profile.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/stock_song.h"
+#include "melodee/engine/dsp.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/sample_library.h"
@@ -37,42 +38,42 @@ namespace melodee {
 using Type = Command::Type;
 
 void Context::resample() {
-    if (ui.rendering) { notice("Rendering already"); return; }
-    if (ui.resample_pick) { ui.resample_pick = false; notice("Resample off"); return; }
+    if (ui.rendering) { notice(ui::Icon::Ban, "Busy"); return; }
+    if (ui.resample_pick) { ui.resample_pick = false; notice(ui::Icon::Power, "Resample off"); return; }
     const bool song = ui.page == PageId::Song && project.song.length(); // roadmap P3: on Song, the song
     if ((track().engine == EngineKind::Plugin || track().engine == EngineKind::Midi) && !song) { // a plug-in or MIDI track: AUTO SAMPLE, its keys (the instrument outside's) into a keygroup program; again closes it
         if (ui.page == PageId::AutoSample) auto_sheet_cancel();
         else open_auto_sheet();
         return;
     }
-    if (track().engine != EngineKind::Sampler) { notice("Resample: pick a kit track"); return; }
+    if (track().engine != EngineKind::Sampler) { notice(ui::Icon::Ban, "Kit tracks only"); return; }
     bool notes = song; // the patterns the tracks play: any notes to render?
     for (unsigned t = 0; t < track_count && !notes; ++t) notes = project.tracks[t].used() && !patterns.at[t][project.tracks[t].pattern % pattern_count].empty();
-    if (!notes) { notice("Resample: no notes to play"); return; }
+    if (!notes) { notice(ui::Icon::Ban, "No notes"); return; }
     ui.resample_pick = true;
     ui.resample_song = song;
-    notice(song ? "Resample song: tap a pad" : "Resample: tap a pad");
+    notice(ui::Icon::Pads, song ? "Song \xc2\xb7 tap pad" : "Tap pad");
 }
 
 // The longest Resample, 44.1 kHz frames: with a card it is written straight into its file (6 hours at most), without one
 // it is kept in memory (60 s).
 static uint32_t resample_most(const SampleLibrary* library) {
-    return library && !library->root().empty() ? uint32_t(stream_most_seconds) * 44100u : TakeRecorder::max_frames;
+    return library && !library->root().empty() ? uint32_t(stream_most_seconds) * uint32_t(dsp::model_rate) : TakeRecorder::max_frames;
 }
 
 // Roadmap P3: the song onto `kit`, as the mixdown plays it (from bar 1, once, loop or not, on through its tails), into
 // a slot instead of a file; past resample_most() that much of it, the song then stopped.
 void Context::resample_song(unsigned kit) {
-    double tick_frames = 44100.0 * 60.0 / (tempo_now() / 10.0) / ticks_per_quarter;
+    double tick_frames = double(dsp::model_rate) * 60.0 / (tempo_now() / 10.0) / ticks_per_quarter;
     double song_frames = double(project.song.length()) * project.bar_ticks() * tick_frames;
     const uint32_t most = resample_most(library);
     bool cut = song_frames > most;
     int slot = hold_file("RESAMPLE", ui.track, int(kit), 1);
-    if (slot < 0) { notice("Resample: samples full"); return; }
+    if (slot < 0) { notice(ui::Icon::Wav, "Samples full"); return; }
     SampleLibrary::Render job;
     job.slot = uint16_t(slot);
     job.frames = uint32_t(std::min<double>(song_frames, most)) + 1;
-    if (!library->render(job)) { drop_file(slot); notice("Resample: busy"); return; }
+    if (!library->render(job)) { drop_file(slot); notice(ui::Icon::Ban, "Busy"); return; }
     ui.render_resume = false;
     if (ui.recording) set_recording(false);
     ui.rec_armed = false;
@@ -82,29 +83,28 @@ void Context::resample_song(unsigned kit) {
     played_song = true;
     ui.rendering = 3; ui.render_pad = int16_t(kit); ui.render_slot = int16_t(slot); ui.render_track = ui.track;
     // that much of it in 44.1 kHz frames, and a moment for the last of them to be drained
-    ui.render_stop_at = cut ? (now + uint32_t(uint64_t(most) * 1000 / 44100) + 500) | 1 : 0;
+    ui.render_stop_at = cut ? (now + uint32_t(uint64_t(most) * 1000 / uint32_t(dsp::model_rate)) + 500) | 1 : 0;
     render_started = false; render_since = now;
-    notice(pad_text(!cut ? "Song to" : most > TakeRecorder::max_frames ? "Song 6 h to" : "Song 60 s to", kit));
+    // the header's job pill shows it while it runs (Context::job_tick)
 }
 
 void Context::resample_pad(unsigned kit) {
     ui.resample_pick = false;
     if (!library || track().engine != EngineKind::Sampler) return;
-    if (host_recording()) { notice("Resample: a take runs"); return; }
+    if (host_recording()) { notice(ui::Icon::Rec, "Take running"); return; }
     kit %= sampler_pads;
     if (ui.resample_song) { ui.resample_song = false; resample_song(kit); return; }
     // The pattern's length, at most resample_most() at the tempo in play.
-    double tick_frames = 44100.0 * 60.0 / (tempo_now() / 10.0) / ticks_per_quarter;
+    double tick_frames = double(dsp::model_rate) * 60.0 / (tempo_now() / 10.0) / ticks_per_quarter;
     uint32_t ticks = std::max<uint32_t>(pattern().length, 1);
     auto most = uint32_t(resample_most(library) / tick_frames);
-    bool cut = ticks > most;
     ticks = std::min(ticks, most);
     int slot = hold_file("RESAMPLE", ui.track, int(kit), 1);
-    if (slot < 0) { notice("Resample: samples full"); return; }
+    if (slot < 0) { notice(ui::Icon::Wav, "Samples full"); return; }
     SampleLibrary::Render job;
     job.slot = uint16_t(slot);
     job.frames = uint32_t(ticks * tick_frames) + 1;
-    if (!library->render(job)) { drop_file(slot); notice("Resample: busy"); return; }
+    if (!library->render(job)) { drop_file(slot); notice(ui::Icon::Ban, "Busy"); return; }
     ui.render_resume = host.playing() && !host.song_playing();
     if (ui.recording) set_recording(false);
     ui.rec_armed = false;
@@ -116,7 +116,7 @@ void Context::resample_pad(unsigned kit) {
     played_song = false;
     ui.rendering = 1; ui.render_pad = int16_t(kit); ui.render_slot = int16_t(slot); ui.render_track = ui.track;
     render_started = false; render_since = now;
-    notice(pad_text(cut ? "Resample 60 s to" : "Resample to", kit));
+    // the header's job pill shows it while it runs (Context::job_tick)
 }
 
 void Context::mixdown(const std::string& name) {
@@ -126,15 +126,15 @@ void Context::mixdown(const std::string& name) {
         export_project(name, ui.export_kind == export_kinds::live);
         return;
     }
-    if (ui.rendering) { notice("Rendering already"); return; }
+    if (ui.rendering) { notice(ui::Icon::Ban, "Busy"); return; }
     if (stock_song()) { // the stock app's Export > Mixdown: its steps, into Samples/User/Export inside or on the card
         if (!project.stock_song.count) return;
-        if (!mixdown_internal && library->card().empty()) { notice("Mixdown: no card"); return; }
+        if (!mixdown_internal && library->card().empty()) { notice(ui::Icon::Card, "No card", "Mixdown: no card"); return; }
         stock_song_send(*this);
     }
-    if (!project.song.length()) { notice("Mixdown: the song is empty"); return; }
-    if (library->card().empty()) { notice("Mixdown: no card"); return; }
-    if (host_recording()) { notice("Mixdown: a take runs"); return; }
+    if (!project.song.length()) { notice(ui::Icon::Ban, "Song empty", "Mixdown: the song is empty"); return; }
+    if (library->card().empty()) { notice(ui::Icon::Card, "No card", "Mixdown: no card"); return; }
+    if (host_recording()) { notice(ui::Icon::Rec, "Take running", "Mixdown: a take runs"); return; }
     SampleLibrary::Render job;
     job.to_file = true;
     std::snprintf(job.name, sizeof(job.name), "%s", name.c_str());
@@ -149,16 +149,22 @@ void Context::mixdown(const std::string& name) {
             mask |= 1u << t;
             std::snprintf(job.stem_names[t].data(), 24, "%s", tr.name[0] ? tr.name : ("Track " + std::to_string(t + 1)).c_str());
         }
-        for (unsigned b = 0; b < bus_count; ++b) { // a bus something sends into
+        for (unsigned b = 0; b < bus_count; ++b) { // a bus something sends into: a track, or a kit's pad
             bool fed = false;
             for (const auto& tr : project.tracks) fed |= tr.used() && tr.mix.sends[b] > 0;
+            for (const auto& tr : project.tracks) // a kit's pad sends into it too (issue 163)
+                if (tr.used() && tr.engine == EngineKind::Sampler)
+                    for (const auto& pad : tr.pads) fed |= pad.used() && pad.sends[b] > 0;
             if (!fed) continue;
             mask |= 1u << (track_count + b);
             std::snprintf(job.stem_names[track_count + b].data(), 24, "Bus %c", char('A' + b));
         }
-        for (unsigned n = 0; n < sub_count; ++n) { // the mixer: a submix a used track plays into
+        for (unsigned n = 0; n < sub_count; ++n) { // the mixer: a submix a used track or a kit's pad plays into
             bool fed = false;
             for (const auto& tr : project.tracks) fed |= tr.used() && tr.mix.out == out_sub(n);
+            for (const auto& tr : project.tracks) // a kit's pad plays into it (issue 163; PadSound::out 1-8)
+                if (tr.used() && tr.engine == EngineKind::Sampler)
+                    for (const auto& pad : tr.pads) fed |= pad.used() && pad.out == n + 1;
             if (!fed) continue;
             const unsigned stem = track_count + bus_count + n;
             mask |= 1u << stem;
@@ -201,7 +207,7 @@ void Context::mixdown(const std::string& name) {
         job.bits = 24;
         job.lead = stock_mixdown_lead;
     }
-    if (!library->render(job)) { host.set_stems(nullptr); stem_pass = stem_passes = 0; notice("Mixdown: busy"); return; }
+    if (!library->render(job)) { host.set_stems(nullptr); stem_pass = stem_passes = 0; notice(ui::Icon::Ban, "Busy", "Mixdown: busy"); return; }
     if (ui.recording) set_recording(false);
     ui.rec_armed = false;
     send({Type::Stop});
@@ -210,14 +216,14 @@ void Context::mixdown(const std::string& name) {
     played_song = true;
     ui.rendering = 2; ui.render_pad = -1; ui.render_slot = -1;
     render_started = false; render_since = now;
-    notice(stem_passes > 1 ? "Stems: pass 1 of " + std::to_string(stem_passes) : std::string("Mixdown: playing the song"));
+    // the header's job pill shows it while it runs (Context::job_tick)
 }
 
 // The stems one pass of the song writes, the mix counted: as many as the card keeps up with as the song plays (48 at
 // 44.1 kHz; StemWriter's big chunks take the MPC's card to about 18 MB/s, a stem 0.35 MB/s), fewer at a higher rate.
 unsigned Context::stems_a_pass() const {
     const unsigned rate = std::max(8000u, host.bounce().rate());
-    return std::max(8u, 48u * 44100u / rate);
+    return std::max(8u, 48u * uint32_t(dsp::model_rate) / rate);
 }
 
 // The kit pads the song plays, each a pad stem: a kit track's pads its clips' patterns hit (a muted clip's none),
@@ -291,7 +297,7 @@ bool Context::next_stem_pass(uint32_t now) {
     played_song = true;
     ui.rendering = 2;
     render_started = false; render_since = now;
-    notice("Stems: pass " + std::to_string(stem_pass) + " of " + std::to_string(stem_passes));
+    // the header's job pill shows it while it runs (Context::job_tick)
     return true;
 }
 

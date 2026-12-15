@@ -23,6 +23,10 @@ void fader_check(Context& c);
 // The Fader page: pick the selected track's target (pad targets on kit tracks only), B3 on / off.
 void set_fader_target(Context& c, unsigned target);
 void toggle_fader(Context& c);
+// The stock app's Fader page (app_profile stock_fader, shell/stock_fader.h): Push makes row `target` (0-6) the target,
+// B3 the fader on or off; both kept in the settings (the stock app's settings file).
+void stock_fader_pick(Context& c, unsigned target);
+void stock_fader_toggle(Context& c);
 // Fader C (round 2): a pot turned on the selected track (`pot` 0..2) with
 // card `b`: unless PIN holds what it has, the fader follows it where it is
 // one of the track's values. The wheel on the Fader page walks the stock

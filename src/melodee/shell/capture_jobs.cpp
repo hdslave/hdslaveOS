@@ -36,10 +36,15 @@ void Context::keep_played(unsigned t, int k, int velocity, bool down) {
     else capture_ring->release(t, k, now, ticks);
 }
 
+void Context::capture_clear() {
+    capture_ring->clear();
+    notice(ui::Icon::Trash, "Capture cleared");
+}
+
 void Context::capture() {
     const auto& set = ui.settings;
     CaptureAsk ask;
-    ask.bar = std::max(1u, project.bar_ticks());
+    ask.bar = std::max(1u, project.bar_ticks(ui.lead_pattern)); // the bars played (issue 93)
     ask.bars = set.capture_bars;
     ask.grid = set.capture_quantise == 0 ? 1 : set.capture_quantise == 1 ? sixteenth_ticks : 2 * sixteenth_ticks;
     ask.tick_ms = 60000.0 / (std::max(tempo_now(), 300u) / 10.0) / ticks_per_quarter;
@@ -48,7 +53,7 @@ void Context::capture() {
     ask.tracks = 0;
     for (unsigned t = 0; t < track_count; ++t) if (project.tracks[t].used()) ask.tracks |= uint16_t(1u << t);
     CaptureWindow window = capture_window(*capture_ring, ask);
-    if (!window.any) { notice("Nothing played to capture"); return; }
+    if (!window.any) { notice(ui::Icon::Ban, "Nothing played"); return; }
     Edit edit;
     edit.what = "Capture";
     edit.track = ui.track;
@@ -68,10 +73,10 @@ void Context::capture() {
         edit.patterns_before.push_back({uint8_t(t), uint8_t(into), patterns.at[t][size_t(into)]});
         edit.patterns_after.push_back({uint8_t(t), uint8_t(into), std::move(laid)});
     }
-    if (edit.patterns_after.empty()) { notice(full ? "No empty pattern to capture into" : "Nothing played to capture"); return; }
+    if (edit.patterns_after.empty()) { notice(ui::Icon::Ban, full ? "No empty clip" : "Nothing played"); return; }
     for (const auto& p : edit.patterns_after) {
         restore_pattern(p.track, p.pattern, p.value);
-        pick(p.track, p.pattern); // and it plays from here (the next bar while playing), kept in the sequence in hand
+        pick(p.track, p.pattern, LaunchAt::NextBar); // and it plays from here (the next bar while playing), kept in the sequence in hand
     }
     unsigned count = unsigned(edit.patterns_after.size());
     ui.captured_pattern = uint8_t(selected >= 0 ? selected : edit.patterns_after.front().pattern);
@@ -79,7 +84,7 @@ void Context::capture() {
     ui.captured_at = now ? now : 1;
     edits.push(std::move(edit));
     dirty = true;
-    if (full) notice(std::to_string(full) + (full == 1 ? " track had" : " tracks had") + " no empty pattern");
+    if (full) notice(ui::Icon::Warn, std::to_string(full) + (full == 1 ? " track skipped" : " tracks skipped")); // no empty pattern there
 }
 
 } // namespace melodee

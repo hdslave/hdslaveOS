@@ -17,6 +17,7 @@ struct HostTime {
     bool playing = false;
     double ppq = 0, barStart = 0, bpm = 120, seconds = 0; // ppq and barStart: quarter notes from the song's top
     int64_t samples = 0;                                   // the same place, in the plug-in's frames
+    int64_t barCount = -1;                                 // bars before barStart (-1: none given, worked out from it)
     int numerator = 4, denominator = 4;
     bool looping = false;                                  // the song's place goes round a loop (melodee-hdslave)
     double loopStart = 0, loopEnd = 0;                     // its ends, in quarter notes from the song's top
@@ -36,6 +37,7 @@ inline HostTime hostTime (juce::AudioPlayHead* head)
     if (const auto v = position->getBpm(); v && *v > 0) t.bpm = *v;
     if (const auto v = position->getTimeInSeconds()) t.seconds = *v;
     if (const auto v = position->getTimeInSamples()) t.samples = *v;
+    if (const auto v = position->getBarCount()) t.barCount = *v;
     if (const auto v = position->getTimeSignature(); v && v->numerator > 0 && v->denominator > 0)
     {
         t.numerator = v->numerator;

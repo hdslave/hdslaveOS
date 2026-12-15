@@ -22,11 +22,18 @@ void pad_bank_button(Context& c, bool pressed);
 bool pad_bank_move(Context& c, int way);
 // The selected kit's bank, `way` banks on (round A-H).
 void step_bank(Context& c, int way);
+// Chop on a 32-pad device (Ableton Move's Plus / Minus): the next or previous 32 slices on the pads (1-32, 33-64 ...
+// up to 128), that page's first slice in hand.
+void step_slice_page(Context& c, int way);
+constexpr unsigned slice_page_pads = 32;
 // Whether the pads are the sixteen tracks now: Pad Bank held, or a track copy under way.
 inline bool tracks_on_pads(const UiState& ui) { return ui.pad_bank || ui.copying == UiState::Copying::Tracks; }
-// Whether the screen shows the tracks over the page: a track move or copy picking its tracks. Pad Bank held
-// alone keeps the page and redraws only its keys, TRACKS / MOVE / COPY (pages/common.cpp frame).
-inline bool track_overlay_shown(const UiState& ui) { return ui.copying == UiState::Copying::Tracks; }
+// Whether the screen shows the tracks over the page: a track move or copy picking its tracks, or a device's track
+// buttons showing them (UiState::tracks_shown). Pad Bank held alone keeps the page and redraws only its keys,
+// TRACKS / MOVE / COPY (pages/common.cpp frame).
+inline bool track_overlay_shown(const UiState& ui) {
+    return ui.copying == UiState::Copying::Tracks || ui.tracks_shown != UiState::TracksShown::None;
+}
 // A pad while tracks_on_pads(): picks that track, or the move's or copy's track and
 // then where it goes; with Erase held, asks to clear it. False when the pads are not the tracks.
 bool track_pad(Context& c, unsigned pad);

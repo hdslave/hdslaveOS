@@ -28,8 +28,13 @@ a page file and a skin: [Plug-in page files](PLUGIN_PAGES.md).
 - Settings > SCREEN > **Plug-in screens** off: Melodee's own pages for every
   plug-in.
 - 32-bit ARM VST2 plug-ins run in Melodee's bridge and need nothing
-  different; the bridge does not pass `keys` on yet.
-- Melodee answers the SDK's IDs (`sample.screen/1`, `sampleScreen`) and
+  different; the bridge does not pass `keys` or `pads` on yet.
+- Pad lights (SDK 0.2.0): an instrument's `pads()` colours light the 16 pads
+  while its track is selected, on its play pages. Melodee's own jobs (MUTE
+  held, Pad FX, the Shift pads, 16 Levels) keep their lights, and a held or
+  sounding pad flares over the colour. On a Drums layout `bank` says A-D.
+- Melodee answers the SDK's IDs (`sample.screen/1`, `sample.screen-host/1`
+  and `/2`, `sampleScreen`, `sampleScreenKeys`, `sampleScreenPads`) and
   those of its own first version of the format (`melodee.screen/1`,
   `melodee.screen-host/1` and `/2`, `melodeeScreen`, `melodeeScreenKeys`),
   whose header is kept in [sdk/melodee-screen](../sdk/melodee-screen/). The

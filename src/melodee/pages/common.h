@@ -16,7 +16,11 @@ ui::Header header_of(const Snapshot& s);
 ui::HeaderItem tag_of(const Snapshot& s, unsigned track);
 // The bank of patterns in view (UiState::pattern_bank): "BANK B" beside the pattern grids.
 ui::HeaderItem bank_pill(const Snapshot& s);
-ui::HeaderItem edit_pattern_chip(const Snapshot& s); // "P20": the pattern edited; amber while another plays
+ui::HeaderItem key_pill(const Snapshot& s);         // the project's key, read-only (D3: set on Keys and 16 Levels SCALE)
+ui::HeaderItem edit_pattern_chip(const Snapshot& s); // "B4": the pattern edited; amber while another plays, "▶A1" beside it
+ui::HeaderItem armed_chip(const Snapshot& s);        // Seq Record armed: "Q 1/16" (Rec Quantize), an audio track's "1 PASS"
+// D13-B: a take on the audio track's pattern in hand grows it bar by bar (an empty Free pattern), or does now.
+bool audio_take_free(const Snapshot& s);
 std::array<ui::KnobCard, 3> cards_of(const Snapshot& s);
 // A card's label, value and unit for one Binding (also the fader's card).
 void describe_card(const Snapshot& s, const struct Binding& b, ui::KnobCard& c);
@@ -46,14 +50,23 @@ juce::Colour colour_of(const Snapshot& s);              // the selected track's 
 juce::Colour channel_shade(unsigned strip, unsigned knob);
 juce::Colour load_colour(float load);                   // a load's: green, amber from 60 %, red from 85 % (of a block, a core)
 // A kit pad's name: its sample's, or for pads sharing one sample (a chop),
-// the last word of it and which slice: "Break 5" in full, "Brk 5" on a pad.
-juce::String pad_name(const Snapshot& s, unsigned kit, bool short_form);
+// the last word of it and which slice ("Break 5"). Never shortened: a cell
+// too narrow for it gives it two lines (cell_name).
+juce::String pad_name(const Snapshot& s, unsigned kit);
+juce::String pad_name(const Snapshot& s, const Track& track, unsigned kit); // another track's pad (Step Edit's sounds)
+// A name at the foot of a pad's cell (x, w the room across it, bottom its last line's foot): one line where it fits,
+// else broken at spaces over two, at the floor at least; returns the lines drawn.
+int cell_name(ui::Paint& p, const juce::String& name, float x, float bottom, float w, ui::Paint::Text style);
 // Stage on a kit pad holding an instrument (an SFZ, EXS, keygroup; round 3 "instrument C", pages/instrument_map.cpp):
 // ZONES (Trim's place) the whole map; the envelopes, Tune and the filters a key strip over their own drawing; the
 // rest the map.
 enum class StageKind : uint8_t;
 void instrument_picture(ui::Paint& p, const Snapshot& s, StageKind kind);
 // The input source as Record and Input Config name it: "Rear", or a track's "Track 3 Prophet" (with_tap: "Track 3 Post").
+// While the USB-C port is a USB host, the audio device on it by name ("" otherwise), and a source's name with it in
+// place of USB (Input Config's USB socket and SOURCE card).
+juce::String usb_device_name(const Snapshot& s);
+juce::String source_name(const Snapshot& s, InputSource source);
 juce::String input_name(const Snapshot& s, bool with_tap);
 juce::String engine_word(EngineKind kind); // "Prophet", "FM6"
 // The mic or the rear inputs while a loop or MIDI track has the ADC on the other one: silent, shown IN USE.
@@ -94,6 +107,9 @@ void effect_drawing(ui::Paint& p, const EffectSlot& slot, float x, float y, floa
 // Draws soft keys, header and knob strip; the page draws the picture.
 void frame(ui::Paint& p, const Snapshot& s, const ui::SoftKeys& keys, const ui::Header& header);
 void frame_keys(ui::Paint& p, const Snapshot& s, const ui::SoftKeys& keys); // B1-B3 alone (Pad Bank's and 16 Levels' held keys as frame() draws them)
+// A page's B1-B3 from its own row and its Shift row: the one in use, with the Shift arrow on the keys that have a Shift
+// job (shell/key_marks.h shift_jobs). A page without a Shift row as it stands does not call it.
+ui::SoftKeys key_rows(const Snapshot& s, ui::SoftKeys now, ui::SoftKeys shift);
 // A plug-in over the cards (pages/plugin_view.cpp): its name and format, then loading, why it failed, or its row of
 // parameters out of how many; Edit for a PLUGIN track, the chain pages for a plug-in effect.
 void draw_plugin_view(ui::Paint& p, const Snapshot& s, unsigned entry, float top);
@@ -107,6 +123,7 @@ void draw_plugin_page(ui::Paint& p, const Snapshot& s, unsigned entry, const ui:
 // draws nothing over but its MENU, notices and questions.
 bool plugin_screen_shown(const Snapshot& s, uint8_t area = 0); // area 1: an effect's strip under its chain's slots
 void draw_screen_picture(ui::Paint& p, const ScreenPicture& picture, float x, float y);
+int screen_picture_scale(const ScreenPicture& picture); // 2 for one drawn for a smaller screen than the MPC's
 // An effect plug-in in a chain (pages/fx_drawing.cpp): its page line and its sound as it plays, from x, y over w x h.
 void draw_plugin_sound(ui::Paint& p, const Snapshot& s, float x, float y, float w, float h);
 // An effect's skin strip (docs/PLUGIN_PAGES.md, Skins) under the chain row, at x, y (320 x 92), where it has one and
@@ -126,7 +143,9 @@ void play_soft(Context& c, int key); // B1-B3 open Stage on that section (Pads, 
 unsigned key_pages(const Snapshot& s, unsigned key, std::array<juce::String, 6>& names, unsigned& at);
 ui::SoftKeys mix_keys(const Snapshot& s); // the MIX hub's row (shell/mix_hub.h): TRACKS SENDS FX, the page's lit
 void mix_soft(Context& c, int key);       // and where its keys go
-void seq_hub_soft(Context& c, int key); // the SEQUENCE hub's row: B1-B3 open SEQUENCES, ROLL, MOTION
-const char* motion_key(const Snapshot& s); // B3's label there: MOTION, or none when Basic leaves it out (shell/features.h)
+void seq_hub_soft(Context& c, int key); // the SEQ hub's row: B1-B3 open SCENES, ROLL, MOTION
+// The SEQ hub's row (shell/key_marks.h seq_row), the page's key lit; `held`: Seq held's own, none lit. In an app that
+// draws the row itself B2 is ROLL always and only the page's own key has dots.
+ui::SoftKeys seq_keys(const Snapshot& s, bool held = false);
 
 } // namespace melodee

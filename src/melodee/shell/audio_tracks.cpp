@@ -22,6 +22,16 @@ unsigned take_in(std::string name) {
     if (name.size() > part.size() && !name.compare(name.size() - part.size(), part.size(), part)) name.resize(name.size() - part.size());
     return audio_take_of(name);
 }
+// `n` interleaved stereo frames into a take's overview: `at` counts the frames taken so far, `per` the take's frames a
+// column.
+void add_peaks(std::vector<uint8_t>& peaks, uint64_t& at, const float* frames, unsigned n, double per) {
+    for (unsigned f = 0; f < n; ++f, ++at) {
+        size_t column = size_t(double(at) / per);
+        if (column >= peaks.size()) peaks.resize(column + 1, 0);
+        uint8_t v = uint8_t(std::min(1.0f, std::max(std::fabs(frames[2 * f]), std::fabs(frames[2 * f + 1]))) * 255);
+        peaks[column] = std::max(peaks[column], v);
+    }
+}
 } // namespace
 
 AudioTracks::AudioTracks(EngineHost& h) : host(h) {
@@ -63,6 +73,11 @@ bool AudioTracks::take_made(AudioPackMade& out) {
     return true;
 }
 
+bool AudioTracks::holding() const {
+    std::lock_guard<std::mutex> held(lock);
+    return packs > 0 || working || !jobs.empty() || !prunes.empty();
+}
+
 void AudioTracks::discard(AudioPack* pack) {
     if (!pack) return;
     std::lock_guard<std::mutex> held(lock);
@@ -75,6 +90,19 @@ bool AudioTracks::record(const AudioTakeJob& job) {
     if (take_wanted || busy.load()) return false;
     take_job = job;
     take_wanted = true;
+    busy.store(true);
+    wake.notify_all();
+    return true;
+}
+
+bool AudioTracks::write(const AudioTakeJob& job, int pattern, int loop, std::vector<float> left, std::vector<float> right, unsigned rate) {
+    std::lock_guard<std::mutex> held(lock);
+    if (take_wanted || write_wanted || busy.load()) return false;
+    write_job = job;
+    write_pattern = pattern; write_from = loop;
+    write_left = std::move(left); write_right = std::move(right);
+    write_rate = std::max(rate, 1u);
+    write_wanted = true;
     busy.store(true);
     wake.notify_all();
     return true;
@@ -115,7 +143,7 @@ std::vector<uint8_t> AudioTracks::peaks_of(const std::string& folder, unsigned t
     }
     WavReader reader; // none kept (a take from elsewhere): read once through
     if (!reader.open((fs::path(folder) / audio_take_name(take)).string(), longest_take_seconds).empty() || !reader.rate()) return peaks;
-    const double per = double(reader.rate()) * take_peak_frames / 44100.0; // the take's frames a column
+    const double per = double(reader.rate()) * take_peak_frames / double(dsp::model_rate); // the take's frames a column
     std::vector<float> l(16384), r(16384);
     uint64_t at = 0;
     for (uint32_t n; (n = reader.read(l.data(), r.data(), 16384)) > 0; at += n)
@@ -158,11 +186,12 @@ void AudioTracks::run() {
             // until the take ends, so once `taking` it must not end the wait, or the loop spins a core for the whole
             // take. With no take, ten looks a second still find a ring the engine ended on its own (drain()).
             wake.wait_for(held, std::chrono::milliseconds(taking ? 25 : 100),
-                          [&] { return stopping || !jobs.empty() || !trash.empty() || (take_wanted && !taking) || !prunes.empty(); });
+                          [&] { return stopping || !jobs.empty() || !trash.empty() || (take_wanted && !taking) || write_wanted || !prunes.empty(); });
             if (stopping) return;
             if (!jobs.empty()) { job = std::move(jobs.front()); jobs.pop_front(); have = true; }
             going.swap(trash);
             pruning.swap(prunes);
+            working = have || !going.empty() || !pruning.empty();
         }
         for (const auto& [folder, kept] : pruning) prune(folder, kept);
         if (!going.empty()) {
@@ -170,7 +199,11 @@ void AudioTracks::run() {
             for (auto* pack : going) delete pack; // their takes' parts go with them
         }
         drain();
+        write_loop();
         if (have) { make(job); drain(); }
+        std::lock_guard<std::mutex> held(lock);
+        packs -= int(going.size());
+        working = false;
     }
 }
 
@@ -201,7 +234,7 @@ void AudioTracks::make(const AudioPackJob& job) {
             if (part) out.peaks[r.take] = peaks_of(job.folder, r.take);
         }
         if (!part || !part->total) { ++out.missing; continue; }
-        const double k = double(part->rate) / 44100.0; // the take counts 44.1 kHz frames; its file has its own
+        const double k = double(part->rate) / double(dsp::model_rate); // the take counts 44.1 kHz frames; its file has its own
         auto own = [&](uint32_t frames) { return uint32_t(std::llround(double(frames) * k)); };
         const uint32_t offset = std::min(own(r.offset), part->total - 1);
         const uint32_t frames = std::min(own(r.frames), part->total - offset);
@@ -224,6 +257,7 @@ void AudioTracks::make(const AudioPackJob& job) {
     }
     out.pack = pack.release();
     std::lock_guard<std::mutex> held(lock);
+    ++packs;
     made.push_back(std::move(out));
 }
 
@@ -265,15 +299,10 @@ void AudioTracks::drain() {
         }
     }
     chunk.resize(2 * 16384);
-    const double per = double(take_rate) * take_peak_frames / 44100.0; // the take's frames an overview column
+    const double per = double(take_rate) * take_peak_frames / double(dsp::model_rate); // the take's frames an overview column
     for (unsigned n; (n = ring.pop(chunk.data(), 16384)) > 0;) {
         take_file.add(chunk.data(), n);
-        for (unsigned f = 0; f < n; ++f, ++take_peak_at) {
-            size_t column = size_t(double(take_peak_at) / per);
-            if (column >= take_peaks.size()) take_peaks.resize(column + 1, 0);
-            uint8_t v = uint8_t(std::min(1.0f, std::max(std::fabs(chunk[2 * f]), std::fabs(chunk[2 * f + 1]))) * 255);
-            take_peaks[column] = std::max(take_peaks[column], v);
-        }
+        add_peaks(take_peaks, take_peak_at, chunk.data(), n, per);
     }
     auto state = ring.state();
     bool ended = state == Bounce::State::Done || state == Bounce::State::Cancelled || state == Bounce::State::Failed;
@@ -302,6 +331,59 @@ void AudioTracks::drain() {
     taking = false;
     std::lock_guard<std::mutex> held(lock);
     take_wanted = false;
+    recorded.push_back(std::move(done));
+    busy.store(false);
+}
+
+// D13-A: a Looper loop's frames written as a take, as drain() writes a recorded one: "Take NNN.wav.part" filled, then
+// named, its overview beside it; done as a recorded take is, with the loop it came from.
+void AudioTracks::write_loop() {
+    {
+        std::lock_guard<std::mutex> held(lock);
+        if (!write_wanted) return;
+    }
+    AudioTakeDone done;
+    done.job = write_job;
+    done.pattern = write_pattern;
+    done.loop = write_from;
+    done.rate = write_rate;
+    std::error_code error;
+    fs::create_directories(done.job.folder, error);
+    done.job.take = next_take(done.job.folder, done.job.take);
+    const std::string path = (fs::path(done.job.folder) / audio_take_name(done.job.take)).string(), part = path + ".part";
+    const size_t frames = std::min(write_left.size(), write_right.size());
+    WavStream file;
+    if (!frames) {
+        done.error = "nothing recorded";
+    } else if (!file.open(part, write_rate, take_bits)) {
+        done.error = "cannot write to the card";
+    } else {
+        std::vector<float> both(2 * 16384);
+        std::vector<uint8_t> peaks;
+        uint64_t at = 0;
+        const double per = double(write_rate) * take_peak_frames / double(dsp::model_rate);
+        for (size_t from = 0; from < frames; from += 16384) {
+            const unsigned n = unsigned(std::min<size_t>(16384, frames - from));
+            for (unsigned f = 0; f < n; ++f) { both[2 * f] = write_left[from + f]; both[2 * f + 1] = write_right[from + f]; }
+            file.add(both.data(), n);
+            add_peaks(peaks, at, both.data(), n, per);
+        }
+        done.frames = file.frames();
+        if (!file.close()) done.error = "cannot write to the card";
+        else {
+            fs::rename(part, path, error);
+            if (error) done.error = "cannot name the take";
+            else {
+                write_peaks((fs::path(done.job.folder) / audio_peaks_name(done.job.take)).string(), peaks);
+                done.peaks = std::move(peaks);
+            }
+        }
+        if (!done.error.empty()) fs::remove(part, error);
+    }
+    std::vector<float>().swap(write_left);
+    std::vector<float>().swap(write_right);
+    std::lock_guard<std::mutex> held(lock);
+    write_wanted = false;
     recorded.push_back(std::move(done));
     busy.store(false);
 }

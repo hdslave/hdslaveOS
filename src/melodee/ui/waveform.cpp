@@ -94,4 +94,17 @@ void draw_heads(Paint& p, float x, float y, float w, float h, float from, float 
     }
 }
 
+float zoom_readout(Paint& p, double times, float x, float y, float w, float h, juce::Colour c) {
+    return p.text(juce::String::fromUTF8("\xc3\x97") + (times < 10 ? juce::String(times, 1) : juce::String(int(std::lround(times)))), x, y, w, h,
+                  caps_text(c));
+}
+
+void side_meters(Paint& p, float x, float y, float w, float h, float level, float pan, juce::Colour c, juce::Colour pan_colour) {
+    p.fill(x, y, 5, h, colour::line, 2.5f);
+    p.fill(x, y + h * (1 - level), 5, h * level, c, 2.5f);
+    p.fill(x + w - 5, y, 5, h, colour::line, 2.5f);
+    p.fill(x + w - 7, y + h / 2 - 0.5f, 9, 1, colour::dim);
+    p.fill(x + w - 7, y + h / 2 - 3 + pan * (h / 2 - 3), 9, 6, pan_colour, 1.5f);
+}
+
 } // namespace melodee::ui

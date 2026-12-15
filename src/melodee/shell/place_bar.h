@@ -47,12 +47,13 @@ inline void place_segments(PlaceBar& bar, uint32_t length, uint32_t unit, uint32
 inline PlaceBar place_bar_of(const Snapshot& s) {
     PlaceBar bar;
     const auto& project = s.project;
-    uint32_t bar_ticks = std::max(project.bar_ticks(), 1u), beat = std::max(project.beat_ticks(), 1u);
+    const unsigned n = s.track().pattern; // issue 93: the pattern's own signature
+    uint32_t bar_ticks = std::max(project.bar_ticks(n), 1u), beat = std::max(project.beat_ticks(n), 1u);
     bar.beat = beat;
     // Count-In: a block a beat across the whole strip, emptying as they pass.
     if (s.count_in) {
         bar.tone = PlaceBar::Tone::Waiting;
-        bar.blocks = std::max(1u, unsigned(project.time_signature().beats));
+        bar.blocks = std::max(1u, unsigned(project.time_signature(n).beats));
         bar.blocks_left = s.count_in > bar.blocks ? 0 : bar.blocks - s.count_in + 1;
         return bar;
     }

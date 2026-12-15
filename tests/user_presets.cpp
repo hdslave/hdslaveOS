@@ -1401,7 +1401,7 @@ int main(int argc, char** argv) {
         rack->card_changed();
         listing("Plugins", 5);
         tap(SurfaceButton::TopRight);
-        CHECK(ui.ask == UiState::Ask::None && std::string(ui.notice) == "Not on the card" && loaded() == "Two.clap");
+        CHECK(ui.ask == UiState::Ask::None && std::string(ui.notice) == "Not on card" && loaded() == "Two.clap");
 
         // B1 from Beta, and B1 again while the plug-in opens again: the listing shown again meanwhile (the one the
         // first B1 asked for) leaves the cursor alone, and the folder above lands on the one it came out of.

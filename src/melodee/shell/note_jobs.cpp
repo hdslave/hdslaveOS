@@ -26,8 +26,8 @@ void view_of(Context& c, uint32_t& from, uint32_t& to) {
     const auto& p = c.pattern();
     const auto& ui = c.ui;
     unsigned q = p.q();
-    if (ui.page == PageId::Roll) { from = roll_first(p, ui) * q; to = from + roll_columns * q; }
-    else { unsigned bar = std::max(1u, c.project.bar_ticks()); from = cursor_of(p, ui) * q / bar * bar; to = from + bar; }
+    if (ui.page == PageId::Roll) { from = roll_first(p, ui) * q; to = from + roll_view_steps(p, ui) * q; } // as zoomed (Shift + K3)
+    else { unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern)); from = cursor_of(p, ui) * q / bar * bar; to = from + bar; }
     to = std::min(to, p.length);
 }
 
@@ -40,7 +40,7 @@ std::vector<size_t> targets(Context& c, Scope scope) {
     const int lane = ui.page == PageId::Roll ? roll_lane(t) : -1;
     auto fits = [&](const Event& e) {
         if (ui.page == PageId::Roll) return roll_row(e, lane) >= 0;
-        if (ui.page == PageId::StepEdit && ui.step_pads) { int key = steps_lane(t); return key < 0 || e.key == key; }
+        if (ui.page == PageId::StepEdit && ui.step_pads()) { int key = steps_lane(t); return key < 0 || e.key == key; }
         return true;
     };
     if (scope == Scope::Note && ui.page == PageId::Roll) {
@@ -62,7 +62,7 @@ std::vector<size_t> targets(Context& c, Scope scope) {
 
 // The chosen notes out, through `change`, back in: one undo. Roll's marks follow them; false when nothing changed.
 template <class Change> bool apply(Context& c, const char* what, const std::vector<size_t>& at, Change&& change) {
-    if (at.empty()) { c.notice(c.ui.page == PageId::Roll ? "No note here" : "No notes here"); return false; }
+    if (at.empty()) { c.notice(ui::Icon::Ban, c.ui.page == PageId::Roll ? "No note here" : "No notes here"); return false; }
     const bool marks = marked(c);
     std::vector<Event> result;
     bool done = false;
@@ -95,7 +95,8 @@ bool note_chop(Context& c) {
         split = split_events(notes, q);
         return split > 0;
     });
-    c.notice(split ? "Split " + count_of(split, "note", "notes") : std::string("Notes at one step"));
+    if (split) c.notice(ui::Icon::Scissors, "Split " + count_of(split, "note", "notes"));
+    else c.notice(ui::Icon::Ban, "Too short"); // the notes are one step long
     return true;
 }
 
@@ -108,16 +109,16 @@ bool note_legato(Context& c) {
             legato_events(notes, rest, per_key);
             return true;
         }))
-        c.notice("Legato");
+        c.notice(ui::Icon::Note, "Legato");
     return true;
 }
 
 bool note_reverse(Context& c) {
     if (!note_editor_open(c)) return false;
     auto at = targets(c, Scope::View);
-    if (at.size() < 2) { c.notice("Reverse: two notes or more"); return true; }
+    if (at.size() < 2) { c.notice(ui::Icon::Ban, "Needs 2 notes"); return true; }
     apply(c, "Reverse notes", at, [&](std::vector<Event>& notes, Pattern&) { reverse_events(notes); return true; });
-    c.notice("Reverse " + count_of(at.size(), "note", "notes"));
+    c.notice(ui::Icon::Reverse, count_of(at.size(), "note", "notes"));
     return true;
 }
 
@@ -126,7 +127,7 @@ bool note_arp(Context& c) {
     c.ui.shift_used = true;
     const auto& t = c.track();
     const int lane = c.ui.page == PageId::Roll ? roll_lane(t) : -1;
-    if (lane < 0 && (t.engine == EngineKind::Sampler || drum_pads(t))) { c.notice("Arp to notes: keys, not pads"); return true; }
+    if (lane < 0 && (t.engine == EngineKind::Sampler || drum_pads(t))) { c.notice(ui::Icon::Ban, "Not on pads"); return true; } // keys only
     const uint32_t length = c.pattern().length;
     size_t made = 0;
     apply(c, "Arp to notes", targets(c, Scope::Step), [&](std::vector<Event>& notes, Pattern&) {
@@ -134,21 +135,21 @@ bool note_arp(Context& c) {
         made = notes.size();
         return true;
     });
-    if (made) c.notice("Arp: " + count_of(made, "note", "notes"));
+    if (made) c.notice(ui::Icon::Note, "Arp \xc2\xb7 " + count_of(made, "note", "notes"));
     return true;
 }
 
 bool edit_loop_tap(Context& c) {
     if (!note_editor_open(c)) return false;
     auto& ui = c.ui;
-    if (ui.edit_loop) { edit_loop_off(c); c.notice("Loop off"); return true; }
+    if (ui.edit_loop) { edit_loop_off(c); c.notice(ui::Icon::Loop, "Loop off", "Loop off"); return true; }
     const auto& p = c.pattern();
     uint32_t from = 0, to = 0;
     if (marked(c)) { // the marked notes' bars
         from = UINT32_MAX;
         for (auto n : roll_marked_events(p, ui)) { from = std::min(from, p.events[n].tick); to = std::max<uint32_t>(to, p.events[n].tick + 1); }
     } else view_of(c, from, to);
-    const uint32_t bar = std::max(1u, c.project.bar_ticks());
+    const uint32_t bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
     from = from / bar * bar;
     to = std::min<uint32_t>((to + bar - 1) / bar * bar, p.length);
     if (to <= from) to = std::min<uint32_t>(from + bar, p.length);
@@ -160,7 +161,7 @@ bool edit_loop_tap(Context& c) {
     cmd.position = from;
     c.send(cmd);
     unsigned first = from / bar + 1, last = (to - 1) / bar + 1;
-    c.notice(first == last ? "Loop bar " + std::to_string(first) : "Loop bars " + std::to_string(first) + "-" + std::to_string(last));
+    c.notice(ui::Icon::Loop, first == last ? "Loop bar " + std::to_string(first) : "Loop bars " + std::to_string(first) + "-" + std::to_string(last));
     return true;
 }
 
@@ -186,13 +187,13 @@ bool roll_paste(Context& c) {
     if (ui.copying != UiState::Copying::Notes || ui.page != PageId::Roll) return false;
     auto& p = c.pattern();
     auto at = roll_marked_events(p, ui);
-    if (at.empty()) { ui.stop_copying(); c.notice("Copy off: no notes marked"); return true; }
+    if (at.empty()) { ui.stop_copying(); c.notice(ui::Icon::Ban, "No notes marked"); return true; } // and Copy is off
     const uint32_t q = p.q(), first = p.events[at.front()].tick, to = cursor_of(p, ui) * q + first % q;
     std::vector<Event> copies;
     for (auto n : at) {
         Event e = p.events[n];
         int64_t tick = int64_t(e.tick) + int64_t(to) - int64_t(first);
-        if (tick < 0 || tick >= int64_t(p.length)) { c.notice("No room to paste here"); return true; }
+        if (tick < 0 || tick >= int64_t(p.length)) { c.notice(ui::Icon::Ban, "No room here"); return true; }
         e.tick = uint32_t(tick);
         copies.push_back(e);
     }
@@ -203,7 +204,7 @@ bool roll_paste(Context& c) {
     roll_remark(ui, copies); // the copies are marked: Push again pastes them on
     roll_select(p, ui, roll_lane(c.track()));
     roll_hear_marks(c, false); // the first of them, heard
-    c.notice("Paste " + count_of(copies.size(), "note", "notes"));
+    c.notice(ui::Icon::Copy, count_of(copies.size(), "note", "notes"));
     return true;
 }
 
@@ -232,16 +233,15 @@ bool roll_marks_quantize(Context& c, int way) {
     roll_remark(ui, notes);
     c.sync_pattern(ui.track, c.track().pattern);
     roll_select(p, ui, roll_lane(c.track()));
-    c.notice("Quantize");
+    c.notice(ui::Icon::Magnet, "Quantize");
     return true;
 }
 
 bool roll_marks_octave(Context& c, int way) {
     if (!marked(c) || !way) return false;
     auto& ui = c.ui;
-    c.touch_scope(pattern_scope(c.project, ui), 0x5E1EC7B0u);
     const int max_key = c.track().engine == EngineKind::Sampler ? int(sampler_last_key) : 127;
-    if (!roll_marks_pitch(c.pattern(), ui, way > 0 ? 12 : -12, roll_lane(c.track()), max_key, 12)) { c.notice("No room for an octave"); return true; }
+    if (!roll_marks_pitch(c.pattern(), ui, way > 0 ? 12 : -12, roll_lane(c.track()), max_key, 12)) { c.notice(ui::Icon::Ban, "Out of range"); return true; } // no room for an octave
     c.sync_pattern(ui.track, c.track().pattern);
     roll_select(c.pattern(), ui, roll_lane(c.track()));
     roll_hear_marks(c, false); // an octave up or down, heard

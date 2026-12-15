@@ -5,6 +5,7 @@
 // two short plain lines saying what goes and whether undo brings it back,
 // what it is about as a chip at the foot, and the undo keys when it can be
 // undone; B1 CANCEL, B3 the verb in REC.
+#include "melodee/pages/ask_words.h"
 #include "melodee/pages/common.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/shell/app_profile.h"
@@ -14,6 +15,7 @@
 #include "melodee/shell/step_edit.h"
 #include "melodee/shell/update.h"
 #include "melodee/ui/widgets.h"
+#include "melodee/shell/pattern_name.h"
 
 namespace melodee {
 using namespace ui;
@@ -27,29 +29,32 @@ juce::String count_of(unsigned n, const char* one, const char* many) { return ju
 
 } // namespace
 
-void draw_ask_sheet(Paint& p, const Snapshot& s) {
+bool ask_words(const Snapshot& s, AskWords& words) {
     using Ask = UiState::Ask;
     const auto& t = s.track();
     unsigned track = s.ui.track % track_count, playing = t.pattern % pattern_count;
-    ConfirmSheet sheet;
-    juce::String verb = "ERASE", cancel = "CANCEL", middle; // middle: B2, a second way to do it (New project's KIT)
-    Icon verb_glyph = Icon::Trash;
-    juce::Colour accent = colour::rec; // the verb's: red for a loss
+    words = AskWords {};
+    ConfirmSheet& sheet = words.sheet;
+    juce::String& verb = words.verb;
+    juce::String& cancel = words.cancel;
+    juce::String& middle = words.middle; // B2, a second way to do it (New project's KIT)
+    Icon& verb_glyph = words.verb_glyph;
+    juce::Colour& accent = words.accent; // the verb's: red for a loss
     const juce::String undo_line = "Undo brings them back.";
     switch (s.ui.ask) {
     case Ask::EraseKeyEvents: { // Erase + a pad
         unsigned count = 0;
         for (const auto& e : s.pattern.events) count += e.key == s.ui.ask_target;
         juce::String pad(key_label(t, int(s.ui.ask_target)));
-        if (key_is_pad(t, int(s.ui.ask_target))) { // a kit pad: the stock MPC's words
+        if (key_is_pad(t, int(s.ui.ask_target)) && stock_sequencer()) { // a kit pad in the stock app's sequencer (sample-purist): its words
             sheet.title = "Erase Events";
             sheet.lines = {"Erase all events for Pad " + pad + "?", count_of(count, "note", "notes") + ". " + (count == 1 ? "Undo brings it back." : undo_line)};
         } else {
-            sheet.title = "Erase " + pad + " here?";
-            sheet.lines = {(count == 1 ? juce::String("Its note") : "Its " + count_of(count, "note", "notes")) + " in this pattern go" + (count == 1 ? "es." : "."),
+            sheet.title = key_is_pad(t, int(s.ui.ask_target)) ? "Erase pad " + pad + "?" : "Erase " + pad + " here?";
+            sheet.lines = {(count == 1 ? juce::String("Its note") : "Its " + count_of(count, "note", "notes")) + " in this clip go" + (count == 1 ? "es." : "."),
                            count == 1 ? juce::String("Undo brings it back.") : undo_line};
         }
-        sheet.chip = "P" + juce::String(playing + 1);
+        sheet.chip = juce::String(pattern_name(playing));
         sheet.chip_colour = colour_of(s);
         sheet.name = "TRACK " + juce::String(track + 1);
         sheet.undo = true;
@@ -61,7 +66,7 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         sheet.title = "Erase this lane?";
         sheet.lines = {count_of(moves, "move", "moves") + " of " + name_case(juce::String(lane_name(t, int(s.ui.ask_target), &s.project))) + (moves == 1 ? " goes." : " go."),
                        moves == 1 ? juce::String("Undo brings it back.") : undo_line};
-        sheet.chip = "P" + juce::String(playing + 1);
+        sheet.chip = juce::String(pattern_name(playing));
         sheet.chip_colour = colour_of(s);
         sheet.name = "TRACK " + juce::String(track + 1);
         sheet.undo = true;
@@ -70,12 +75,15 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
     case Ask::ClearPattern: { // Seq held + Erase + a pad
         unsigned pattern = unsigned(s.ui.ask_target) % pattern_count;
         unsigned notes = s.sketches[track][pattern].count, moves = s.sketches[track][pattern].moves;
-        juce::String what = count_of(notes, "note", "notes");
+        const bool take = s.sketches[track][pattern].audio.used(); // an audio track's (issue 135)
+        juce::String what = take && !notes ? juce::String("Its audio") : count_of(notes, "note", "notes");
+        if (take && notes) what += " and its audio";
         if (moves) what += " and " + count_of(moves, "motion move", "motion moves");
-        sheet.title = "Clear pattern " + juce::String(pattern + 1) + "?";
-        sheet.lines = {what + " of track " + juce::String(track + 1) + (notes + moves == 1 ? " goes." : " go."),
-                       notes + moves == 1 ? juce::String("Undo brings it back.") : undo_line};
-        sheet.chip = "P" + juce::String(pattern + 1);
+        const bool one = take ? !notes && !moves : notes + moves == 1;
+        sheet.title = "Clear clip " + juce::String(pattern_cell_name(pattern)) + "?";
+        sheet.lines = {what + " of track " + juce::String(track + 1) + (one ? " goes." : " go."),
+                       one ? juce::String("Undo brings it back.") : undo_line};
+        sheet.chip = juce::String(pattern_name(pattern));
         sheet.chip_colour = colour_of(s);
         sheet.name = "TRACK " + juce::String(track + 1);
         sheet.undo = true;
@@ -86,8 +94,8 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         unsigned which = unsigned(s.ui.ask_target) % track_count, filled = 0;
         const auto& target = s.project.tracks[which];
         for (const auto& sketch : s.sketches[which]) filled += sketch.count + sketch.moves > 0;
-        juce::String what = !target.used() ? juce::String("Its ") + count_of(filled, "pattern", "patterns")
-                          : juce::String(target.engine == EngineKind::Sampler ? "Its kit" : "Its sound") + (filled ? " and " + count_of(filled, "pattern", "patterns") : "");
+        juce::String what = !target.used() ? juce::String("Its ") + count_of(filled, "clip", "clips")
+                          : juce::String(target.engine == EngineKind::Sampler ? "Its kit" : "Its sound") + (filled ? " and " + count_of(filled, "clip", "clips") : "");
         bool one = target.used() ? !filled : filled == 1;
         sheet.title = "Clear track " + juce::String(which + 1) + "?";
         sheet.lines = {what + (one ? " goes." : " go."), one ? juce::String("Undo brings it back.") : undo_line};
@@ -113,6 +121,7 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         else if (s.ui.ask_target == 3) sheet.lines = {name + " stays as last saved.", "Its changes are lost."}; // Autosave Off
         else sheet.lines = {name + " has nothing unsaved.", ""};
         verb = "NEW"; verb_glyph = Icon::Check;
+        if (s.ui.ask_target != 2 && s.ui.ask_target != 3) { accent = colour::text; sheet.accent = colour::text; } // nothing lost: no red
         if (!app_profile().stock_projects) middle = "KIT"; // B3: no tracks, the track types on track 1; B2: the MPC's factory kit on track 1
         break;
     }
@@ -145,6 +154,7 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         sheet.chip = juce::String("INSTALLED ") + melodee_version();
         sheet.chip_colour = colour::sec;
         verb = "INSTALL"; verb_glyph = Icon::Check; cancel = "LATER";
+        accent = colour::text; sheet.accent = colour::text; // nothing lost (saved first): no red
         break;
     case Ask::DeleteFile: { // Erase in a browser (shell/delete_jobs.h): a file, a folder, a program, a plug-in
         const auto what = DeleteWhat(s.ui.ask_target);
@@ -197,6 +207,39 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         sheet.lines = {"Would you like to overwrite it?"};
         verb = "YES"; verb_glyph = Icon::Check; cancel = "NO";
         break;
+    case Ask::LoadProject: // app_profile stock_projects: a project picked on an app's own Load list, as the stock app asks
+        sheet.icon = Icon::Folder;
+        sheet.title = "Load project";
+        sheet.lines = {"This will replace everything in memory.", "Do you want to continue?"};
+        verb = "YES"; verb_glyph = Icon::Check; cancel = "NO";
+        break;
+    case Ask::DeleteProject: // the Project list's DELETE, or Erase on its row (pages/project_page.cpp)
+        sheet.icon = Icon::Trash;
+        sheet.title = "Delete " + juce::String::fromUTF8(s.ui.ask_name.data()) + "?";
+        sheet.lines = {"Its file goes from the card.", "Undo can't bring it back."};
+        sheet.chip = juce::String::fromUTF8(s.ui.ask_name.data()).toUpperCase();
+        sheet.chip_colour = colour::sec;
+        verb = "DELETE";
+        break;
+    case Ask::RevertProject: // the Project list's REVERT (TO SAVED) on the open project
+        sheet.icon = Icon::Undo;
+        sheet.title = "Revert " + juce::String::fromUTF8(s.ui.ask_name.data()) + "?";
+        sheet.lines = {"Changes since the last save go.", "Undo can't bring them back."};
+        sheet.chip = juce::String::fromUTF8(s.ui.ask_name.data()).toUpperCase();
+        sheet.chip_colour = colour::sec;
+        verb = "REVERT"; verb_glyph = Icon::Undo;
+        break;
+    case Ask::LoadLoses: { // the Project list's LOAD while the open project's changes would be left behind
+        sheet.icon = Icon::Folder;
+        sheet.title = "Load " + juce::String::fromUTF8(s.ui.ask_name.data()) + "?";
+        juce::String open = s.project.name[0] ? juce::String::fromUTF8(s.project.name) : juce::String("This project");
+        if (s.ui.ask_target == 2) sheet.lines = {"This project was never saved.", "Its changes are lost."};
+        else sheet.lines = {open + " stays as last saved.", "Its changes are lost."}; // Autosave Off
+        sheet.chip = juce::String::fromUTF8(s.ui.ask_name.data()).toUpperCase();
+        sheet.chip_colour = colour::sec;
+        verb = "LOAD"; verb_glyph = Icon::Folder;
+        break;
+    }
     case Ask::Flatten: { // app_profile stock_sample_mode: the stock app's Resample Pad, its tail on the wheel
         char label[4];
         pad_label(t.last_pad, label);
@@ -232,7 +275,7 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         break;
     }
     case Ask::FindSearching: {
-        const auto& f = s.ui.find;
+        const auto& f = s.ui.moved_files;
         juce::String looked = juce::String(f.looked);
         for (int at = looked.length() - 3; at > 0; at -= 3) looked = looked.substring(0, at) + "," + looked.substring(at); // 4,210
         sheet.icon = Icon::Card;
@@ -245,7 +288,7 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
     }
     case Ask::FindResult: {
         const unsigned n = unsigned(std::max(0, int(s.ui.ask_target)));
-        const auto& f = s.ui.find;
+        const auto& f = s.ui.moved_files;
         sheet.icon = Icon::Warn;
         sheet.accent = colour::amber;
         sheet.title = count_of(n, "sample not found", "samples not found");
@@ -255,16 +298,27 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         cancel = "KEEP"; verb = "FORGET";
         break;
     }
-    default: return;
+    default: return false;
     }
+    return true;
+}
 
+void draw_ask_sheet(Paint& p, const Snapshot& s) {
+    AskWords words;
+    if (!ask_words(s, words)) return;
+    const auto& sheet = words.sheet;
+    const auto& verb = words.verb;
+    const auto& cancel = words.cancel;
+    const auto& middle = words.middle;
+    const auto verb_glyph = words.verb_glyph;
+    const auto accent = words.accent;
     p.fill(0, zone::soft_y, zone::width, zone::soft_h, colour::bg);
     { // the key the wheel is on, on a raised chip (Push presses it)
         float column = zone::width / 3.0f, x = (s.ui.ask_pick == 2 ? 2 : 0) * column;
         p.fill(x + 8, zone::soft_y + 2, column - 16, zone::soft_h - 4, colour::raised, 4);
     }
-    bool on_verb = s.ui.ask_pick == 2; // the wheel's key, barred; Push presses it
-    SoftKeys keys {{cancel, middle, verb}, on_verb ? 2 : 0, on_verb ? accent : colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
+    SoftKeys keys {{cancel, middle, verb}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
+    keys.bright = s.ui.ask_pick == 2 ? 4 : 1; // the wheel's key
     keys.glyphs[2] = verb_glyph;
     keys.tints[2] = accent;
     soft_keys(p, keys);

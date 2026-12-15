@@ -33,7 +33,7 @@ bool repeat_soft(Context& c, int key) {
     auto& t = c.track();
     t.repeat_rate = uint8_t(repeat_next(t.repeat_rate, key, c.ui.shift)); // the lit key again: 1/4 or 1/64
     c.send({Command::Type::Repeat, c.ui.track, 0, 2, int16_t(t.repeat_rate)});
-    c.notice(std::string("Repeat ") + arp_rate_name(t.repeat_rate));
+    c.notice(ui::Icon::Clock, std::string("Repeat ") + arp_rate_name(t.repeat_rate));
     return true;
 }
 

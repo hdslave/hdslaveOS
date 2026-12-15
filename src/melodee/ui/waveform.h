@@ -54,4 +54,10 @@ void waveform(Paint& p, float x, float y, float w, float h, const std::array<uin
 // (4 px). Heads outside `from`..`to` are not drawn.
 void draw_heads(Paint& p, float x, float y, float w, float h, float from, float to, const WaveHead* heads, unsigned count,
                 bool cap = true);
+// A waveform's footer marks, shared by Trim, Chop, the browser's trim sheet and an instrument pad's MIX:
+// how far it is zoomed ("×4.2", "×12" from ten) in caps in `c`, in the box given; it returns the width drawn.
+float zoom_readout(Paint& p, double times, float x, float y, float w, float h, juce::Colour c);
+// Volume and pan as two thin meters at the sides of x..x+w, y..y+h: `level` 0..1 filled in `c` up the left side,
+// `pan` -1..1 a mark in `pan_colour` on the right side's centre line.
+void side_meters(Paint& p, float x, float y, float w, float h, float level, float pan, juce::Colour c, juce::Colour pan_colour);
 }
