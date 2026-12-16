@@ -45,6 +45,10 @@ build/obj/%.o: core/src/%.cpp
 STALE := $(shell grep -lsE '(^|[ :])src/[^ ]*\.cpp' $(CORE_OBJECTS:.o=.d))
 $(foreach d,$(STALE),$(shell rm -f $(d) $(d:.d=.o)))
 -include $(CORE_OBJECTS:.o=.d)
+# The stock app's code as ported (core.mk's CORE_STOCK_SOURCES) with its own flags.
+CORE_STOCK_OBJECTS := $(patsubst core/src/%.cpp,build/obj/%.o,$(CORE_STOCK_SOURCES))
+$(CORE_STOCK_OBJECTS): CXXFLAGS += $(CORE_STOCK_FLAGS)
+$(CORE_STOCK_OBJECTS): core/core.mk
 
 # The plug-in SDK's host library (sdk/sample-plugin-sdk/host/src: the companion screens' process and sessions), built
 # as Melodee's own sources.

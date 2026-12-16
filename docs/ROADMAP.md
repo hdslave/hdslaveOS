@@ -309,7 +309,7 @@ behaviour changed.
   MIX's); Shift + B1 LOAD opens Samples and its Push loads onto the layer in
   hand and comes back (one undo), Shift + B2 CLEAR. Why: knobs set, keys
   act; no row 2, which Stage's kit pages do not have.
-- P3: an MPC drum pad of two to four layers (`.xpm`, `.xty`, `.xpj`) is
+- P3: an MPC drum pad of two to eight layers (`.xpm`, `.xty`, `.xpj`) is
   turned onto pad layers after the import, only where the project's free
   slots hold all its layers' files (its streamed instrument's slot given
   back); a pad of more layers, a note-off pad, or one that no longer fits
@@ -673,7 +673,7 @@ behaviour, write the code fresh for this app.
 
 ## P3: sampler
 
-- [x] Pad layers: up to four samples a pad, by velocity range, cycle or
+- [x] Pad layers: up to eight samples a pad, by velocity range, cycle or
   random (MPC programs' layers keep working as they do).
 - [x] Chop's slices kept with the project.
 - [x] Sample slots nothing uses any more freed on save.

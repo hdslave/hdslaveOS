@@ -14,10 +14,10 @@ constexpr ShiftPadJob jobs[16] {
     {"Trim Sample", K::Action, 0},   {"Time Correct", K::Open, 0}, {"Warp", K::Action, 0},         {"Project", K::Open, 0},
 };
 // The stock app's pad 8, as printed (shell/app_profile.h stock_controls).
-constexpr ShiftPadJob stock_midi_config {"MIDI Config", K::Open, 0};
+constexpr ShiftPadJob stock_pad8 {"MIDI Config", K::Open, 0};
 } // namespace
 
-const ShiftPadJob& shift_pad_job(unsigned pad) { return pad % 16 == 7 && stock_controls() ? stock_midi_config : jobs[pad % 16]; }
+const ShiftPadJob& shift_pad_job(unsigned pad) { return pad % 16 == 7 && stock_controls() ? stock_pad8 : jobs[pad % 16]; }
 
 bool shift_pad_on(const UiState& ui, unsigned pad) {
     switch (pad % 16) {

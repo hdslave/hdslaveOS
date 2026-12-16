@@ -43,6 +43,9 @@ bool is_bend(const Track& track, const Binding& b); // a plug-in's PITCH BEND or
 FaderJob fader_job(const Project& project, const UiState& ui);
 // The track's own target as a card (whatever the page): pad values of the last pad hit.
 Binding fader_target_binding(const Track& track, FaderTarget target);
+// The stock app's target 0-6 (shell/stock_fader.h) as a card, on the last pad whether it holds a sample or not; under
+// app_profile stock_steps at the stock app's steps (stock_card()).
+Binding stock_fader_binding(const Track& track, unsigned target);
 // Fader C (round 2): what the fader can learn from a card turned on track `t`
 // (one of its values: an engine parameter, an effect's on its chain, a kit
 // pad's own value, the mod wheel, its level, pan or a send); None for the

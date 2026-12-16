@@ -73,9 +73,12 @@ inline void new_pick_turn(UiState& ui, int delta, uint32_t now) {
 
 // An empty track in hand on its carousel (or the plug-in picker it opened): the track is made, or another
 // picked (Pad Bank + pad, or B1 CANCEL), before anything else. The other buttons wait; Play, Stop and Tap
-// Tempo still work, on the carousel Pad Bank (+ pad) too, and the MENU (the encoder held) with its B1-B3 and
-// GO's pads, the way to Project and Settings in a new project, whose tracks are all empty.
+// Tempo still work, on the carousel Pad Bank (+ pad) too, the MENU (the encoder held) with its B1-B3 and GO's
+// pads, and Shift + Pad 16 and Shift + Pad 8, so a new project, whose tracks are all empty, reaches Project and Settings.
 bool new_track_locked(const Context& c);
+// Shift + pad while locked: the printed Shift + Pad 16 (Project) and Shift + Pad 8 (Settings; the stock profile's
+// MIDI Config) still open their pages, so a new project reaches them as printed; the other Shift + pad jobs wait.
+constexpr bool shift_pad_passes_lock(unsigned pad) { return pad % 16 == 15 || pad % 16 == 7; }
 // A button pressed or let go while locked: true when the lock took it (a taken press's release goes too).
 bool new_track_lock(Context& c, SurfaceButton button, bool pressed);
 // The used track nearest the selected one (the lower of two as near), -1 when every track is empty.

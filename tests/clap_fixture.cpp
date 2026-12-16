@@ -80,6 +80,7 @@ struct Plugin {
     // The call before that one's steady_time and frames, how many calls' steady_time was not the one before's plus
     // that one's frames (a sleep, or a host's slip), and the fewest frames a call has had.
     std::atomic<double> priorSteady {-1}, priorFrames {0}, steadyGaps {0}, fewestFrames {1e9};
+    std::string waveName = "Wave"; // a preset names it (as Surge XT its macros), then asks a rescan of INFO
 
     void main() { if (threads && !threads->is_main_thread(host)) ++wrongThread; }
     void audio() { if (threads && !threads->is_audio_thread(host)) ++wrongThread; }
@@ -102,7 +103,7 @@ bool paramInfo(const clap_plugin* p, uint32_t i, clap_param_info* info) {
     of(p).main();
     *info = {};
     if (of(p).instrument && i == 0) { info->id = 7; std::strcpy(info->name, "Level"); std::strcpy(info->module, "Voice/Amp/"); info->max_value = 1; info->default_value = 0.5; }
-    else if (of(p).instrument && i == 1) { info->id = 9; std::strcpy(info->name, "Wave"); info->max_value = 2; info->flags = CLAP_PARAM_IS_STEPPED; }
+    else if (of(p).instrument && i == 1) { info->id = 9; std::snprintf(info->name, sizeof(info->name), "%s", of(p).waveName.c_str()); info->max_value = 2; info->flags = CLAP_PARAM_IS_STEPPED; }
     else if (of(p).instrument && i == 2 && screenMode()) { info->id = 11; std::strcpy(info->name, "Mode"); info->max_value = 1; info->flags = CLAP_PARAM_IS_STEPPED; }
     else if (!of(p).instrument && i == 0) { info->id = 3; std::strcpy(info->name, "Gain"); std::strcpy(info->module, "Out"); info->max_value = 2; info->default_value = 1; }
     else return false;
@@ -242,6 +243,11 @@ bool fromLocation(const clap_plugin* p, uint32_t kind, const char* location, con
     size_t n = key != nullptr ? std::strtoul(key, nullptr, 10) : 0;
     if (n >= lines.size()) return false;
     (s.instrument ? s.level : s.gain) = lines[n].value;
+    if (s.instrument) {
+        s.waveName = "Wave " + lines[n].name;
+        if (auto* hp = static_cast<const clap_host_params*>(s.host->get_extension(s.host, CLAP_EXT_PARAMS)))
+            hp->rescan(s.host, CLAP_PARAM_RESCAN_INFO);
+    }
     if (auto* told = static_cast<const clap_host_preset_load*>(s.host->get_extension(s.host, CLAP_EXT_PRESET_LOAD)))
         told->loaded(s.host, kind, location, key);
     return true;

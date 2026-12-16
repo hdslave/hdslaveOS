@@ -8,7 +8,7 @@
 #include "melodee/shell/ui_state.h"
 
 // The pads chip. When the pads do not play the selected track's sound as it is, the header's first chip names
-// what they do (TRACKS, PATTERNS, SEQUENCES, STEPS, PAD FX, LOOPS, LEVELS, CHORDS), and the button of that job is bright
+// what they do (TRACKS, CLIPS, SCENES, STEPS, PAD FX, LOOPS, LEVELS, CHORDS), and the button of that job is bright
 // (shell/lights.cpp). It is a sign only: no button gets a new press. Sample opens the sound's page, where the
 // pads play. "" while they play, while a sheet draws its own pads (the MENU, a question, a name, Exit), while a
 // copy, a move or a capture asks for its pads (its prompt has the header), and in mute mode, whose own chip says
@@ -20,12 +20,12 @@ inline const char* pad_job(const Project& project, const UiState& ui) {
     if (ui.copying != UiState::Copying::Off || ui.scene_capture) return ""; // a copy, a move or a capture: its prompt says what to pick
     if (ui.pad_bank) return stock_controls() ? "BANKS" : "TRACKS";             // Pad Bank held (the stock app: pads 1-8 the banks)
     if (loop_grid_held(ui)) return "LOOPS";                                     // Loop held: the loop grid
-    if (ui.seq_held) return sequences_lit(ui) ? "SEQUENCES" : "PATTERNS";       // Seq held: the track's patterns; with Shift held, the sequences
+    if (ui.seq_held) return sequences_lit(ui) ? "SCENES" : "CLIPS";       // Seq held: the track's patterns; with Shift held, the sequences
     if (ui.mute_mode()) return "";
     switch (ui.page) {
-    case PageId::Patterns: return "PATTERNS";
-    case PageId::Scenes: return "SEQUENCES";
-    case PageId::StepEdit: if (ui.step_pads) return "STEPS"; break;
+    case PageId::Patterns: return "CLIPS";
+    case PageId::Scenes: return "SCENES";
+    case PageId::StepEdit: if (ui.step_pads()) return "STEPS"; break;
     case PageId::Punch: return "PAD FX";
     case PageId::Looper: return "LOOPS";
     case PageId::Mixer: return ""; // the pads select channels: the mixer's own SELECT chip says so

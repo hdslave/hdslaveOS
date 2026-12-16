@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/plugin/plugin_files.h"
+#include "melodee/plugin/plugin_kinds.h"
 #include "melodee/model/card_folders.h"
 #include "melodee/shell/app_profile.h"
 #include <juce_core/juce_core.h>
@@ -222,6 +223,7 @@ const char* format_tag(PluginFormat format) {
     case PluginFormat::Vst2Arm32: return "ARMV7";
     case PluginFormat::Clap: return "CLAP";
     case PluginFormat::Lv2: return "LV2";
+    case PluginFormat::Device: return plugin_kinds().empty() ? "DEVICE" : plugin_kinds().front().tag;
     }
     return "";
 }
@@ -239,6 +241,13 @@ int arm_elf(const std::string& path) {
 
 PluginFile describe_plugin(const std::string& path) {
     PluginFile f;
+    f.path = path;
+    for (const auto& kind : plugin_kinds()) // a device's own first (Schwung's modules are folders)
+        if (kind.describe && kind.describe(path, f)) {
+            f.path = path; f.format = PluginFormat::Device; f.kind = kind.tag;
+            return f;
+        }
+    f = PluginFile {};
     f.path = path;
     std::error_code error;
     if (fs::is_directory(path, error)) {

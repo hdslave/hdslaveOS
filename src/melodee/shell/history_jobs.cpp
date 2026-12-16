@@ -12,7 +12,7 @@ namespace melodee {
 void history_open(Context& c) {
     auto& ui = c.ui;
     if (ui.history || ui.menu || ui.ask != UiState::Ask::None || ui.name.open() || ui.exit_open || ui.loading || card_owns_controls(ui) || ui.lesson) return;
-    if (!c.edits.can_undo() && !c.edits.can_redo()) { c.notice("Nothing to undo"); return; }
+    if (!c.edits.can_undo() && !c.edits.can_redo()) { c.notice(ui::Icon::Ban, "Nothing to undo"); return; }
     ui.history = true;
     ui.history_row = uint16_t(history_now(unsigned(c.edits.redos())));
 }
@@ -36,7 +36,8 @@ void history_go(Context& c) {
         if (c.edits.redos() == before) break; // it waits or asks first: it says why
         ++done;
     }
-    if (done > 1) c.notice(std::string(step < 0 ? "Undo " : "Redo ") + std::to_string(done) + " steps");
+    const ui::Icon glyph = step < 0 ? ui::Icon::Undo : ui::Icon::Redo;
+    if (done > 1) c.notice(glyph, std::to_string(done) + " steps");
 }
 
 bool history_button(Context& c, SurfaceButton b) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/engine/dsp.h"
 #include <cstdint>
 
 // The stock MPC Sample's Song for an app with app_profile stock_song (sample-purist's Purist; its
@@ -31,7 +32,7 @@ void stock_song_follow(Context& c);
 // The stock app's song mixdown (sample-purist reference/session-1/FINDINGS.md, "Song"): its first note 89 frames in, and
 // the file the song's length and 3 s; the engine host plays the tail (EngineHost::use_stock_song_tail).
 constexpr uint32_t stock_mixdown_lead = 86; // the engine host's first note comes 3 frames after the render's start
-constexpr uint32_t stock_mixdown_tail = 3 * 44100 - stock_mixdown_lead;
+constexpr uint32_t stock_mixdown_tail = 3 * uint32_t(dsp::model_rate) - stock_mixdown_lead;
 
 // Export > Mixdown's name sheet, offering `name` (the stock app's offers "Song"; No on its overwrite question, the name
 // typed).

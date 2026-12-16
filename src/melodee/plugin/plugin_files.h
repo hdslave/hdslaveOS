@@ -22,15 +22,17 @@
 //   Sample 1.4 read it from VST2 Plugins), or an Open MPC folder
 //   (open-mpc.github.io: plugin-meta.xml beside a VST2 .so); either has its
 //   Q-Link pages in Plugin Skins/Q-Links.json;
-// - a VST2 library (.so) on its own.
+// - a VST2 library (.so) on its own;
+// - a device's own kind (plugin/plugin_kinds.h: Ableton Move's Schwung modules), where the device registers one.
 //
 // Only builds for this MPC can load: aarch64 Linux, or a 32-bit ARM (armv7)
 // VST2 through the bridge (plugin/vst2_bridge_instance.h). Others are listed
 // with the reason, so a Windows or Mac download says why it does nothing.
 namespace melodee {
 
-enum class PluginFormat : uint8_t { Vst3, Vst2, Vst2Arm32, Clap, Lv2 };
-const char* format_tag(PluginFormat format); // "VST3", "VST2", "ARMV7", "CLAP", "LV2"
+// Device: a device's own kind (plugin/plugin_kinds.h: Ableton Move's Schwung modules), PluginFile::kind its tag.
+enum class PluginFormat : uint8_t { Vst3, Vst2, Vst2Arm32, Clap, Lv2, Device };
+const char* format_tag(PluginFormat format); // "VST3", "VST2", "ARMV7", "CLAP", "LV2", the device kind's own
 
 struct PluginFile {
     std::string path;          // the bundle, the MPC plug-in folder, the .clap or the .so
@@ -51,6 +53,7 @@ struct PluginFile {
     // A drum machine's voices (plugin/drum_map.h), read from its library; empty for any other plug-in. A PLUGIN track
     // given one plays its pads as Drums.
     std::vector<DrumVoice> drums;
+    std::string kind;          // PluginFormat::Device: the kind's tag (plugin/plugin_kinds.h)
     bool loadable() const { return !folder && why.empty(); }
     bool several() const { return plugins > 1 && id == 0; }
 };

@@ -29,11 +29,14 @@ void trade_tracks(Context& c, unsigned a, unsigned b);
 // (a loop recording or overdubbing it, Sample Record from it) and would lose its source half way.
 std::string swap_waits(const Context& c, unsigned a, unsigned b);
 
-// Track clear (Erase + pad with Pad Bank held, asked first): the track empty
+// Track clear (Erase + pad with Pad Bank held, one undo): the track empty
 // again as one undo. Its sound, kit and effects go, its sixteen patterns are
 // one bar of the project's time signature with nothing in them; it keeps its
 // mix strip, as a copy onto it does.
 void clear_track(Context& c, unsigned t);
+// The track's sound taken out (a plug-in, a synth: the Device View's Delete + push, a Schwung module's Remove Module),
+// the track kept, empty of a sound, with its patterns, kit and strip: one undo step that brings the sound back.
+void remove_sound(Context& c, unsigned t);
 // Whether a clear would take anything: an engine, or a pattern's notes, motion or kept punches
 // (an empty track's patterns may still play MIDI out).
 inline bool track_clearable(const Track& track, const std::array<Pattern, pattern_count>& patterns) {

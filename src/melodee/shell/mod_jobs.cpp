@@ -31,26 +31,26 @@ void send_modulator(Context& c, unsigned n) {
 
 void mod_add(Context& c) {
     auto& ui = c.ui;
-    if (ui.learn_lane < 0) { c.notice("Turn a knob first"); return; }
+    if (ui.learn_lane < 0) { c.notice(ui::Icon::Knob, "Turn first"); return; } // a knob, then add it
     unsigned t = ui.learn_track % track_count, param = lane_param(ui.learn_lane), pad = lane_pad(ui.learn_lane) % sampler_pads;
     auto info = motion_param(c.project.tracks[t], ui.learn_lane, &c.project);
-    if (!info.info) { c.notice("Nothing to move there"); return; }
+    if (!info.info || is_flex_lane(param) || is_mute_lane(param)) { c.notice(ui::Icon::Ban, "Nothing to move"); return; } // Flex Beat's lanes are Motion's only
     if (ui.mod_view == 0) {
         auto& m = c.project.modulators[ui.mod_index % modulator_count];
-        for (const auto& g : m.targets) if (g.used() && g.track == t && g.param == param && g.pad == pad) { c.notice("Already on it"); return; }
+        for (const auto& g : m.targets) if (g.used() && g.track == t && g.param == param && g.pad == pad) { c.notice(ui::Icon::Ban, "Already added"); return; }
         unsigned i = 0;
         while (i < modulator_targets && m.targets[i].used()) ++i;
-        if (i == modulator_targets) { c.notice("Four targets at most"); return; }
+        if (i == modulator_targets) { c.notice(ui::Icon::Modulation, std::to_string(modulator_targets) + " targets max"); return; }
         m.targets[i] = ModTarget {uint8_t(t), uint8_t(param), uint8_t(pad), 50, info.info->min, info.info->max, 0};
         if (m.kind == ModKind::Off) m.kind = ModKind::Lfo;
         ui.mod_target = uint8_t(i);
         send_modulator(c, ui.mod_index);
     } else {
         auto& m = c.project.macros[ui.macro_index % macro_count];
-        for (const auto& g : m.targets) if (g.used() && g.track == t && g.param == param && g.pad == pad) { c.notice("Already on it"); return; }
+        for (const auto& g : m.targets) if (g.used() && g.track == t && g.param == param && g.pad == pad) { c.notice(ui::Icon::Ban, "Already added"); return; }
         unsigned i = 0;
         while (i < macro_targets && m.targets[i].used()) ++i;
-        if (i == macro_targets) { c.notice("Eight targets at most"); return; }
+        if (i == macro_targets) { c.notice(ui::Icon::Knob, std::to_string(macro_targets) + " targets max"); return; }
         // From where it stands now (the knob's left) to the far end of its range (its right).
         int now = info.value, far = now >= (info.info->min + info.info->max) / 2 ? info.info->min : info.info->max;
         m.targets[i] = MacroTarget {uint8_t(t), uint8_t(param), uint8_t(pad), int16_t(now), int16_t(far)};
@@ -71,7 +71,7 @@ void mod_remove(Context& c) {
         if (!g.used()) return;
         g = MacroTarget {};
     }
-    c.notice("Target off");
+    c.notice(ui::Icon::Trash, "Target off");
     c.dirty = true;
 }
 
@@ -89,7 +89,7 @@ void set_lane(Context& c, unsigned t, unsigned param, unsigned pad, int value) {
         else c.set_effect_param(master_chain, (param - motion_master_fx_base) / 6, (param - motion_master_fx_base) % 6, value);
         return;
     }
-    if (param == motion_wheel || param == motion_bend) return; // the fader's own
+    if (param == motion_wheel || param == motion_bend || is_flex_lane(param) || is_mute_lane(param)) return; // the fader's own, and Flex Beat's
     if (int which = pad_param_of(param); which >= 0) {
         auto& sound = track.pads[pad % sampler_pads];
         set_pad_param(sound, PadParam(which), value);

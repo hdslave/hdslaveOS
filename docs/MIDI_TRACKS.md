@@ -215,8 +215,9 @@ What comes in on MIDI Config's In channel, while a MIDI track is selected
 (or on a MIDI track's own `midi_channel`):
 
 1. **Echoes at once** to the track's port and channel, re-channelled:
-   notes, pressure, pitch bend, and CC (passed through, not mapped through
-   slots).
+   notes, pressure, pitch bend, CC (passed through, not mapped through
+   slots) and Program Change, unless Receive program change is Scene and it
+   launches a scene.
 2. **Records** into the pattern under Seq Record, as pads do. A CC that
    matches a used slot records into that slot's motion lane.
 3. **Loop guard**: no echo when the input port is the track's output port

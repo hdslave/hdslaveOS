@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/mute_mode.h"
+#include "melodee/shell/bindings.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/looper_jobs.h"
 #include "melodee/shell/context.h"
@@ -15,7 +16,7 @@ void mute_button(Context& c, bool pressed) {
         if (ui.sample_held && !ui.shift) { // Sample + Mute: the light show on or off; Mute's release does nothing
             ui.sample_used = true;
             ui.light_show = !ui.light_show;
-            c.notice(ui.light_show ? "Light show on" : "Light show off");
+            c.notice(ui::Icon::Bulb, ui.light_show ? "Light show on" : "Light show off");
             return;
         }
         if (ui.shift) { ui.shift_used = true; unmute_all(c); return; } // its release changes nothing: Mute was not held
@@ -24,9 +25,10 @@ void mute_button(Context& c, bool pressed) {
     }
     if (!ui.mute) return;
     ui.mute = false;
-    // A tap turns the latch on or off; a hold (or one that muted something) leaves it as it was. On the mixer's FX
-    // block, with no latch to undo, a tap switches the lit effect off or on instead (held, it still mutes channels);
-    // on a plug-in's own page that takes Mute (sample_screen.h keys()), the tap is the plug-in's.
+    // A tap turns the latch on or off; a hold (or one that muted something) leaves it as it was. On a door to a chain
+    // (the mixer's FX block, a chain page, Stage's FX: shell/bindings.h fx_door_chain), with no latch to undo, a tap
+    // switches the effect in hand off or on instead (held, it still mutes); on a plug-in's own page that takes Mute
+    // (sample_screen.h keys()), the tap is the plug-in's.
     if (!ui.mute_used && c.now - ui.mute_down <= mute_hold_ms) {
         if (!ui.mute_latch && (mute_effect(c) || c.plugin_screen_key(ScreenKey::Mute))) return;
         ui.mute_latch = !ui.mute_latch;
@@ -34,15 +36,15 @@ void mute_button(Context& c, bool pressed) {
 }
 
 bool mute_effect(Context& c) {
-    if (!mixer_fx_lit(c.ui)) return false;
-    const int chain = channel_chain(mixer_strip(c.ui));
+    if (c.ui.fx_panel) return false; // a plug-in's full page: Mute is its own, where it takes it
+    const int chain = fx_door_chain(c.project, c.ui); // the mixer's FX block, a chain page, Stage's FX ((b) step 6)
     if (chain < 0) return false;
     const auto& fx = c.project.chain(unsigned(chain));
     const unsigned slot = c.ui.fx_cursor[UiState::cursor_of(unsigned(chain))];
     if (slot >= fx.count()) return false; // the plus: the latch, as anywhere
     c.toggle_bypass(unsigned(chain), slot);
     const auto& s = fx.slots[slot];
-    c.notice(std::string(effect_info(EffectKind(s.kind)).name) + (s.bypass ? " off" : " on"));
+    c.notice(ui::Icon::Power, notice_name(effect_info(EffectKind(s.kind)).name) + (s.bypass ? " off" : " on"));
     return true;
 }
 
@@ -90,28 +92,33 @@ void mute_pad(Context& c, unsigned pad, bool kit_pads) {
         if (ui.shift) {
             ui.shift_used = true;
             // An empty track is not soloed (the engine counts no solo on it); one an older project kept soloed goes off.
-            if (!track.used() && !mix.solo) { c.notice("Track " + std::to_string(pad + 1) + " is empty"); return; }
+            if (!track.used() && !mix.solo) { c.notice(ui::Icon::Ban, "Track " + std::to_string(pad + 1) + " empty"); return; }
             c.set_solo(pad, !mix.solo);
         }
-        else c.set_mute(pad, !mix.mute);
+        else c.set_mute(pad, !c.track_muted(pad));
         return;
     }
     auto& t = c.track();
     unsigned kit = t.bank % sampler_banks * 16 + pad;
-    if (!t.pads[kit].used()) { c.notice(pad_text("Empty", kit)); return; }
+    if (!t.pads[kit].used()) {
+        char label[4];
+        pad_label(kit, label);
+        c.notice(ui::Icon::Ban, std::string(label) + " empty");
+        return;
+    }
     if (!ui.shift) { set_pad_mute(c, ui.track, kit, !pad_muted_now(c, ui.track, kit)); return; } // as heard now (issue 32)
     // Shift: solo the pad (every other used pad muted); on the soloed pad, the kit back.
     ui.shift_used = true;
     bool alone = pad_soloed(t, kit);
     for (unsigned n = 0; n < sampler_pads; ++n)
         if (t.pads[n].used()) set_pad_mute(c, ui.track, n, alone ? false : n != kit);
-    c.notice(alone ? std::string("Solo off") : pad_text("Solo", kit));
+    c.notice(ui::Icon::Speaker, alone ? std::string("Solo off") : pad_text("Solo", kit));
 }
 
 void unmute_all(Context& c) {
     for (unsigned t = 0; t < track_count; ++t) {
         auto& track = c.project.tracks[t];
-        if (track.mix.mute) c.set_mute(t, false);
+        if (track.mix.mute || c.track_muted(t)) c.set_mute(t, false); // set, or put there by its Motion (issue 179)
         if (track.mix.solo) c.set_solo(t, false);
         if (track.any_pad_muted() || track.sampled()) { // a kit's: a mute lane may have muted a pad (issue 32)
             if (t == c.ui.track % track_count) // Seq Record keeps the unmutes on the selected kit's lanes
@@ -127,7 +134,7 @@ void unmute_all(Context& c) {
         if (c.project.subs[sub].mix.solo) c.set_channel_solo(strip_sub(sub), false);
     }
     for (unsigned b = 0; b < bus_count; ++b) if (c.project.buses[b].mute) c.set_channel_mute(bus_chain(b), false);
-    c.notice("Unmute all");
+    c.notice(ui::Icon::Speaker, "Unmute all");
 }
 
 } // namespace melodee

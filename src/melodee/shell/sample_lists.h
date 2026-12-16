@@ -21,6 +21,13 @@ inline bool list_folder(const std::string& folder) { return folder == starred_li
 constexpr size_t recent_max = 16;
 constexpr size_t starred_max = 500;
 
+// A folder's listing (issue 140): up to browse_read_most entries are read, sorted (programs, then folders, then files),
+// and the first browse_rows_most kept, so a program among thousands of samples is always listed. A list that long
+// was cut: the header counts it with a "+".
+constexpr size_t browse_read_most = 65536;
+constexpr size_t browse_rows_most = 16384;
+inline std::string browse_count(size_t rows) { return std::to_string(rows) + (rows >= browse_rows_most ? "+" : ""); }
+
 // A path that names a part of a file, as the library and the projects write them: a pad of an MPC program or project
 // ("<file>.xpm#<pad>", .xty, .xpj) or a SoundFont's preset ("<file>.sf2#<preset>"). Its file into `file`. A file
 // whose own name has a '#' in it ("KeysPh G#m90.wav", a folder "C# Loops") is a whole file.

@@ -7,9 +7,10 @@
 
 namespace melodee {
 namespace {
-// A toggle changed: say so, and keep it on the card with Melodee's settings.
-void toggled(Context& c, const char* name, bool on) {
-    c.notice(std::string(name) + (on ? " on" : " off"));
+// A toggle changed: say so (the stock app's words too: "Count-In on"), and keep it on the card with Melodee's settings.
+void toggled(Context& c, ui::Icon glyph, const char* name, bool on) {
+    const std::string said = std::string(name) + (on ? " on" : " off");
+    c.notice(glyph, said, said);
     if (c.store) c.store->save_settings(c.ui.settings.text());
 }
 } // namespace
@@ -22,7 +23,7 @@ void shift_pad(Context& c, unsigned pad) {
     switch (pad % 16) {
     case 0: // Full Level: every hit at 127, or back to the pad response it came from
         settings.toggle_full_level();
-        toggled(c, job.name, settings.full_level());
+        toggled(c, ui::Icon::Velocity, job.name, settings.full_level());
         c.send_repeat_velocity(); // Note Repeat's velocity: 127 with Full Level
         return;
     case 1: // Half Seq: the first half of the pattern
@@ -46,11 +47,11 @@ void shift_pad(Context& c, unsigned pad) {
         return;
     case 3: // Count-In: a bar of the metronome before Play starts a take
         settings.count_in = !settings.count_in;
-        toggled(c, job.name, settings.count_in);
+        toggled(c, ui::Icon::Metro, job.name, settings.count_in);
         return;
     case 9: // Rec Quantize: on or off in one press, as the MPC; recorded notes land on the pattern's Q
         settings.rec_quantize = !settings.rec_quantize;
-        toggled(c, job.name, settings.rec_quantize);
+        toggled(c, ui::Icon::Magnet, job.name, settings.rec_quantize);
         if (stock_sequencer()) { c.project.stock_seq.on = true; c.project.stock_seq.rec_quantize = settings.rec_quantize; c.dirty = true; } // the project's in the stock app
         return;
     case 14: // Warp: Time stretch or Pitch for the kit (its Follow how)
@@ -64,7 +65,7 @@ void shift_pad(Context& c, unsigned pad) {
         break;
     case 7: // Settings, as doors (MIDI Config one of them; Kerem's choice over the printed MIDI Config)
         if (stock_controls()) { open_tool(PageId::MidiConfig); return; } // the stock app: MIDI Config, as printed
-        if (c.ui.page == PageId::SettingsPage || c.ui.page == PageId::MidiConfig || c.ui.page == PageId::About) { c.back(); return; }
+        if (c.ui.page == PageId::SettingsPage || c.ui.page == PageId::MidiConfig || c.ui.page == PageId::System || c.ui.page == PageId::UsbDevice) { c.back(); return; }
         c.ui.settings_in = false; c.ui.settings_look = false;
         c.open(PageId::SettingsPage);
         return;
@@ -82,7 +83,7 @@ void shift_pad(Context& c, unsigned pad) {
         c.ui.project_rows = 64; // until the list arrives
         return;
     default: // printed, not built yet
-        c.notice(std::string(job.name) + ": phase " + std::to_string(job.phase)); // short enough for the header
+        c.notice(ui::Icon::Ban, "Not built yet");
         return;
     }
 }

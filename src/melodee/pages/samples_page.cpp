@@ -13,16 +13,18 @@
 // SAVE BANK sheet picks which of its filled banks (SAVE), or all of them
 // (WHOLE KIT), then the Name sheet names it. A bank file of several banks
 // opens the LOAD KIT sheet, each of its banks into its own bank at first. B1
-// goes back out, B2 picks the drive (the card, or the internal one: the
-// factory categories and the stock app's samples, read only), B3 hears each
-// file as the cursor lands on it. Shift + pad loads the file onto the
+// goes back out, B2 PREVIEW hears each file as the cursor lands on it (B2 as on
+// Chop: (b) step 7, shell/controls_rules.h), B3 picks the drive (the card, or the
+// internal one: the factory categories and the stock app's samples, read only);
+// the stock browser keeps the drive on B2 and PREVIEW on B3. Shift + pad loads the file onto the
 // kit's next empty pad (here instead of the printed Shift + pad jobs). K1
-// jumps. On an audio file K2 is its START and K3 its END: the first turn
-// raises the trim sheet over the list (shell/browse_trim.h), the whole file
-// and a closer view round the end turned last; the wheel moves that end
-// finer, Minus / Plus go on to the next file, Push and Shift + pad load it
-// with START and END on the pad (the file on the card is not changed), B1
-// lowers it, Erase puts both ends back (Erase + K2 / K3: that one). The pads
+// jumps. On an audio file a turn of K2 END raises the trim sheet over the
+// list (shell/browse_trim.h), the whole file and a closer view round the end
+// turned last; while it is up K1 is START, K2 END, K3 JUMP (as on TRIM). The
+// wheel moves that end finer, Minus / Plus go on to the next file, Push and
+// Shift + pad load it with START and END on the pad (the file on the card is
+// not changed), B1 lowers it, Erase puts both ends back (Erase + K1 / K2:
+// that one). The pads
 // play the kit. Shift + B3 stars the file under the cursor;
 // the card's Samples folder and its top lead with STARRED and RECENT, which
 // Push opens as folders (shell/sample_lists.h). A file loaded here goes first
@@ -39,7 +41,9 @@
 #include "melodee/shell/browse_trim.h"
 #include "melodee/shell/find_moved.h"
 #include "melodee/shell/packs.h"
+#include "melodee/shell/app_profile.h"
 #include "melodee/pages/sampler_common.h"
+#include "melodee/ui/app_look.h"
 #include "melodee/ui/covers.h"
 #include "melodee/ui/waveform.h"
 #include "melodee/ui/widgets.h"
@@ -49,6 +53,8 @@
 
 namespace melodee {
 namespace {
+// The key PREVIEW is on: B2, as on Chop ((b) step 7); the stock browser's B3. The drive is on the other one.
+int preview_key() { return stock_browser() ? 2 : 1; }
 using namespace ui;
 constexpr unsigned visible = list_rows;
 
@@ -183,8 +189,11 @@ void draw_list(Paint& p, const Snapshot& s) {
     auto drive_chip = chip(drive_name(drive), c);
     drive_chip.spare = true; // a long folder name keeps its room: B2 names the other drive
     h.left.push_back(drive_chip);
-    auto place = pill(folder_title(s) + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(s.files.size()), c);
-    place.shorter = folder_title(s); // a long name keeps its room: JUMP counts the rows too
+    // The folder alone: K1 JUMP counts the rows. The count only where JUMP cannot say it all (a list cut at
+    // browse_rows_most, its "+") or the stock app's cardless list.
+    const bool counted = stock_browser() || s.files.size() >= browse_rows_most;
+    auto place = pill(counted ? folder_title(s) + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(browse_count(s.files.size())) : folder_title(s), c);
+    place.shorter = folder_title(s); // a long name keeps its room
     h.left.push_back(place);
     if (track.engine == EngineKind::Sampler) { // a kit: the pad Push loads onto, the last one hit
         char label[8];
@@ -195,26 +204,44 @@ void draw_list(Paint& p, const Snapshot& s) {
     }
     // hdslaveOS: find moved files (shell/find_moved.h): the project's samples not found (the last pad's among them:
     // that it is), or a search put away with HIDE; Shift shows FIND MISSING and FORGET, or CANCEL.
-    const auto& find = s.ui.find;
+    const auto& find = s.ui.moved_files;
     if (find.searching && find.hidden) h.right.push_back(pill(Icon::Card, "FINDING", colour::amber));
     else if (find.missing) h.right.push_back(pill(Icon::Warn, find.pad_missing ? juce::String("NOT FOUND") : juce::String(find.missing) + " NOT FOUND", colour::amber));
     else h.right.push_back(tag_of(s, s.ui.track));
     juce::String other = drive == Drive::Card ? "INTERNAL" : "CARD";
-    // The file under the cursor as it previews (mock 7): its row fills as it plays; B3 lit while there is sound.
+    // The file under the cursor as it previews (mock 7): its row fills as it plays; PREVIEW lit while there is sound.
     PreviewPlace heard = s.ui.settings.preview ? preview_place(s.heads, int(sampler_pads), uint16_t(preview_slot), dsp::model_rate) : PreviewPlace {};
-    SoftKeys keys {{s.files_top ? "CANCEL" : "BACK", other, "PREVIEW"}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
-    keys.toggles = 4; // PREVIEW names a thing that is on or off: its LED, never ON / OFF (the row fills while it sounds)
-    keys.lit = s.ui.settings.preview ? 4 : 0;
-    if (s.ui.browse.up()) keys.labels[0] = "BACK", keys.tints[1] = colour::dim; // the trim sheet: B1 lowers it, B2 waits
-    if (s.ui.sheet_open) keys = {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}; // LOAD KIT's cards
-    else if (s.ui.shift) { // Shift + B3 stars the file under the cursor: its LED says whether it is starred
+    const int listen = preview_key(), drives = 3 - listen;
+    SoftKeys keys {{s.files_top ? "CANCEL" : "BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
+    keys.labels[size_t(listen)] = "PREVIEW"; keys.labels[size_t(drives)] = other;
+    keys.glyphs[size_t(drives)] = Icon::ArrowRight; // the other drive
+    keys.toggles = uint8_t(1 << listen); // PREVIEW names a thing that is on or off: its LED, never ON / OFF (the row fills while it sounds)
+    keys.lit = s.ui.settings.preview ? keys.toggles : 0;
+    if (s.ui.browse.up()) keys.labels[0] = "BACK", keys.tints[size_t(drives)] = colour::dim; // the trim sheet: B1 lowers it, the drive key waits
+    if (s.ui.sheet_open) { // LOAD KIT's cards
+        const auto& kit = s.ui.kit_sheet;
+        keys = {{"BACK", kit.carries ? "SEND FX" : "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
+        if (kit.carries) { keys.toggles = 2; keys.lit = kit.effects ? 2 : 0; } // issue 109: its buses and submixes come with it
+    }
+    else { // Shift + B3 stars the file under the cursor: its LED says whether it is starred
         const SampleFile* at = s.files.empty() ? nullptr : &s.files[std::min<size_t>(s.ui.files_cursor, s.files.size() - 1)];
-        keys.labels[2] = at && starrable(*at) ? "STAR" : "";
-        keys.glyphs[2] = keys.labels[2].isEmpty() ? Icon::None : Icon::Star;
-        keys.toggles = 4;
-        keys.lit = at && at->starred ? 4 : 0;
-        if (find.searching) { keys.labels[0] = "CANCEL"; keys.icons[0] = KeyIcon::None; keys.labels[1] = ""; }
-        else if (find.missing) { keys.labels[0] = "FIND MISSING"; keys.icons[0] = KeyIcon::None; keys.labels[1] = "FORGET"; keys.tints[1] = colour::rec; }
+        SoftKeys shift = keys; // B1 and B2 as they are
+        shift.labels[2] = at && starrable(*at) ? "STAR" : "";
+        shift.glyphs[2] = shift.labels[2].isEmpty() ? Icon::None : Icon::Star;
+        shift.toggles |= 4;
+        shift.lit = uint8_t((shift.lit & ~4) | (at && at->starred ? 4 : 0));
+        if (own_marks()) {
+            shift.tints[2] = {}; // over the trim sheet too: STAR does not wait
+            if (shift.labels[2].isEmpty()) { shift.toggles &= 3; shift.lit &= 3; } // nothing to star: no LED on the empty key
+        }
+        // hdslaveOS: find moved files: Shift + B1 FIND MISSING (or CANCEL), B2 FORGET (whatever B2 is without Shift).
+        if (find.searching || find.missing) {
+            shift.labels[0] = find.searching ? "CANCEL" : "FIND MISSING"; shift.icons[0] = KeyIcon::None; shift.glyphs[0] = Icon::None;
+            shift.labels[1] = find.searching ? "" : "FORGET"; shift.glyphs[1] = Icon::None;
+            shift.tints[1] = find.searching ? juce::Colour() : colour::rec;
+            shift.toggles &= uint8_t(~2u); shift.lit &= uint8_t(~2u); // no PREVIEW LED on B2
+        }
+        keys = key_rows(s, std::move(keys), std::move(shift));
     }
     frame(p, s, keys, h);
     if (s.files.empty()) { // a glyph and two words: no card, or nothing here
@@ -225,7 +252,9 @@ void draw_list(Paint& p, const Snapshot& s) {
     }
     const bool in_list = list_folder(s.files_folder);
     unsigned count = unsigned(s.files.size()), cursor = std::min<unsigned>(s.ui.files_cursor, count - 1);
-    if (!in_list && packs::expansions_folder(s.files_folder)) { draw_shelf(p, s, c, cursor); return; }
+    unsigned xpns = 0, rows = 0; // STARRED and RECENT, at the card's top, are not the folder's
+    for (const auto& f : s.files) { xpns += f.expansion; rows += !f.list; }
+    if (!in_list && packs::shelf_folder(s.files_folder, xpns, rows)) { draw_shelf(p, s, c, cursor); return; }
     // An .xpn under the cursor: its sheet under its row, the list up so that row is the top one (as the trim sheet).
     const bool xpn = s.files[cursor].expansion && !s.ui.sheet_open && !s.ui.browse.up();
     // A folder with a cover (an expansion, a folder in one, a library's own picture; mock 2B): a band of it over the
@@ -301,14 +330,14 @@ void draw_list(Paint& p, const Snapshot& s) {
 }
 
 // The trim sheet (shell/browse_trim.h), under the file's row: the whole file with the part kept tinted and a box on
-// the closer view; the closer view round the end turned last, its ends flagged in their cards' colours (K2, K3); the
+// the closer view; the closer view round the end turned last, its ends flagged in their cards' colours (K1, K2); the
 // zoom, the time kept (or heard of it) and the file's length. It rises from the cards as it opens.
 void draw_sheet(Paint& p, const Snapshot& s) {
     const float rise = sheet_rise(s);
     if (rise <= 0) return;
     const float top = zone::picture_y + 0.5f + list_row_h + list_row_gap + 2, bottom = float(zone::knobs_y);
     const float y = std::round(bottom - (bottom - top) * rise);
-    const auto c = colour_of(s), sc = knob_shade(s.ui.track, 1), ec = knob_shade(s.ui.track, 2);
+    const auto c = colour_of(s), sc = knob_shade(s.ui.track, 0), ec = knob_shade(s.ui.track, 1);
     p.g.saveState();
     p.g.reduceClipRegion(0, zone::picture_y, zone::width, int(bottom) - zone::picture_y);
     for (int n = 1; n <= 4; ++n) p.fill(0, y - float(n), float(zone::width), 1, colour::bg.withAlpha(0.5f - 0.1f * float(n))); // its shadow
@@ -360,14 +389,15 @@ void draw_sheet(Paint& p, const Snapshot& s) {
     if (ex >= x - 1 && ex <= x + w + 1) icon(p, Icon::Flag, ex - 2, wy - 14, 12, ec, 1.5f);
 
     const double times = double(frames) / std::max(1u, view.width());
-    if (times >= 1.05) p.text(juce::String::fromUTF8("\xc3\x97") + (times < 10 ? juce::String(times, 1) : juce::String(int(std::lround(times)))),
-                              x, iy, 60, 14, caps_text(c));
-    auto secs = [](uint32_t f) { char text[24]; std::snprintf(text, sizeof(text), "%.3f s", f / 44100.0); return juce::String(text); };
+    if (times >= 1.05) zoom_readout(p, times, x, iy, 60, 14, c);
+    auto secs = [](uint32_t f) { char text[24]; std::snprintf(text, sizeof(text), "%.3f s", f / double(dsp::model_rate)); return juce::String(text); };
     const auto lead = plain(colour::text, type::small, Weight::SemiBold), rest = plain(colour::mid, type::small, Weight::SemiBold),
                dim = plain(colour::dim, type::small, Weight::SemiBold);
-    const juce::String whole = secs(frames), kept = secs(h.end - h.start);
+    // The file's length, dim; playing, the time heard. The length kept (END less START) only while Shift's zoom
+    // row hides the START and END cards.
+    const juce::String whole = secs(frames), kept = s.ui.shift ? secs(h.end - h.start) : juce::String();
     juce::String now, of;
-    if (heard && heard->at >= h.start) { now = secs(uint32_t(std::min<double>(heard->at - h.start, h.end - h.start))); of = " OF " + kept; }
+    if (heard && heard->at >= h.start) { now = secs(uint32_t(std::min<double>(heard->at - h.start, h.end - h.start))); if (kept.isNotEmpty()) of = " OF " + kept; }
     else now = kept;
     float rx = x + w - p.width(whole, dim);
     p.text(whole, rx, iy, p.width(whole, dim) + 1, 14, dim);
@@ -487,7 +517,7 @@ void push(Context& c) {
         else if (card == 1) {
             if (c.banks_held) { c.load_kit_banks(true); return; } // a bank file's banks, each into its own
             c.ui.sheet_open = false;
-            if (auto from = std::move(c.kit_held)) c.load_kit(*from, c.ui.kit_sheet.name);
+            if (auto from = std::move(c.kit_held)) c.load_kit(*from, c.ui.kit_sheet.name, c.ui.kit_sheet.effects);
         } else c.kit_sheet_step(card - 2);
         return;
     }
@@ -511,7 +541,7 @@ void push(Context& c) {
     if (!file.folder && !file.expansion && !file.midi) c.library->used(file.path); // first on RECENT
 }
 
-// B3 PREVIEW: its LED says which; kept with the settings, as it was left.
+// PREVIEW (B2; the stock browser's B3): its LED says which; kept with the settings, as it was left.
 void soft_preview(Context& c) {
     c.ui.settings.preview = !c.ui.settings.preview;
     if (c.store) c.store->save_settings(c.ui.settings.text());
@@ -521,7 +551,11 @@ void soft_preview(Context& c) {
 
 void soft(Context& c, int key) {
     auto& ui = c.ui;
-    if (ui.sheet_open) { if (key == 0) { c.kit_held.reset(); c.banks_held.reset(); c.back(); } return; } // LOAD KIT's or SAVE BANK's cards: B1 BACK
+    if (ui.sheet_open) { // LOAD KIT's or SAVE BANK's cards: B1 BACK, B2 SEND FX where the kit has any
+        if (key == 0) { c.kit_held.reset(); c.banks_held.reset(); c.back(); }
+        if (key == 1 && ui.kit_sheet.carries) ui.kit_sheet.effects = !ui.kit_sheet.effects;
+        return;
+    }
     if (!c.library) return;
     // hdslaveOS: find moved files: Shift + B1 FIND MISSING (or CANCEL), B2 FORGET, as drawn, the trim sheet up or not.
     if (ui.shift && key < 2 && c.moved && (c.moved->searching() || c.moved->missing_count())) {
@@ -531,9 +565,10 @@ void soft(Context& c, int key) {
         else c.moved->forget(c);                     // FORGET
         return;
     }
-    if (ui.browse.up() && !(ui.shift && key == 2)) { // the trim sheet: B1 lowers it, B2 waits, B3 PREVIEW (Shift + B3: STAR)
+    const int listen = preview_key();
+    if (ui.browse.up() && !(ui.shift && key == 2)) { // the trim sheet: B1 lowers it, PREVIEW, the drive key waits (Shift + B3: STAR)
         if (!ui.shift && key == 0) c.browse_close();
-        if (!ui.shift && key == 2) soft_preview(c);
+        if (!ui.shift && key == listen) soft_preview(c);
         return;
     }
     if (key == 0) { // at the top (as shown): CANCEL; else up, the cursor to land on the folder left
@@ -541,7 +576,7 @@ void soft(Context& c, int key) {
         c.files_landing = c.files_shown().folder;
         c.library->browse_up();
     }
-    if (key == 1) { // the other drive, where it was left
+    if (key == 3 - listen && !(ui.shift && key == 2)) { // the other drive, where it was left
         unsigned from = ui.files_drive % unsigned(Drive::Count), to = (from + 1) % unsigned(Drive::Count);
         const unsigned kind = c.files_kind >= 0 ? unsigned(c.files_kind) : c.browse_kind();
         c.files_places[kind][from] = {c.files_shown().folder, ui.files_cursor, true};
@@ -554,10 +589,10 @@ void soft(Context& c, int key) {
     if (key == 2 && ui.shift) { // Shift + B3: the file under the cursor starred, or no longer
         const auto& files = c.files_shown().files;
         if (ui.files_cursor < files.size() && starrable(files[ui.files_cursor])) c.library->star(files[ui.files_cursor].path);
-        else c.notice("Star: a file");
+        else c.notice(ui::Icon::Ban, "Files only");
         return;
     }
-    if (key == 2) soft_preview(c);
+    if (key == listen) soft_preview(c);
 }
 } // namespace
 
@@ -565,12 +600,12 @@ void soft(Context& c, int key) {
 bool samples_shift_pad(Context& c) {
     if (c.ui.page != PageId::Samples || !c.library || c.track().engine != EngineKind::Sampler) return false;
     const auto files = c.files_shown().files;
-    if (c.ui.files_cursor >= files.size() || files[c.ui.files_cursor].folder) { c.notice("Shift + pad: a file first"); return true; }
+    if (c.ui.files_cursor >= files.size() || files[c.ui.files_cursor].folder) { c.notice(ui::Icon::Ban, "Not a file"); return true; }
     const auto& file = files[c.ui.files_cursor];
-    if (file.bank) { c.notice("Push loads a bank"); return true; }
-    if (file.kit) { c.notice("Push loads a kit"); return true; }
-    if (file.expansion) { c.notice("Push installs it"); return true; }
-    if (file.midi) { c.notice("Push lays it on the pattern"); return true; }
+    if (file.bank) { c.notice(ui::Icon::Push, "Loads bank"); return true; }
+    if (file.kit) { c.notice(ui::Icon::Push, "Loads kit"); return true; }
+    if (file.expansion) { c.notice(ui::Icon::Push, "Installs it"); return true; }
+    if (file.midi) { c.notice(ui::Icon::Push, "Lays on clip"); return true; }
     if (c.ui.browse.up() && c.browse_path == file.path) { // the trim sheet's START and END onto the next empty pad
         const auto h = browse_handles(c.project, c.ui.browse);
         c.load_file(file.path, file.name, true, h.start, h.end < h.frames ? h.end : 0);
@@ -580,6 +615,14 @@ bool samples_shift_pad(Context& c) {
     return true;
 }
 
-const PageSpec samples_page {draw, play_pad, wheel, push, soft, nudge}; // Minus / Plus move the list
+namespace {
+// A pad: with the trim sheet up, the kept part on the pad Push loads onto (issue 150); else the pad.
+void sheet_pad(Context& c, unsigned n, uint8_t velocity, bool down) {
+    if (down && c.browse_pad(n, velocity)) return;
+    play_pad(c, n, velocity, down);
+}
+} // namespace
+
+const PageSpec samples_page {draw, sheet_pad, wheel, push, soft, nudge}; // Minus / Plus move the list
 
 } // namespace melodee

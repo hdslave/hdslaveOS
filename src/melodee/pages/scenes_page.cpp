@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-// SEQUENCES (roadmap P5's scenes; Seq's home, B1's first page, B1 again: Patterns): the bank's sixteen sequences laid out
+// SCENES (roadmap P5's scenes; Seq's home, B1's first page, B1 again: Patterns): the bank's sixteen sequences laid out
 // as the pads sit (pad 1 bottom left; Pad Bank another bank of
 // them), each keeping a pattern or off for each track (model/scene_links.h). A pad launches its sequence at the next
 // bar: each track on its kept pattern, a track kept off stops, a track it keeps nothing for plays on
@@ -18,10 +18,13 @@
 // red ring stopped by a follow action).
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
+#include "melodee/shell/short_name.h"
 #include "melodee/shell/erase_copy.h"
 #include "melodee/shell/features.h"
 #include "melodee/shell/sequences.h"
 #include "melodee/ui/widgets.h"
+#include "melodee/shell/pattern_name.h"
+#include "melodee/ui/pad_grid.h"
 #include <algorithm>
 
 namespace melodee {
@@ -32,22 +35,14 @@ juce::String tempo_text(unsigned tenths) {
     return juce::String(tenths / 10) + (tenths % 10 ? "." + juce::String(tenths % 10) : juce::String());
 }
 
-// The follow action as glyphs: "NEXT", "→ 4 BARS", the second on its odds under it.
-void draw_follow(Paint& p, const Snapshot& s, float x, float y, float w, juce::Colour c) {
+// Whose follow action the cards set (K1 FOLLOW, K2 AFTER, K3 CHANCE): the track and its pattern, and the second
+// action on the odds the first leaves, which only Shift + K1's card shows.
+void draw_follow(Paint& p, const Snapshot& s, float x, float y, float w) {
     const auto& f = s.pattern.follow;
-    p.text("T" + juce::String(s.ui.track % track_count + 1) + " P" + juce::String(s.track().pattern % pattern_count + 1), x, y, w, 12,
+    p.text("T" + juce::String(s.ui.track % track_count + 1) + " " + juce::String(pattern_name(s.track().pattern)), x, y, w, 12,
            caps_text(colour::mid));
-    if (!f.on()) {
-        icon(p, Icon::Loop, x, y + 16, 12, colour::dim, 1.3f); // it plays on
-        p.text("OFF", x + 16, y + 14, w - 16, 16, plain(colour::dim, type::body, Weight::Medium));
-        return;
-    }
-    juce::String after = juce::String(f.count) + (f.plays ? (f.count == 1 ? " PLAY" : " PLAYS") : (f.count == 1 ? " BAR" : " BARS"));
-    juce::String first = juce::String(follow_name(f.action)) + (f.chance < 100 ? " " + juce::String(f.chance) + "%" : juce::String());
-    p.text(first, x, y + 14, w, 16, p.fit(first, plain(c, type::body, Weight::SemiBold), w, type::floor));
-    if (f.other && f.chance < 100)
-        p.text(juce::String(follow_name(f.other)) + " " + juce::String(100 - f.chance) + "%", x, y + 30, w, 14, plain(colour::sec, type::small, Weight::Medium));
-    p.text(juce::String::fromUTF8("\xe2\x86\x92 ") + after, x, y + (f.other && f.chance < 100 ? 44 : 30), w, 14, plain(colour::sec, type::small, Weight::Medium));
+    if (f.on() && f.other && f.chance < 100 && !s.ui.shift)
+        p.text(juce::String(follow_name(f.other)) + " " + juce::String(100 - f.chance) + "%", x, y + 14, w, 14, plain(colour::sec, type::small, Weight::Medium));
 }
 
 void draw(Paint& p, const Snapshot& s) {
@@ -55,12 +50,12 @@ void draw(Paint& p, const Snapshot& s) {
     unsigned hand = s.project.scene % pattern_count;
     const auto& scene = s.project.scenes[hand];
     Header h = header_of(s);
-    // the pads chip names the page: SEQUENCES (a scene on screen is a sequence, the panel's word; shell/pad_job.h)
+    // the pads chip names the page: SCENES (shell/pad_job.h)
     h.left.push_back(bank_pill(s));
     h.right.push_back(tag_of(s, s.ui.track));
-    SoftKeys keys {{"SEQUENCES", "ROLL", motion_key(s)}, 0, c}; // B1's first page, Seq's home: B1 again is Patterns
-    keys.dots[0] = 2; keys.dot_at[0] = 0;
-    if (s.ui.shift) keys = SoftKeys {{"", "CAPTURE", follow_shown(s.ui) ? "ALL" : ""}, -1, c}; // Shift + B2: what plays into a scene; Shift + B3: the follow onto every track's pattern
+    // B1's first page, Seq's home: B1 again is Clips. Shift + B2: what plays into a scene; Shift + B3: the follow onto
+    // every track's clip.
+    SoftKeys keys = key_rows(s, seq_keys(s), SoftKeys {{"", "CAPTURE", follow_shown(s.ui) ? "ALL" : ""}, -1, c});
     if (s.ui.scene_capture) keys = SoftKeys {{"CANCEL", "CAPTURE", ""}, 1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}; // a pad picks the scene
     frame(p, s, keys, h);
 
@@ -68,8 +63,9 @@ void draw(Paint& p, const Snapshot& s) {
     constexpr float cw = 41, ch = 32, gap = 3, grid_w = 4 * cw + 3 * gap, grid_h = 4 * ch + 3 * gap;
     float gx = zone::pad, gy = zone::picture_y + (zone::picture_h - grid_h) / 2;
     bool blink = (s.now / 150) % 2;
+    const PadGrid grid {gx, gy, cw, ch, gap, gap};
     for (unsigned k = 0; k < pattern_pads; ++k) {
-        unsigned n = s.ui.pad_pattern(k), row = 3 - k / 4, column = k % 4, with = 0, waiting = 0;
+        unsigned n = s.ui.pad_pattern(k), with = 0, waiting = 0;
         bool kept = false;
         for (unsigned t = 0; t < track_count; ++t) {
             const auto& tr = s.project.tracks[t];
@@ -80,7 +76,9 @@ void draw(Paint& p, const Snapshot& s) {
             // in hand: a launch of it still waiting for its bar
             waiting += n == hand && s.playing && !tr.off && tr.pattern == unsigned(target) && s.playing_patterns[t] != unsigned(target);
         }
-        float x = gx + column * (cw + gap), y = gy + row * (ch + gap);
+        const PadCell at = grid.at(k);
+        const float x = at.x, y = at.y;
+        report_cell(k, x, y, cw, ch); // the console's cursor over the pads (melodee/console/)
         const auto& sc = s.project.scenes[n];
         const juce::Colour ink = sc.colour ? slot_colour(sc.colour - 1u) : colour::text; // its colour (issue 19), else white
         bool playing = kept && n == hand && !waiting; // only the sequence in hand lights
@@ -93,18 +91,18 @@ void draw(Paint& p, const Snapshot& s) {
         if (n == hand) p.ring(x - 1, y - 1, cw + 2, ch + 2, c, 6, 1.5f);
         p.text(juce::String(n + 1), x + 4, y + 2, cw - 8, 13, plain(text, type::small, Weight::Bold));
         if (silence) p.fill(x + cw - 17, y + 8, 7, 1.5f, playing ? colour::bg : colour::sec); // – : silence
-        if (sc.tempo) p.fill(x + cw - 7, y + 6, 3, 3, playing ? colour::bg : colour::amber, 1.5f); // a tempo of its own
-        if (sc.name[0]) { // as much of its name as fits, as the MPC shortens names
+        if (sc.tempo) p.fill(x + cw - 7, y + 6, 3, 3, playing ? colour::bg : colour::text, 1.5f); // a tempo of its own (amber is for waiting)
+        if (sc.name[0]) { // its name, shortened where the cell is too narrow (shell/short_name.h); the one in hand's is beside the grid in full
             auto style = plain(text, type::small, Weight::Medium);
-            juce::String name(sc.name);
-            while (name.length() > 1 && p.width(name, style) > cw - 6) name = name.dropLastCharacters(1);
-            p.text(name, x + 3, y + ch - 15, cw - 6, 13, style);
+            constexpr float room = cw - 3; // a name of five capitals fits ("ARR-B", issue 165)
+            const auto name = juce::String::fromUTF8(short_name(sc.name, [&](const std::string& t) { return p.width(juce::String::fromUTF8(t.c_str()), style) <= room; }).c_str());
+            p.text(name, x + (cw - room) / 2, y + ch - 15, room, 13, style);
         }
     }
 
     // Beside it: the scene in hand, its tempo, the follow action of the track's pattern, the tracks.
     float x = gx + grid_w + 10, w = zone::width - zone::pad - x, y = gy;
-    juce::String title = "SEQ " + juce::String(hand + 1) + (scene.name[0] ? " " + juce::String(scene.name) : juce::String());
+    juce::String title = "SCENE " + juce::String(hand + 1) + (scene.name[0] ? " " + juce::String(scene.name) : juce::String());
     p.text(title, x, y, w, 18, p.fit(title, plain(colour::text, type::list, Weight::SemiBold), w, type::floor));
     if (s.ui.shift) { // Shift + wheel: its colour, in place of its tempo
         if (scene.colour) p.fill(x, y + 22, 12, 12, slot_colour(scene.colour - 1u), 3);
@@ -112,13 +110,13 @@ void draw(Paint& p, const Snapshot& s) {
         p.text(scene.colour ? juce::String(ui::track_colour_names[size_t(scene.colour - 1) % 16]) : juce::String("No colour"), x + 17, y + 19, w - 17, 16,
                plain(scene.colour ? colour::text : colour::dim, type::body, Weight::Medium));
     } else {
-        icon(p, Icon::Metro, x, y + 21, 13, scene.tempo ? colour::amber : colour::dim, 1.3f);
+        icon(p, Icon::Metro, x, y + 21, 13, scene.tempo ? colour::text : colour::dim, 1.3f);
         p.text(scene.tempo ? tempo_text(scene.tempo) + " BPM" : juce::String::fromUTF8("\xe2\x80\x94"), x + 17, y + 19, w - 17, 16,
                plain(scene.tempo ? colour::text : colour::dim, type::body, Weight::Medium));
     }
     if (follow_shown(s.ui)) { // the follow action: Full's (shell/features.h)
         p.fill(x, y + 40, w, 1, colour::line);
-        draw_follow(p, s, x, y + 46, w, c);
+        draw_follow(p, s, x, y + 46, w);
     }
     // A mark a track: on what the sequence in hand keeps for it (its colour), off it (dim), off in it (a square), stopped
     // by a follow action (a ring).
@@ -144,6 +142,7 @@ void pad(Context& c, unsigned pad, uint8_t, bool down) {
 }
 
 // The wheel: the scene in hand's tempo by a BPM, from the tempo now when it has none; under 30, none of its own.
+// None is the end of the range: a turn back from it stays there (issue 153), a turn on starts at the tempo now.
 // Shift + wheel: its colour, none then the sixteen track colours.
 void wheel(Context& c, int delta) {
     unsigned hand = c.project.scene % pattern_count;
@@ -152,6 +151,7 @@ void wheel(Context& c, int delta) {
         c.set_scene_colour(hand, std::clamp(int(c.project.scenes[hand].colour) + delta, 0, 16));
         return;
     }
+    if (!c.project.scenes[hand].tempo && delta < 0) return;
     int now = c.project.scenes[hand].tempo ? int(c.project.scenes[hand].tempo) : int(c.tempo_now()) / 10 * 10 - delta * 10;
     c.set_scene_tempo(hand, now + delta * 10);
 }

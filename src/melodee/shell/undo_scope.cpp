@@ -5,6 +5,7 @@
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/features.h"
 #include "melodee/shell/stage_map.h"
+#include "melodee/shell/pattern_name.h"
 
 namespace melodee {
 using Kind = Binding::Kind;
@@ -94,9 +95,40 @@ UndoScope binding_scope(const Project& project, const UiState& ui, const Binding
     case Kind::FollowAction: case Kind::FollowOther: case Kind::FollowAfter: case Kind::FollowChance: // roadmap P5: a pattern's follow action
     case Kind::PatternProgram: // a MIDI track's pattern's own program
     case Kind::StockLength: case Kind::StockBars: case Kind::RtSwing: // the stock app's sequence length and RT Swing
+    case Kind::PatternLength: case Kind::PatternSteps: case Kind::Division: // issue 172: its length (Free too) and its Q
+    case Kind::RegionGain: case Kind::RegionStart: case Kind::RegionEnd: case Kind::RegionFadeIn: case Kind::RegionFadeOut:
+    case Kind::RegionReverse: case Kind::RegionWarp: case Kind::RegionBpm: case Kind::RegionSemi: case Kind::RegionFine: // an audio track's take
         return pattern_scope(project, ui);
-    default: return {};
+    // Not kept, each named (no default), so that the compiler asks about a new kind (issue 172).
+    // The view, cursors, lists, sheets and what the next note or take will be: nothing of the project.
+    case Kind::None: case Kind::Jump: case Kind::Audition: case Kind::SongZoom: case Kind::TrimZoom: case Kind::ChopZoom:
+    case Kind::RollZoom: case Kind::BrowseStart: case Kind::BrowseEnd: case Kind::BrowseZoom: case Kind::FileJump: case Kind::PluginJump:
+    case Kind::ProjectJump: case Kind::ProjectSort: case Kind::StemsMake: case Kind::NameSuggest: case Kind::NameChar: case Kind::NamePlace: case Kind::NameFolder:
+    case Kind::SoundList: case Kind::NewEngine: case Kind::NewSound: case Kind::NewSource: case Kind::NewPort: case Kind::NewChannel:
+    case Kind::TrackPick: case Kind::LoopPick: case Kind::LayerPick: case Kind::ZonePick: case Kind::ModPick: case Kind::MacroPick:
+    case Kind::EntryLength: case Kind::EntryVelocity: case Kind::EntryChance: case Kind::VaryAmount: case Kind::TcShift: case Kind::TcSwing:
+    case Kind::AutoLow: case Kind::AutoHigh: case Kind::AutoStep: case Kind::AutoLayers: case Kind::AutoHold: case Kind::AutoTail:
+    case Kind::AutoTap: case Kind::AutoLoop: case Kind::AutoLevel: case Kind::PrintTapPick: case Kind::PrintTailPick:
+    case Kind::BuildRoot: case Kind::BuildChord: case Kind::BuildInvert: case Kind::JamFrom: case Kind::JamTo: case Kind::MidiSysexFile:
+    case Kind::MotionLane: // turned as the lane's own card, which has its scope
+    // The settings, and what records.
+    case Kind::Features: case Kind::UsageLog: case Kind::SettingRow: case Kind::MidiRow: case Kind::ClickLevel: case Kind::PreviewLevel:
+    case Kind::RecThreshold: case Kind::RecLength: case Kind::RecGain: case Kind::RecSource: case Kind::RecTap:
+    case Kind::InputMonitor: case Kind::AudioSource: case Kind::AudioMonitorMode:
+    // Played: the wheel, the bend, a macro, a mute, the pattern launched, the Looper.
+    case Kind::ModWheel: case Kind::PitchBend: case Kind::MacroValue: case Kind::PadMute: case Kind::TrackMute: case Kind::TrackPattern:
+    case Kind::LoopLength: case Kind::LoopLevel: case Kind::LoopFeedback: case Kind::LoopQuantize: case Kind::LoopThen:
+    case Kind::LoopPan: case Kind::LoopSend: case Kind::LoopBus: case Kind::LoopSource:
+    // Of the project or a whole track, with no scope that holds them.
+    case Kind::Root: case Kind::Scale: case Kind::Swing: case Kind::TimeSignature: case Kind::StockSignature: case Kind::StockDivision:
+    case Kind::SceneTempo: case Kind::SceneColour: case Kind::TrackSpeed: case Kind::Engine: case Kind::StageSound: case Kind::PluginParam:
+    case Kind::Layout: case Kind::Transpose: case Kind::ProgKey: case Kind::ProgVoicing:
+    case Kind::LevelsType: case Kind::LevelsLow: case Kind::LevelsHigh: case Kind::MidiPort: case Kind::MidiDrumNote:
+    case Kind::ArpMode: case Kind::ArpRate: case Kind::ArpOctaves: case Kind::ArpGate: case Kind::ArpHold: case Kind::ArpOn:
+    case Kind::ChordType: case Kind::ChordVoicing: case Kind::ChordInvert: case Kind::ChordOn:
+        return {};
     }
+    return {};
 }
 
 bool print_covers(const std::array<TrackFreeze, track_count>& freeze, const UndoScope& s) {
@@ -116,7 +148,7 @@ bool print_covers(const std::array<TrackFreeze, track_count>& freeze, const Undo
 UndoScope freeze_scope(const Project& project, const UiState& ui, const Binding& b) {
     switch (b.kind) {
     case Kind::PadColour: return {}; // a pad's colour is not heard: no print holds it
-    case Kind::PatternSteps: case Kind::PatternLength: case Kind::Division: case Kind::Swing: case Kind::TcShift: case Kind::TcSwing:
+    case Kind::Swing: case Kind::TcShift: case Kind::TcSwing:
         return pattern_scope(project, ui);
     case Kind::TrackSpeed: case Kind::StageSound: case Kind::ArpMode: case Kind::ArpRate: case Kind::ArpOctaves:
     case Kind::ArpGate: case Kind::ArpHold: case Kind::ArpOn: case Kind::ChordType: case Kind::ChordVoicing: case Kind::ChordInvert: case Kind::ChordOn:
@@ -152,8 +184,8 @@ UndoScope press_scope(const Project& project, const UiState& ui, SurfaceButton b
     if (ui.seq_held) return {}; // the Sequence layer: launches and pages; a copy keeps its own edit (shell/seq_layer.cpp)
     if (!pad && ui.page == PageId::Song && !ui.shift && !ui.song_export && (button == B::Loop || button == B::NoteRepeat)) return of(S::Song, ui); // the brace, the clip's repeats
     if (!pad && (button == B::Loop || (button == B::Chop && ui.shift))) return pad_scope(ui, project);
-    if (!pad && button == B::Mute && !ui.shift && !ui.mute_latch && mixer_fx_lit(ui) && channel_chain(mixer_strip(ui)) >= 0)
-        return of(S::Chain, ui, unsigned(channel_chain(mixer_strip(ui)))); // the mixer's FX block: a tap switches the lit effect
+    if (const int door = fx_door_chain(project, ui); !pad && button == B::Mute && !ui.shift && !ui.mute_latch && !ui.fx_panel && door >= 0)
+        return of(S::Chain, ui, unsigned(door)); // a door to a chain ((b) step 6): a tap switches the effect in hand
     if (!pad && (button == B::KnobFx || button == B::Mute || button == B::NoteRepeat || button == B::PadBank || button == B::Play
                  || button == B::Stop || button == B::SeqRecord)) return {}; // modes and the transport, not edits
     switch (ui.page) {
@@ -162,7 +194,10 @@ UndoScope press_scope(const Project& project, const UiState& ui, SurfaceButton b
         if (mixer_fx_lit(ui) && channel_chain(mixer_strip(ui)) >= 0) return of(S::Chain, ui, unsigned(channel_chain(mixer_strip(ui))));
         if (mixer_master_comp(ui)) return of(S::Master, ui);
         return of(S::Mix, ui);
-    case PageId::Rack: case PageId::Bus: case PageId::Master: case PageId::PadFx: return of(S::Chain, ui, page_chain(project, ui));
+    case PageId::Rack: // the input's B3 REC WET is the mixer's, not its chain's
+        if (button == B::TopRight && !pad && !ui.shift && !ui.picker_open && !ui.sheet_open && ui.fx_sub == UiState::fx_sub_input) return of(S::Mix, ui);
+        return of(S::Chain, ui, page_chain(project, ui));
+    case PageId::Bus: case PageId::Master: case PageId::PadFx: return of(S::Chain, ui, page_chain(project, ui));
     case PageId::KnobFx: case PageId::Compressor: case PageId::FlexBeat: case PageId::Punch: return of(S::Master, ui);
     case PageId::Chop: // a pad picks and plays a slice (no step; a take is one, Context::open_take, Erase + pad in it too);
         return pad && (!ui.erase || ui.chop_take_at) ? UndoScope {} : of(S::Chop, ui); // else Erase + pad is a step
@@ -172,6 +207,7 @@ UndoScope press_scope(const Project& project, const UiState& ui, SurfaceButton b
     case PageId::Edit: return of(S::Sound, ui);
     case PageId::Roll: case PageId::StepEdit: return pattern_scope(project, ui); // notes written, toggled, moved
     case PageId::Stage: { // a kit's TRIM: Shift + B1 Loop Lock and Shift + B2 Normalize, as on the old Trim
+        if (const int door = fx_door_chain(project, ui); door >= 0 && !pad) return of(S::Chain, ui, unsigned(door)); // FX: ERASE on the effect in hand
         const auto& t = project.tracks[ui.track % track_count];
         bool kit_page = stage_kit_page(stage_page_now(ui, t, stage_skip(project, ui, t)).kind) != PageId::Count;
         return kit_page && ui.shift && !pad ? pad_scope(ui, project) : UndoScope {};
@@ -188,6 +224,7 @@ std::string scope_name(const Project& project, const UiState& ui, const UndoScop
     case S::Chain:
         if (s.index >= pad_chain_base) { char label[4]; pad_label((s.index - pad_chain_base) % sampler_pads, label); return std::string(label) + " FX"; }
         if (s.index == master_chain) return "Master FX";
+        if (s.index == input_chain) return "Input FX";
         if (is_sub_chain(s.index)) return "S" + std::to_string(s.index - sub_chain(0) + 1) + " FX";
         if (is_loop_chain(s.index)) return "L" + std::to_string(s.index - loop_chain(0) + 1) + " FX";
         if (s.index >= track_count) return std::string("Bus ") + char('A' + (s.index - track_count) % bus_count) + " FX";
@@ -203,7 +240,7 @@ std::string scope_name(const Project& project, const UiState& ui, const UndoScop
     case S::Song: return "Song";
     case S::Chop: return "Chop";
     case S::Tempo: return "Tempo";
-    case S::Pattern: return "T" + std::to_string(s.track + 1) + " P" + std::to_string(s.index + 1);
+    case S::Pattern: return "T" + std::to_string(s.track + 1) + " " + pattern_name(s.index);
     default: (void)project; return {};
     }
 }

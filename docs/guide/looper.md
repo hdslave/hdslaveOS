@@ -33,7 +33,9 @@ To record a loop:
    loop records: the input, a track, another loop, the mix, or an input of
    its own (Rear, Rear L, Rear R, USB, USB L, USB R or Mic). Loops on
    different inputs can record at once. Mic and Rear share one input, so
-   two loops cannot take one each.
+   two loops cannot take one each. A loop holds its input only while it
+   waits for, records or overdubs a take. During a take from Mic, a loop on
+   Rear does not start (**Mic in use**), and the other way round.
 2. Press **PLAY**, then push the encoder. The loop starts recording at the
    next bar, or where the longest loop playing starts again.
 3. Push again: the loop closes on whole bars, then does what **SHIFT** +
@@ -59,12 +61,17 @@ Hold **LOOP** on any other page: the pads are this grid until you let go.
 
 **B3** (**MORE**) opens the loop's sheet. **B1** (**BACK**) closes it.
 **B2** (**COMMIT**) puts the loop onto the next empty pad of the selected
-kit. **B3** plays or stops the loop at the next bar or beat, as quantize
-says; press it again to cancel. With **SHIFT** held: **CLEAR**, **+ NOTE**
-(commit, add a note at bar 1 as long as the loop, and stop the loop) and
-**STOP** / **PLAY** at once.
+kit (**TO B01**). On an audio track it puts the loop into the clip in
+hand, as its take (**TO 13 · A1**): the clip takes the loop's length in
+whole bars, and one undo puts it back. The project must have been saved
+once (**SAVE FIRST**). **B3** plays or stops the loop at the next bar or
+beat, as quantize says; press it again to cancel. With **SHIFT** held:
+**CLEAR**, **+ NOTE** (kits only: commit, add a note at bar 1 as long as the
+loop, and stop the loop) and **STOP** / **PLAY** at once.
 
 ![The loop's sheet](../images/screens/loopersheet.png)
+
+![COMMIT on an audio track](../images/screens/loopersheetaudio.png)
 
 **B2** (**MIX**) shows L1–L4 as mixer strips: **K1** level, **K2** pan,
 **K3** send, **SHIFT** + **K3** the bus. **SHIFT** + **KNOB FX** opens the

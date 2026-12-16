@@ -13,8 +13,10 @@
 // then for each pot its A, its B, the way between them and where it is now.
 #include "melodee/engine/effect_info.h"
 #include "melodee/shell/app_profile.h"
+#include "melodee/shell/knob_fx_names.h"
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
+#include "melodee/ui/app_look.h"
 #include "melodee/ui/widgets.h"
 #include <algorithm>
 
@@ -33,6 +35,12 @@ void draw(Paint& p, const Snapshot& s) {
     SoftKeys keys {{"A", "B", "BYPASS"}, int(k.editing), colour::text};
     keys.toggles = 4;
     keys.lit = k.bypass ? 4 : 0;
+    if (own_marks()) { // Shift + B2 ALL: every pad or track; A and BYPASS as they are
+        SoftKeys shift = keys;
+        shift.labels[1] = "ALL";
+        if (shift.active == 1) shift.active = -1; // B in hand: its bar is not ALL's
+        keys = key_rows(s, std::move(keys), std::move(shift));
+    }
     frame(p, s, keys, h);
 
     // The effect the wheel has turned to: loaded, or amber with Push to load it; its place in the list.
@@ -42,7 +50,7 @@ void draw(Paint& p, const Snapshot& s) {
     auto ink = loaded ? colour::text : colour::amber;
     float y = zone::picture_y + 4;
     icon(p, family_icon(effect_info(entry.kind).family), zone::pad + 2, y + 1, 16, ink, 1.4f);
-    juce::String name = entry.name;
+    juce::String name(knob_fx_name(cursor)); // the chain picker's name (D12-A); the stock profile's MPC one
     auto style = plain(ink, type::list, Weight::SemiBold);
     float nw = std::min(p.width(name, style), 200.0f);
     p.text(name, zone::pad + 24, y, nw, 18, p.fit(name, style, 200, type::floor));
@@ -78,7 +86,7 @@ void pad(Context& c, unsigned pad, uint8_t, bool down) { if (down) c.knob_fx_pad
 void wheel(Context& c, int delta) { c.ui.knob_cursor = uint8_t(std::clamp<int>(c.ui.knob_cursor + delta, 0, int(knob_fx_count()) - 1)); }
 void push(Context& c) {
     c.knob_fx_load(c.ui.knob_cursor);
-    c.notice(std::string("Knob FX: ") + knob_fx_entry(c.ui.knob_cursor).name);
+    c.notice(ui::Icon::Knob, notice_name(knob_fx_name(c.ui.knob_cursor)), "Knob FX: " + knob_fx_name(c.ui.knob_cursor));
 }
 void soft(Context& c, int key) {
     if (stock_controls()) { // the stock app: B1 names the effect, B2 All Pads, B3 Bypass

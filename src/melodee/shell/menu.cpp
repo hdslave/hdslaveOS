@@ -3,6 +3,7 @@
 // The MENU's jobs on the MIDI thread (shell/menu.h has its rules): opening it, its keys, the wheel and the pads,
 // the sixteen places of GO and the cards of HERE. Every job calls what its printed key or shortcut calls.
 #include "melodee/shell/menu.h"
+#include "melodee/pages/pages.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/card_access.h"
 #include "melodee/shell/context.h"
@@ -48,7 +49,7 @@ void go(Context& c, unsigned tile) {
         else if (ui.page != PageId::Record) c.open(PageId::Record);
         break;
     case 3: if (ui.page != PageId::Chop) chop_button(c); break; // Chop on the last pad's sample (it says why not)
-    case 4: if (ui.page != seq_home) c.open(seq_home); break; // Sequences, as Seq
+    case 4: if (ui.page != seq_home(ui)) c.open(seq_home(ui)); break; // Sequences (Patterns while Sequences is Off), as Seq
     case 5: c.open(PageId::Roll); break;
     case 6: // Step Edit, as Shift + Seq
         if (ui.page == PageId::StepEdit) break;
@@ -91,16 +92,16 @@ void run(Context& c, MenuJob job) {
     case J::SequenceClear: c.clear_scene(scene); break;
     case J::PatternDouble: c.double_length(); break;
     case J::PatternHalf: c.half_length(); break;
-    case J::PatternClear: ask(c, UiState::Ask::ClearPattern, int(column)); break; // asked first, as Seq + Erase + pad
+    case J::PatternClear: ask(c, UiState::Ask::ClearPattern, int(column)); break; // as Seq + Erase + pad (shell/ask.h: undo brings it back)
     case J::TrackName: c.name_track(ui.track); break;
     case J::TrackColour: track_colour_open(c); break;
     case J::SequenceColour: sequence_colour_open(c); break; // the sequence in hand's
     case J::TrackMove: start_track_pick(ui, true); break;  // then the track, then where
     case J::TrackCopy: start_track_pick(ui, false); break;
-    case J::TrackClear: { // asked first, as Pad Bank + Erase + pad
+    case J::TrackClear: { // as Pad Bank + Erase + pad (shell/ask.h: undo brings it back)
         unsigned t = ui.track % track_count;
-        if (ui.recording) c.notice("Clear track: not in a take");
-        else if (!track_clearable(c.project.tracks[t], c.patterns.at[t])) c.notice("Track " + std::to_string(t + 1) + " is empty");
+        if (ui.recording) c.notice(ui::Icon::Ban, "Not in take");
+        else if (!track_clearable(c.project.tracks[t], c.patterns.at[t])) c.notice(ui::Icon::Ban, "Track " + std::to_string(t + 1) + " empty");
         else ask(c, UiState::Ask::ClearTrack, int(t));
         break;
     }
@@ -108,6 +109,9 @@ void run(Context& c, MenuJob job) {
     case J::Freeze: c.open_print_sheet(); break;
     case J::Stems: c.open_stems_sheet(); break;
     case J::Flatten: c.flatten_pad(); break;
+    case J::SequenceToSong: song_insert_sequence(c, scene); break; // the sequence in hand, to place on Song (issue 129)
+    case J::SongCopyPart: song_copy_part(c); break;
+    case J::RollTrig: ui.trig_cards = !ui.trig_cards; break; // as B2 again on Roll
     case J::ModAdd: mod_add(c); break;
     case J::Chords: levels_chords_on_now(c); break; // as 16 Levels held + B2
     case J::ChordFile: // as 16 Levels held + B2 FILE, with Chords on

@@ -4,6 +4,7 @@
 #include "melodee/shell/app_profile.h"
 #include "melodee/model/pad_params.h"
 #include "melodee/model/pattern.h"
+#include "melodee/engine/engine_host.h"
 #include "melodee/shell/ui_state.h"
 #include <algorithm>
 
@@ -18,7 +19,8 @@ class Context;
 constexpr uint32_t mute_hold_ms = 400; // longer than this, Mute was held, not tapped
 
 void mute_button(Context& c, bool pressed);
-// Mute tapped on the mixer's FX block: the lit effect switched off or on (its bypass). False elsewhere, or on the plus.
+// Mute tapped on a door to a chain (the mixer's FX block, a chain page, Stage's FX): the effect in hand switched off or
+// on (its bypass). False elsewhere, on the plus, or on a plug-in's full page.
 bool mute_effect(Context& c);
 // Whether mute mode works on kit pads here: the pads play the selected
 // track's kit (`kit_pads`), and the page is not one about tracks (Stage, Mix).
@@ -40,6 +42,13 @@ inline bool pad_muted_now(const Track& t, const Pattern& pattern, int position, 
     return pattern.lane_value(uint32_t(position) % std::max<uint32_t>(pattern.length, 1), motion_pad_mute, kit, own) != 0;
 }
 bool pad_muted_now(const Context& c, unsigned track, unsigned kit);
+// Issue 179: track `t` muted as heard now: where its Motion's mute lane put it, else (and while a press waits for its
+// step of Q) as set. Context::track_muted() for a Context.
+inline bool track_muted_now(const Project& project, const EngineHost& host, unsigned t) {
+    t %= track_count;
+    const int moved = host.mutes_waiting() >> t & 1 ? -1 : host.track_mute_moved(t);
+    return moved < 0 ? project.tracks[t].mix.mute : moved != 0;
+}
 // A kit pad soloed: the only used pad of the kit not muted.
 inline bool pad_soloed(const Track& t, unsigned kit) {
     kit %= sampler_pads;

@@ -11,13 +11,12 @@
 // Empty), Sync In and Out (Off, MIDI Clock, MTC), Thru, Receive Program Change (Off, Sequence, Plug-in), the Remote
 // rows (a channel, the CCs that select a track, launch a pattern or a scene by their value, and the preset knob with
 // how it sends; Push on a CC row learns it from the control moved), CV/Sync Out with
-// its Base and Division (pulses a quarter: base x division), the three
-// takeover modes (Settings has them too), MIDI Panic (Push: every note off,
-// everywhere) and Reset Factory Settings (Push, then B3 YES or B1 NO). B1 goes back. The pads play, so what they send can
-// be tried; IN and OUT in the header light as MIDI passes.
+// its Base and Division (pulses a quarter: base x division) and MIDI Panic (Push: every note off, everywhere). The
+// takeover modes are Settings > KNOBS' and Reset factory settings Settings > SYSTEM's (step 8). B1 goes back. The pads
+// play, so what they send can be tried; IN and OUT in the header light as MIDI passes.
 #include "melodee/pages/common.h"
+#include "melodee/ui/widgets.h"
 #include "melodee/pages/pages.h"
-#include "melodee/shell/ask.h"
 #include "melodee/shell/midi_config_rows.h"
 #include <algorithm>
 
@@ -25,7 +24,7 @@ namespace melodee {
 namespace {
 using namespace ui;
 
-constexpr unsigned shown_rows = 8;
+constexpr unsigned shown_rows = list_rows; // Settings' rows: the same height and type
 
 void draw(Paint& p, const Snapshot& s) {
     auto c = colour_of(s);
@@ -37,37 +36,36 @@ void draw(Paint& p, const Snapshot& s) {
     h.right.push_back(tag_of(s, s.ui.track));
     frame(p, s, {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}, h);
 
-    constexpr float rh = 18; // eight rows in the picture's 148 px
-    unsigned cursor = s.ui.midi_cursor % MidiRows;
-    unsigned first = cursor < shown_rows / 2 ? 0 : std::min(cursor - shown_rows / 2 + 1, unsigned(MidiRows) - shown_rows);
-    float x = zone::pad, w = zone::width - 2 * zone::pad - 6, y = zone::picture_y + 0.5f;
+    constexpr float rh = list_row_h + list_row_gap;
+    const unsigned cursor = midi_shown_index(s.ui.midi_cursor % MidiRows); // places in the list, not rows
+    unsigned first = cursor < shown_rows / 2 ? 0 : std::min(cursor - shown_rows / 2 + 1, midi_rows_shown - shown_rows);
+    float x = zone::pad, w = zone::width - 2 * zone::pad - 6, y = zone::picture_y + 1;
     const auto& track = s.track();
-    for (unsigned row = first; row < first + shown_rows && row < MidiRows; ++row, y += rh) {
-        bool here = row == cursor;
-        if (here) { p.fill(x, y, w, rh - 1, colour::raised, 4); p.fill(x, y, 3, rh - 1, row == ResetRow ? colour::rec : c); }
-        auto ink = here ? colour::text : colour::sec;
-        p.text(midi_row_name(row), x + 9, y, w * 0.62f, rh - 1, plain(row == ResetRow && here ? colour::rec : ink, type::body, Weight::Medium));
+    for (unsigned n = first; n < first + shown_rows && n < midi_rows_shown; ++n, y += rh) {
+        const unsigned row = midi_shown_row(n);
+        ListRow r;
+        r.current = n == cursor; r.accent = c;
+        r.name = midi_row_name(row);
         juce::String value = midi_row_value(s.ui.settings, track, row);
         if (row == TrackChannelRow || row == TrackInRow) value = "T" + juce::String(s.ui.track + 1) + "  " + value;
         if (row == CvDivisionRow && s.ui.settings.midi.cv_out) value += "  (" + juce::String(s.ui.settings.midi.cv_ppqn()) + " PPQN)";
-        if (row == ResetRow || row == PanicRow) value = here ? "PUSH" : "";
+        if (row == PanicRow) value = r.current ? "PUSH" : "";
         if (midi_row_learns(row) && s.ui.midi_learn_until && s.now < s.ui.midi_learn_until && s.ui.midi_learn_row == row) value = "Learning";
-        auto style = plain(here ? colour::text : colour::mid, type::small, Weight::Medium);
-        float vw = p.width(value, style), vx = x + w - 7 - vw;
-        p.text(value, vx, y, vw, rh - 1, style);
+        r.value = value;
+        list_row(p, x, y, w, r);
     }
-    // Where the eight rows sit in the eighteen.
+    // Where the rows in view sit in the list.
     float bar_x = zone::width - zone::pad - 3, top = zone::picture_y + 1, height = shown_rows * rh - 2;
     p.fill(bar_x, top, 2, height, colour::quiet, 1);
-    p.fill(bar_x, top + height * first / MidiRows, 2, height * shown_rows / MidiRows, colour::mid, 1);
+    p.fill(bar_x, top + height * first / midi_rows_shown, 2, height * shown_rows / midi_rows_shown, colour::mid, 1);
 }
 
 void wheel(Context& c, int delta) {
-    c.ui.midi_cursor = uint8_t(std::clamp(int(c.ui.midi_cursor) + delta, 0, int(MidiRows) - 1));
+    const int n = std::clamp(int(midi_shown_index(c.ui.midi_cursor % MidiRows)) + delta, 0, int(midi_rows_shown) - 1);
+    c.ui.midi_cursor = uint8_t(midi_shown_row(unsigned(n)));
 }
-void push(Context& c) { // the two rows that do something, and Learn on the Remote CC rows; the others are K1's
-    if (c.ui.midi_cursor == ResetRow) ask(c, UiState::Ask::ResetSettings, 0);
-    else if (c.ui.midi_cursor == PanicRow) c.midi_panic();
+void push(Context& c) { // MIDI Panic, and Learn on the Remote CC rows; the others are K1's
+    if (c.ui.midi_cursor == PanicRow) c.midi_panic();
     else if (midi_row_learns(c.ui.midi_cursor)) c.midi_learn(c.ui.midi_cursor);
 }
 void nudge(Context& c, int way) { if (c.ui.midi_cursor < PanicRow) c.change_midi(c.ui.midi_cursor, way); }

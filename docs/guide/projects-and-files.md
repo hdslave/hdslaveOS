@@ -8,8 +8,10 @@ Press **SHIFT** + **Pad 16**.
 
 ![Project](../images/screens/project.png)
 
-- **B1** (**SAVE AS**): save the project under a new name. The old file
-  stays as it was.
+- **B1** (**SAVE**): save the project to its file now. A project with no
+  file yet reads **SAVE AS**. **SHIFT** + **B1** (**SAVE AS**) saves it
+  under a new name; the old file stays as it was. **K3** (**FOLDER**)
+  sets the folder it goes into (see [Choose the folder](#choose-the-folder)).
 - **B2** (**OPEN**): the list of projects.
 - **B3** (**NEW**): start a new project (asks first). The question says
   whether the open project is saved first or its changes are lost.
@@ -18,6 +20,18 @@ Press **SHIFT** + **Pad 16**.
   track 1, so the pads play at once. **B1** cancels.
 
 Or turn the encoder to pick one and push it.
+
+### Choose the folder
+
+When you name a project to save it, **K3** (**FOLDER**) sets where it goes:
+**Projects** (the top of `Melodee/Projects`), any folder in it, or
+**New folder**. It starts on the folder the project list shows. Before you
+open the list, it starts on the open project's own folder.
+
+![SAVE AS with the folder on K3](../images/screens/saveas.png)
+
+With **New folder**, **B3** (**SAVE**) asks for the folder's name next, and
+saves the project in it. **B1** (**CANCEL**) there saves nothing.
 
 ### Saving
 
@@ -30,21 +44,29 @@ own the first time: **Project 1**, **Project 2** and so on.
 - While the sequencer plays, nothing is saved. Stop, and the save follows.
 - An MPC project you open is not saved in the background. Press **B1**
   (**SAVE AS**) to give it a file of its own.
+- **B1** (**SAVE**) saves at once, without waiting for the background save.
+- With MENU open (**GO**), the **PROJECT** tile has an amber edge and dot
+  while the project has unsaved changes.
 - The Exit screen saves before it powers off or leaves.
+- **NEW** and **LOAD** of another project save the open project first
+  (**SAVES FIRST**). A project not saved yet says **CHANGES LOST**, and
+  **LOAD** asks first.
 - Undo and redo are not saved with the project.
-- To keep an earlier state, press **B1** (**SAVE AS**) before you go on.
+- To keep an earlier state, press **SHIFT** + **B1** (**SAVE AS**) before
+  you go on.
 
-To save only when you choose, turn **Autosave** off in
-[Settings](settings.md) (**SEQ**). Then:
+To save only when you choose, turn **Autosave** off: on the Project page,
+press **SHIFT** + **B2** (**AUTOSAVE**). With **SHIFT** held, the key's
+light is lit while Autosave is on. The setting is the same for every project.
+With Autosave off:
 
-- **B1** reads **SAVE** and writes the project to its file. A project
-  with no file yet still gets **SAVE AS**.
-- **SHIFT** + **B1** (**SAVE AS**) saves it under a new name.
+- **B1** (**SAVE**) is the only way the project gets to its file.
 - To go back to what was last saved, open the list, push the open project
-  and pick **REVERT** (**TO SAVED**). Push it again to confirm.
+  and pick **REVERT** (**TO SAVED**). It asks first: **B3** (**REVERT**)
+  goes back, **B1** cancels.
 - **NEW**, **LOAD** of another project and the Exit screen don't save.
   While the project has changes they say **DISCARDS** (**LOAD**: **CHANGES
-  LOST**), and **LOAD** asks once more.
+  LOST**), and **LOAD** asks first.
 
 The header shows **UNSAVED** in amber while the project has changes.
 
@@ -65,38 +87,90 @@ In the list:
   (**INTERNAL**). The internal drive holds the stock app's projects, its
   **Autosave**, and the factory **Demos** and **Kits**. It is read only:
   its projects have Load and Load kit.
-- The list opens on the open project the first time, then where you left
-  it. A project not yet saved on the card opens it at the card's top. Each
+- The list opens on the open project the first time and after you load a
+  project, else where you left it. A project not yet saved on the card opens it at the card's top. Each
   drive keeps its own folder and row.
+- **SHIFT** + **B2** (**FIND**) finds a project by name (see
+  [Find a project](#find-a-project)).
 - Push the encoder or press **B3** on a project to open its sheet. Its jobs
   are cards. The open project has Save, Save as new, Rename, Duplicate,
-  Move to folder, New folder here, Open at start and Delete. Another
-  project has Load and **Load kit** (no patterns) first, which loads its
-  first kit onto the selected track.
+  Move to folder, New folder here, Open at start (a light after the word
+  is lit while it opens at start) and Delete. Another
+  project has Load and **Load kit** (no clips) first, which loads its
+  first kit onto the selected track, with the
+  [send effects](kits-and-sampling.md#a-kits-send-effects) its pads use.
 - Save (or Load) is picked when the sheet opens. Turn the encoder to pick
-  another card and push it. **B1** closes the sheet. Delete says **PRESS
-  AGAIN**: push once more to delete.
-- **ERASE** on a project opens its sheet on Delete. Press **ERASE** again
-  to delete it. **SHIFT** + **ERASE** duplicates it.
+  another card and push it. **B1** closes the sheet. Delete asks first:
+  **B3** (**DELETE**) deletes the file, **B1** cancels. Undo can't bring
+  it back.
+- **ERASE** on a project asks to delete it, as Delete does. **SHIFT** +
+  **ERASE** duplicates it.
 
 ![A project's sheet](../images/screens/filesheetscroll.png)
+
+![Delete asks first](../images/screens/askdelete.png)
 
 While a project loads, a Loading sheet shows its progress. The audio fades
 out and back in.
 
+### Find a project
+
+1. In the list, press **SHIFT** + **B2** (**FIND**).
+2. Tap one key for each letter of a part of the name, as on the Name sheet:
+   **3** **7** finds Drive home and Night Drive. The letters found are
+   underlined in the list, and the list gets shorter as you type. The keys
+   find the start of a word. If no word starts with them, three keys or more
+   find a part inside a word.
+   Names that start with the letters come first. With nothing typed, the
+   newest project is first.
+3. Turn the encoder, or press pad 1 or 3, to pick one. **FOLDER** shows where it is. **−** and
+   **+** move five at a time.
+4. Push the encoder or press **B3** (**OPEN**). The project's sheet opens
+   with Load first: push again to load it.
+
+![FIND with DR typed](../images/screens/projectfind.png)
+
+On the card, FIND looks in `Melodee/Projects` and in the stock app's
+`MPC-Sample/Projects`, in their folders too. On the internal drive it looks
+there. **ERASE** deletes a letter, **SHIFT** + **ERASE** all of them, and
+**B1** (**CANCEL**) goes back to the list.
+
 ## Naming
 
 The Name sheet opens when you save or rename a project, sample, sound, bank,
-marker, sequence or track.
+marker, scene or track.
 
 ![The Name sheet](../images/screens/nameproject.png)
 
-- The pads type like phone keys. Each pad shows the letter it types next.
-  Pad 14 types a space, pad 15 switches to digits, pad 16 deletes.
-- Turn the encoder to move the cursor. **K1** chooses a suggested name.
+- The pads are a phone's keypad: **1** **2** **3** on pads 13–15, **4** **5**
+  **6** on pads 9–11, **7** **8** **9** on pads 5–7 and **0** on pad 2. Tap
+  each key once for each letter: **3** **7** **8** **6** types Drum. You do
+  not wait between taps.
+- The word you type is underlined. `1/4` at the right of the name means the
+  first of four choices: the words that the same keys make, then the other
+  letters of the last key. Pad 3 (**›**) shows the next one, pad 1 (**‹**)
+  the one before.
+- If no word fits, only the last letter is underlined. Pad 3 changes that
+  letter to the next one on its key, with the digit last. Any name can be
+  typed this way.
+- **0** types a space and ends the word. **1** has the signs `-` `_` `.` `&`
+  `'` `(` `)`: tap it, then pad 3 for the next sign.
+- Hold a key for its digit. Pad 12 (**123**) switches to digits, one for each
+  tap. Press it again (**ABC**) for letters.
+- Pad 16 deletes a letter. Hold it to delete more, then whole words. Delete
+  back to a word to change it with pads 1 and 3.
+- While a word is underlined, **K1** (**WORD**) chooses from the same words,
+  then from longer words that start with it. At other times **K1**
+  (**SUGGEST**) chooses a ready name, such as the same name with the next
+  number.
+- Melodee keeps the words of the names you save and shows them first the next
+  time. It also finds the words in the names of your project, tracks, scenes,
+  markers and sounds.
+- Turn the encoder to move the cursor.
 - **K2**, or **SHIFT** + encoder, changes the character under the cursor.
 - **ERASE** deletes. **SHIFT** + **ERASE** clears the name.
-- **B2** switches between capitals and lower case.
+- **B2** changes the capitals: **Abc** (a capital at the start of each word),
+  **ABC** or **abc**. The underlined word changes with it.
 - **B3** (**SAVE**) or encoder push saves. **B1** cancels.
 
 ## MPC Sample projects
@@ -109,17 +183,18 @@ factory demos and kits.
 
 Their sheet has Load and Load kit. Load opens a copy. The stock project is
 not changed. **SAVE AS** on the Project page makes a Melodee project
-(`.mldp`) that plays the samples from where they are.
+(`.mldp`) with its own copies of the samples (see [A project's
+samples](#a-projects-samples)).
 
 - Each Drum track becomes a kit track. Each sequence becomes that numbered
-  pattern, with its tempo. A sequence's name becomes its name on
-  **Sequences** (a default name, such as *Sequence 01*, stays blank).
+  clip, with its tempo. A sequence's name becomes the scene's name on
+  **Scenes** (a default name, such as *Sequence 01*, stays blank).
 - The song becomes **Song** (see [Song](song.md)):
   - Each step becomes a clip on each track that has notes in its sequence.
     A track with no notes in that sequence gets no clip there.
   - A clip is as long as the sequence times its repeats. The steps follow
     one another from bar 1.
-  - Each step has a marker with its sequence's name, or **SEQ** and its
+  - Each step has a marker with its sequence's name, or **SCENE** and its
     number.
   - When the sequences have their own tempos, the tempo lane changes the
     tempo where a step's tempo differs from the step before. With one
@@ -134,12 +209,43 @@ not changed. **SAVE AS** on the Project page makes a Melodee project
   group, envelope, loop, Warp, filter, and pads with several layers.
 - Not carried over: Pad FX, insert effects and sends.
 
+## A project's samples
+
+Each save copies the samples the project plays into a folder beside it,
+`<name> Samples`, as the stock app does. The project then plays those
+copies. Moving, renaming or deleting the sample packs on the card does not
+change the project.
+
+- A sample with the name of another one already in the folder is copied as
+  `<name> 2`.
+- A file already copied is copied again only when the file it came from has
+  changed since.
+- A sample no pad uses any more is taken out of the folder at the next save.
+- Instruments (`.sfz`, `.xpm`, `.sf2` and the rest) are not copied. They
+  name other files of their own, so the project plays them from where they
+  are.
+- A sample still being written (a recording or a resample) is copied at the
+  next save.
+- When a sample cannot be copied (the card is full), the message says how
+  many. The project is then saved naming the samples where they are.
+
+The folder goes with the project: **Rename**, **Move** and **Duplicate**
+take it along, and deleting the project deletes it. A folder of that name
+made on a computer is never emptied or deleted.
+
+### Samples moved before
+
+A project saved before it kept copies names its samples where they were.
+When such a project opens and a sample is not there, hdslaveOS looks for
+it as [Moved files](#moved-files) describes, following **SETTINGS** >
+**SEQ** > **Find moved files**. Each found file plays on its pad at once,
+and the next save copies it into the project's folder.
+
 ## A new card
 
-A project plays its samples from where they are on the card. It keeps no
-copies. To move to a new card, copy the folders from the old card to the new
-one with the same names, for example `Melodee/Projects`, `Melodee/Samples`
-and `Melodee/Plugins`. Projects and bank files then find their samples and
+To move to a new card, copy the folders from the old card to the new one
+with the same names, for example `Melodee/Projects`, `Melodee/Samples` and
+`Melodee/Plugins`. Projects and bank files then find their samples and
 plug-ins at the same place on the new card.
 
 ## SD card access
@@ -153,6 +259,11 @@ taking it out.
 3. The card appears on the computer as a drive. Copy your files.
 4. Eject the drive on the computer.
 5. Press **B1** (**EJECT**). Melodee reads the card again.
+
+Melodee closes its own files on the card first, so audio tracks and frozen
+tracks are silent until the card is back. If something else still has a
+file open after 5 seconds, the page says **IN USE**. Press **B1** and try
+again.
 
 ![SD card access](../images/screens/cardaccess.png)
 
@@ -170,8 +281,8 @@ as a network drive. Melodee keeps working and keeps the card.
 4. Open **SD Card**. Copy your files.
 5. Eject **SD Card** on the computer when you are done.
 
-File sharing is on until you turn it off in **SETTINGS** > **AUDIO** >
-**File sharing**. While the computer has **SD Card** open, SD card access
+File sharing is on until you turn it off in **SETTINGS** > **SYSTEM** >
+**FILE SHARING**. While the computer has **SD Card** open, SD card access
 does not start; eject it on the computer first. File sharing needs MPC
 firmware 1.3.0.12; on firmware 1.4 it does not start.
 
@@ -273,7 +384,7 @@ rest stay missing, not searched: **FIND MISSING** searches again.
 - SD card access stops a search; it starts again when you ask.
 - A plug-in that is not found shows **Plug-in missing** and its name, or how
   many when several are missing. A project file that cannot be read shows
-  **Could not open** and its name.
+  **Could not open**.
 
 ## The web page
 

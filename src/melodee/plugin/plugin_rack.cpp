@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/plugin/plugin_kinds.h"
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/plugin/clap_instance.h"
@@ -22,6 +23,7 @@
 #include "melodee/plugin/vst2_instance.h"
 #include "melodee/plugin/xpl_preset.h"
 #include "melodee/shell/file_finder.h"
+#include "melodee/shell/app_profile.h"
 #include <juce_audio_processors_headless/juce_audio_processors_headless.h>
 #include "melodee/plugin/screen_ids.h"
 #include <algorithm>
@@ -36,6 +38,7 @@
 #include <fstream>
 #include <functional>
 #include <system_error>
+#include <utility>
 #include <unistd.h>
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -445,6 +448,19 @@ bool under(const fs::path& folder, const fs::path& inside) {
     return !rel.empty() && *rel.begin() != "..";
 }
 
+// A device's own plug-in folders (plugin/plugin_kinds.h) that are there, {path, name as listed}.
+std::vector<std::pair<std::string, std::string>> device_folders() {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& kind : plugin_kinds()) {
+        if (!kind.folders) continue;
+        for (auto& folder : kind.folders()) {
+            std::error_code e;
+            if (fs::is_directory(folder.first, e)) out.push_back(std::move(folder));
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 // Melodee's transport as a plug-in hears it (plugin/host_time.h): set before each of its processBlocks.
@@ -625,7 +641,9 @@ public:
         const float* r = outs >= 2 ? pointers[1] : pointers[0];
         if (watching) measure(l, r, frames, false);
         float peak = 0; // taken while passing the samples by: avoids walking the output buffer a second time
-        if (add) {
+        if (add && unheard.load(std::memory_order_relaxed)) { // bypassed: it plays on, unheard, so nothing jumps when it is back
+            for (unsigned f = 0; f < frames; ++f) peak = std::max({peak, std::fabs(sane(l[f])), std::fabs(sane(r[f]))});
+        } else if (add) {
             for (unsigned f = 0; f < frames; ++f) {
                 const float sl = sane(l[f]), sr = sane(r[f]);
                 peak = std::max({peak, std::fabs(sl), std::fabs(sr)});
@@ -670,6 +688,7 @@ public:
     uint64_t controls_revision = 0;
     bool qlinks = false;
     std::atomic<bool> transport {true};  // TRANSPORT: it hears Play and Stop (off: always stopped), set by the rack
+    std::atomic<bool> unheard {false};   // an instrument bypassed (set_unheard()): it plays its notes, none heard
     std::atomic<float> load {0};         // share of a block's time
     std::atomic<bool> asleep {false};    // its last render skipped (plugin/idle_gate.h)
     unsigned load_tick = 0;              // renders run, for 1-in-16 load sampling (audio thread)
@@ -745,7 +764,12 @@ private:
     void stamp_clock(unsigned frames) {
         using Head = juce::AudioPlayHead;
         double bar = 4.0 * now.sig_beats / now.sig_unit, bpm = now.bpm > 0 ? now.bpm : 120.0;
-        double bars = std::floor(quarters / bar + 1e-9), seconds = quarters * 60.0 / bpm;
+        // A clip with its own time signature (issue 93) counts its bars from where it took the lead (`bar_from`, in
+        // quarters), after `bars_before` bars of the signature before it; on Song both are 0. Before that place (a
+        // jump back) the bars count from the top, as the engine's own bar lines do.
+        const double from = quarters + 1e-9 >= now.bar_from ? now.bar_from : 0.0;
+        const double before = from > 0 ? double(now.bars_before) : 0.0;
+        double bars = std::floor((quarters - from) / bar + 1e-9), seconds = quarters * 60.0 / bpm;
         Head::PositionInfo p;
         p.setIsPlaying(now.playing);
         p.setIsRecording(false);
@@ -754,8 +778,8 @@ private:
         p.setBpm(bpm);
         p.setTimeSignature(Head::TimeSignature {int(now.sig_beats), int(now.sig_unit)});
         p.setPpqPosition(quarters);
-        p.setPpqPositionOfLastBarStart(bars * bar);
-        p.setBarCount(int64_t(bars));
+        p.setPpqPositionOfLastBarStart(from + bars * bar);
+        p.setBarCount(int64_t(before + bars));
         p.setTimeInSeconds(seconds);
         p.setTimeInSamples(int64_t(std::llround(seconds * plugin_rate)));
         clock.position = p;
@@ -1059,7 +1083,7 @@ void PluginRack::watch_files() {
         if (!watch_look(entry.watch, l.stamp, now)) continue;
         kept_state(entry); // what it is now, as reload() keeps it
         entry.reopen = true; // the next sync() opens it again
-        const std::string said = "Reloaded " + entry.file.name; // (once for tracks that share it)
+        const std::string& said = entry.file.name; // (once for tracks that share it)
         if (std::find(reload_notices.begin(), reload_notices.end(), said) == reload_notices.end())
             reload_notices.push_back(said);
         std::fprintf(stderr, "plugins: %s changed on the card, opened again\n", entry.file.path.c_str());
@@ -1070,6 +1094,12 @@ std::vector<uint8_t> PluginRack::state(unsigned entry) {
     if (entry >= max_plugins) return {};
     std::lock_guard<std::mutex> held(lock);
     return kept_state(entries[entry]);
+}
+
+bool PluginRack::holds(unsigned entry) const {
+    if (entry >= max_plugins) return false;
+    std::lock_guard<std::mutex> held(lock);
+    return !entries[entry].path.empty();
 }
 
 void PluginRack::restore(unsigned entry, std::vector<uint8_t> state) {
@@ -1197,6 +1227,17 @@ void PluginRack::panel(unsigned entry, unsigned row, PluginPanel& out) const {
     if (h->has_screen && h->screen_drawn && in_view) {
         out.screen = true;
         out.screen_keys = uint8_t(h->screen_source ? h->screen_source->screenKeys() : 0u);
+        if (h->screen_source) { // its page's own lights and words (a Schwung module's), for the device's lights and voice
+            ScreenLights lights;
+            if (h->screen_source->screenLights(lights)) {
+                out.page_lit = true;
+                out.page_pads = lights.pads;
+                out.page_knobs = lights.knobs;
+            }
+            std::string said;
+            out.said_serial = h->screen_source->screenSaid(said);
+            std::snprintf(out.said, sizeof out.said, "%s", said.c_str());
+        }
         for (unsigned k = 0; k < 3; ++k) {
             out.params[k] = {};
             out.targets[k] = {out.entry, h->generation, h->screen_controls[k]};
@@ -1336,6 +1377,26 @@ void PluginRack::set_param_index(unsigned entry, uint32_t generation, int index,
     if (index < 0 || index >= params.size()) return;
     params[index]->setValue(std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
     h->note_change();
+}
+
+bool PluginRack::param_values(unsigned entry, std::vector<float>& out) const {
+    out.clear();
+    if (entry >= max_plugins) return false;
+    std::lock_guard<std::mutex> held(lock);
+    const auto& e = entries[entry];
+    if (!e.live || e.status != PluginStatus::Ready) return false;
+    for (auto* p : e.live->instance->getParameters()) out.push_back(p->getValue());
+    return true;
+}
+
+std::string PluginRack::param_text(unsigned entry, int index) const {
+    if (entry >= max_plugins) return {};
+    std::lock_guard<std::mutex> held(lock);
+    const auto& e = entries[entry];
+    if (!e.live || e.status != PluginStatus::Ready) return {};
+    const auto& params = e.live->instance->getParameters();
+    if (index < 0 || index >= params.size()) return {};
+    return params[index]->getText(params[index]->getValue(), 64).trim().toStdString();
 }
 
 uint32_t PluginRack::live_generation(unsigned entry) const {
@@ -1686,7 +1747,9 @@ void PluginRack::list(const std::string& at, const std::string& row, int32_t row
         auto canonical_card = fs::weakly_canonical(card, e), canonical_top = fs::weakly_canonical(top, e),
              canonical_at = fs::weakly_canonical(at.empty() ? top : at, e);
         bool there = fs::exists(canonical_at, e); // deleted from the web page while it was listed
-        v.folder = (there && under(canonical_card, canonical_at) ? canonical_at : canonical_top).string();
+        bool device_folder = false;                // in a device's own plug-in folder (plugin/plugin_kinds.h)
+        for (const auto& [path, name] : device_folders()) device_folder = device_folder || under(fs::weakly_canonical(path, e), canonical_at);
+        v.folder = (there && (under(canonical_card, canonical_at) || device_folder) ? canonical_at : canonical_top).string();
         v.top = v.folder == canonical_card.string();
         v.home = v.folder == canonical_top.string();
         auto here = describe_plugin(v.folder);
@@ -1715,6 +1778,12 @@ void PluginRack::list(const std::string& at, const std::string& row, int32_t row
             bool plugins_here = under(canonical_top, v.folder);
             if (plugins_here) unzip_plugins(v.folder);
             v.files = list_plugins(v.folder, plugins_here);
+            if (v.home) // a device's own plug-in folders (Schwung's modules on the Move), first
+                for (const auto& [path, name] : device_folders()) {
+                    PluginFile f;
+                    f.path = path; f.name = name; f.folder = true;
+                    v.files.insert(v.files.begin(), f);
+                }
             if (v.top) // what starts the app and the base's own files: no plug-ins, and libraries not to open
                 v.files.erase(std::remove_if(v.files.begin(), v.files.end(), [](const PluginFile& f) {
                     auto name = fs::path(f.path).filename().string();
@@ -1868,12 +1937,19 @@ void PluginRack::load(const Job& job) {
     std::error_code missing;
     if (!fs::exists(path, missing)) { fail("Not on the card"); return; }
     if (!file.loadable()) { fail(file.folder ? "Not a plug-in" : file.why); return; }
-    if (!ensure_plugin_support()) { fail("Plug-in support missing"); return; }
+    std::unique_ptr<juce::AudioPluginInstance> device_made; // a device's own kind (plugin/plugin_kinds.h): opened where it is
+    if (file.format == PluginFormat::Device) {
+        const PluginKind* kind = plugin_kind(file.kind);
+        std::string why;
+        if (kind && kind->open) device_made = kind->open(file, job.rate > 0 ? job.rate : 44100.0, int(EngineHost::block), why);
+        if (!device_made) { fail(why.empty() ? "Could not open it" : why); return; }
+    }
+    if (!device_made && !ensure_plugin_support()) { fail("Plug-in support missing"); return; }
     std::string home = use_plugin_home();
     fs::path stage = stage_root() / (stage_tag + "e" + std::to_string(job.entry) + "-" + std::to_string(++stage_count));
     std::string error;
-    if (!stage_copy(file, stage, error)) { std::error_code e; fs::remove_all(stage, e); fail(error); return; }
-    std::string library = staged_library(file, stage);
+    if (!device_made && !stage_copy(file, stage, error)) { std::error_code e; fs::remove_all(stage, e); fail(error); return; }
+    std::string library = device_made ? file.library : staged_library(file, stage);
 
     std::unique_ptr<juce::AudioPluginInstance> instance;
     juce::String why;
@@ -1881,7 +1957,9 @@ void PluginRack::load(const Job& job) {
     double rate = file.fixed_rate ? double(file.fixed_rate) : device_rate; // what the plug-in itself runs at
     int block = int(EngineHost::block);
     bool nam = false;      // Neural Amp Modeler: its folders made (plugin/nam.h); its pages are the library's (page_library.h)
-    if (juce_hosted(file.format)) {
+    if (device_made) {
+        instance = std::move(device_made);
+    } else if (juce_hosted(file.format)) {
         juce::OwnedArray<juce::PluginDescription> types;
         auto host = juce_types(file.format, staged_path(file, stage), types);
         const juce::PluginDescription* chosen = types.isEmpty() ? nullptr : types[0];
@@ -1901,7 +1979,9 @@ void PluginRack::load(const Job& job) {
     } else if (file.format == PluginFormat::Clap) {
         instance = ClapInstance::load(juce::File(library), job.id, rate, block, why);
     } else if (file.format == PluginFormat::Vst2) {
-        instance = Vst2Instance::load(juce::File(library), rate, block, why);
+        auto vst2 = Vst2Instance::load(juce::File(library), rate, block, why);
+        if (vst2 && stock_knob_fx()) vst2->useFxbState(true); // Purist: its state as the stock app's files keep it
+        instance = std::move(vst2);
     } else {
         auto bridged = Vst2BridgeInstance::load(juce::File(library), juce::File(plugin_support_folder() + "/bridge32"), rate, block, why);
         if (bridged) bridged->setProcessTimeout(bridge_block_ms);
@@ -1953,6 +2033,7 @@ void PluginRack::load(const Job& job) {
             handles.push_back(std::move(handle));
             if (entry.live) retiring.push_back(entry.live);
             raw->transport.store(entry.transport, std::memory_order_relaxed); // before the audio thread first runs it
+            raw->unheard.store(entry.unheard, std::memory_order_relaxed);
             raw->program = program_keyed(raw->programs, entry.preset); // its state already plays it: the name only
             entry.live = raw;
             entry.live_own = true;
@@ -2239,7 +2320,7 @@ void PluginRack::restart(PluginHandle* handle) {
         }
         kept_state(entry); // what it is now, as reload() keeps it
         entry.reopen = true; // the next sync() opens it again
-        const std::string said = "Reloaded " + entry.file.name;
+        const std::string& said = entry.file.name;
         if (std::find(reload_notices.begin(), reload_notices.end(), said) == reload_notices.end())
             reload_notices.push_back(said);
         std::fprintf(stderr, "plugins: %s asked to restart, opened again\n", entry.file.name.c_str());
@@ -2268,7 +2349,40 @@ uint8_t PluginRack::screen_keys(unsigned entry) const {
     std::lock_guard<std::mutex> held(lock);
     const auto& e = entries[entry];
     if (!e.live || e.status != PluginStatus::Ready || !e.live->has_screen || !e.live->screen_source) return 0;
-    return uint8_t(e.live->screen_source->screenKeys() & (screen_key_mute | screen_key_erase));
+    return uint8_t(e.live->screen_source->screenKeys() & (screen_key_mute | screen_key_erase | screen_key_back | screen_key_knobs | screen_key_pads));
+}
+
+void PluginRack::set_unheard(unsigned entry, bool on) {
+    if (entry >= max_plugins) return;
+    std::lock_guard<std::mutex> held(lock);
+    entries[entry].unheard = on;
+    if (entries[entry].live) entries[entry].live->unheard.store(on, std::memory_order_relaxed);
+    changed();
+}
+
+bool PluginRack::unheard(unsigned entry) const {
+    if (entry >= max_plugins) return false;
+    std::lock_guard<std::mutex> held(lock);
+    return entries[entry].unheard;
+}
+
+uint32_t PluginRack::take_screens_left() {
+    std::lock_guard<std::mutex> held(screen_lock);
+    return std::exchange(screen_left, 0u);
+}
+
+void PluginRack::take_screen_actions(std::vector<std::pair<unsigned, ScreenAction>>& out) {
+    std::lock_guard<std::mutex> held(screen_lock);
+    for (auto& a : screen_actions) out.push_back(std::move(a));
+    screen_actions.clear();
+}
+
+bool PluginRack::screen_pads(unsigned entry, std::array<uint32_t, 16>& out) const {
+    if (entry >= max_plugins) return false;
+    std::lock_guard<std::mutex> held(lock);
+    const auto& e = entries[entry];
+    if (!e.live || e.status != PluginStatus::Ready || !e.live->waker) return false;
+    return e.live->waker->screenPads(out); // the plug-in's own (a companion screen sets none)
 }
 
 void PluginRack::screen_input(unsigned entry, const ScreenInput& input) {
@@ -2351,8 +2465,8 @@ void PluginRack::screen_run() {
         }
         if (!h || !h->screen_source) { wait = missing; continue; }
         auto* source = h->screen_source;
-        // A companion that crashed, hung or misbehaved (plugin/companion_screen.h): its plug-in's pages again, and the
-        // shell says why once.
+        // A companion that crashed, hung or misbehaved (plugin/companion_screen.h): its plug-in's pages again, the
+        // shell says whose once, the log why.
         auto stopped = [&] {
             if (!h->companion || h->companion->hasScreen()) return false;
             const auto& package = h->companion->package();
@@ -2361,7 +2475,8 @@ void PluginRack::screen_run() {
             if (h->has_screen) {
                 h->has_screen = h->screen_drawn = false;
                 companion_stopped.insert(package.folder);
-                screen_notices.push_back(package.manifest.name + " stopped: " + why);
+                screen_notices.push_back(package.manifest.name);
+                std::fprintf(stderr, "plugins: %s screen stopped: %s\n", package.manifest.name.c_str(), why.c_str());
                 changed();
             }
             return true;
@@ -2376,34 +2491,55 @@ void PluginRack::screen_run() {
             const auto& in = inputs.front().second;
             static_assert(uint32_t(ScreenKey::Mute) == SAMPLE_SCREEN_MUTE && uint32_t(ScreenKey::Erase) == SAMPLE_SCREEN_ERASE
                           && screen_key_mute == SAMPLE_SCREEN_KEY_MUTE && screen_key_erase == SAMPLE_SCREEN_KEY_ERASE);
-            sample_screen_input_t raw {uint32_t(in.key), in.value, in.shift ? 1u : 0u};
             bool used = false;
-            if (!source->screenInput(raw, used)) break; // busy: the next tick
+            if (!source->screenEvent(in, used)) break; // busy: the next tick
+            if ((in.key == ScreenKey::Back && !used) || source->screenLeft()) { // at its top: the shell leaves the page
+                std::lock_guard<std::mutex> held(screen_lock);
+                screen_left |= 1u << view.entry;
+            }
             inputs.pop_front();
             owed = ask_controls = true;
         }
+        auto take_actions = [&] { // what the page asked of the host: the shell's to do (take_screen_actions())
+            ScreenAction action;
+            while (source->screenAction(action)) {
+                std::lock_guard<std::mutex> held(screen_lock);
+                if (screen_actions.size() < 16) screen_actions.emplace_back(view.entry, std::move(action));
+                action = {};
+            }
+        };
+        take_actions();
         if (stopped()) { drawn = nullptr; wait = missing; inputs.clear(); continue; }
         const auto now = Clock::now();
         if (owed && now - last < gap) {
             wait = std::chrono::duration_cast<milliseconds>(gap - (now - last)) + milliseconds(1);
         } else if (owed) {
-            const unsigned height = std::clamp<unsigned>(view.rows, 1, picture_rows_most);
+            uint32_t width = picture_width, height = std::clamp<unsigned>(view.rows, 1, picture_rows_most);
+            source->screenSize(view.area, width, height); // its own size (a Schwung module's), within the most there is
+            width = std::clamp<uint32_t>(width, 1, picture_width);
+            height = std::clamp<uint32_t>(height, 1, picture_rows_most);
             if (whole) std::fill(canvas.begin(), canvas.end(), 0u);
             sample_screen_frame_t frame {};
             frame.pixels = canvas.data();
-            frame.width = picture_width;
+            frame.width = width;
             frame.height = height;
-            frame.stride = picture_width;
+            frame.stride = width;
             frame.area = view.area;
             frame.redraw_all = whole ? 1u : 0u;
             frame.colour = view.colour & 0xffffffu;
             frame.time_ms = uint64_t(std::chrono::duration_cast<milliseconds>(now - start).count());
             frame.playing = view.playing ? 1 : 0;
             frame.shift = view.shift ? 1 : 0;
+            frame.bank = view.bank;
             for (unsigned k = 0; k < 3; ++k) { frame.pots[k] = view.pots[k]; frame.pots_live[k] = view.live[k]; }
             bool changed = false;
             const bool done = source->screenDraw(frame, changed);
             if (stopped()) { drawn = nullptr; wait = missing; continue; }
+            if (done && source->screenLeft()) { // out by itself (Back at its top, seen on this frame)
+                std::lock_guard<std::mutex> held(screen_lock);
+                screen_left |= 1u << view.entry;
+            }
+            if (done) take_actions();
             if (done) {
                 last = now;
                 owed = false;
@@ -2416,9 +2552,9 @@ void PluginRack::screen_run() {
                     picture->entry = uint8_t(view.entry);
                     picture->area = view.area;
                     picture->serial = ++serial;
-                    picture->width = uint16_t(picture_width);
+                    picture->width = uint16_t(width);
                     picture->height = uint16_t(height);
-                    const size_t count = size_t(picture_width) * height;
+                    const size_t count = size_t(width) * height;
                     picture->pixels.resize(count);
                     for (size_t n = 0; n < count; ++n) picture->pixels[n] = canvas[n] | 0xff000000u; // opaque
                     {

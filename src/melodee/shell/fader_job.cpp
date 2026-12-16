@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/fader_job.h"
+#include "melodee/shell/app_profile.h"
+#include "melodee/shell/stock_fader.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/engine/command.h"
 #include "melodee/engine/effect_info.h"
@@ -16,6 +18,28 @@ namespace {
 using Kind = Binding::Kind;
 
 } // namespace
+
+Binding stock_fader_binding(const Track& track, unsigned target) {
+    if (!track.sampled()) return {};
+    Binding b;
+    const auto& pad = track.pads[track.last_pad % sampler_pads]; // an empty pad's too, as the stock app's
+    switch (FaderTarget(target % stock_fader_targets)) {
+    case FaderTarget::PadVolume: b = {Kind::PadLevel, 0, 0, 127, pad.level}; break;
+    case FaderTarget::PadPan: b = {Kind::PadPan, 0, -50, 50, pad.pan}; break;
+    case FaderTarget::PadTune: b = {Kind::PadPitch, 0, -24, 24, pad.pitch}; break;
+    case FaderTarget::PadAttack: b = {Kind::PadAttack, 0, 0, 100, pad.attack}; break;
+    case FaderTarget::PadDecay:
+        b = pad.play == PadPlay::OneShot ? Binding {Kind::PadDecay, 0, 0, 100, pad.decay} : Binding {Kind::PadRelease, 0, 0, 100, pad.release};
+        break;
+    case FaderTarget::PadCutoff: b = {Kind::PadCutoff, 0, 0, 100, pad.cutoff}; break;
+    default: {
+        const auto& p = engine_info(track.engine).params[sampler::Level];
+        b = {Kind::Param, sampler::Level, p.min, p.max, track.params[sampler::Level]};
+        break;
+    }
+    }
+    return stock_steps() ? stock_card(track, b) : b;
+}
 
 Binding fader_target_binding(const Track& track, FaderTarget target) {
     switch (target) { // the mod wheel and the track's mix, on every track
@@ -126,6 +150,15 @@ int fader_reach(const FaderJob& job, int position) {
 FaderJob fader_job(const Project& project, const UiState& ui) {
     const auto& track = project.tracks[ui.track % track_count];
     FaderJob job;
+    if (stock_fader()) { // the stock app's: one target on every page, the selected pad's (shell/stock_fader.h)
+        if (!track.sampled() || !ui.settings.stock_fader_on) return job;
+        const unsigned target = ui.settings.stock_fader_target % stock_fader_targets;
+        job.source = FaderJob::Source::Target;
+        job.binding = stock_fader_binding(track, target);
+        job.pad = target != unsigned(FaderTarget::KitVolume);
+        job.centred = target == unsigned(FaderTarget::PadPan) || target == unsigned(FaderTarget::PadTune);
+        return job;
+    }
     auto page = [&](Binding b) { job.source = FaderJob::Source::Page; job.binding = b; };
     if (ui.settings.fader_lock && ui.page != PageId::Mixer) { // Fader lock: the last pad's volume, or the level with no pads
         if (!track.used()) return job;

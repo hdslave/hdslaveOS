@@ -101,7 +101,7 @@ inline const Lesson& lesson_at(unsigned n) {
     };
     static const Lesson lessons[lesson_count] {
         {"First beat", 2, beat, uint8_t(sizeof(beat) / sizeof(beat[0]))},
-        {"Sequences", 2, sequences, uint8_t(sizeof(sequences) / sizeof(sequences[0]))},
+        {"Scenes", 2, sequences, uint8_t(sizeof(sequences) / sizeof(sequences[0]))},
         {"Mix a track", 2, mix, uint8_t(sizeof(mix) / sizeof(mix[0]))},
         {"Shape a pad", 2, shape, uint8_t(sizeof(shape) / sizeof(shape[0]))},
     };

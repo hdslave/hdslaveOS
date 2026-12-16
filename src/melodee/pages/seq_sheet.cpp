@@ -14,25 +14,12 @@
 #include "melodee/pages/pages.h"
 #include "melodee/shell/sequences.h"
 #include "melodee/ui/widgets.h"
+#include "melodee/shell/pattern_name.h"
+#include "melodee/ui/pad_grid.h"
 #include <cmath>
 
 namespace melodee {
 using namespace ui;
-
-namespace {
-juce::String bars_text(const Snapshot& s, uint32_t length) {
-    unsigned bar = std::max(1u, s.project.bar_ticks()), bars = std::max(1u, unsigned((length + bar - 1) / bar));
-    return juce::String(bars) + (bars == 1 ? " bar" : " bars");
-}
-
-// A label in capitals over a value with a unit beside it: one of the column's three.
-void block(Paint& p, float x, float y, float w, const juce::String& caps, const juce::String& value, const juce::String& unit,
-           juce::Colour value_colour) {
-    p.text(caps, x, y, w, 12, caps_text(colour::mid));
-    float vw = p.text(value, x, y + 13, w, 24, plain(value_colour, type::value, Weight::SemiBold));
-    if (unit.isNotEmpty()) p.text(unit, x + vw + 5, y + 21, w - vw - 5, 14, plain(colour::sec, type::body));
-}
-} // namespace
 
 void draw_seq_sheet(Paint& p, const Snapshot& s) {
     auto c = colour_of(s);
@@ -44,10 +31,10 @@ void draw_seq_sheet(Paint& p, const Snapshot& s) {
     const bool heard = hears_transport(s.project, t); // a pattern without notes can be frozen too (model/print.h)
 
     p.fill(0, zone::soft_y, zone::width, zone::soft_h + zone::header_h + zone::picture_h, colour::bg);
-    soft_keys(p, {{"SEQUENCES", "ROLL", motion_key(s)}, -1, c});
+    soft_keys(p, seq_keys(s, true));
     const bool every = sequences_lit(s.ui); // the pads are sequences: every track
     Header h = header_of(s);
-    // the pads chip names it: PATTERNS, the selected track's (shell/pad_job.h)
+    // the pads chip names it: CLIPS, the selected track's (shell/pad_job.h)
     const bool printing = s.ui.seq_print; // freeze plan F2c: Seq held + Sample Record, the pads freeze or thaw
     const auto& frozen = s.freeze[t];
     h.left.push_back(printing ? chip(Icon::Snow, "PRINT", colour::ice) : bank_pill(s));
@@ -57,9 +44,11 @@ void draw_seq_sheet(Paint& p, const Snapshot& s) {
     // The patterns as the pads sit: pads 13-16 along the top, 1-4 along the bottom.
     constexpr float cell = 31, gap = 3, grid = 4 * cell + 3 * gap;
     float gx = zone::pad, gy = zone::picture_y + (zone::picture_h - grid) / 2;
+    const PadGrid pads {gx, gy, cell, cell, gap, gap};
     for (unsigned k = 0; k < pattern_pads; ++k) {
-        unsigned n = s.ui.pad_pattern(k), row = 3 - k / 4, column = k % 4;
-        float x = gx + column * (cell + gap), y = gy + row * (cell + gap);
+        unsigned n = s.ui.pad_pattern(k);
+        const PadCell at = pads.at(k);
+        const float x = at.x, y = at.y;
         bool notes = s.sketches[t][n].notes, playing = n == live, waiting = int(n) == queued;
         if (every) { // a sequence (model/scene_links.h): the one in hand white, the rest brighter the more tracks play
                      // notes there, plain when it keeps nothing; its chain place as a pattern's
@@ -78,7 +67,7 @@ void draw_seq_sheet(Paint& p, const Snapshot& s) {
             else p.fill(x, y, cell, cell, colour::quiet, 5);
             if (playing && !kept) p.ring(x, y, cell, cell, colour::text, 5, 1.5f); // in hand, keeping nothing
             p.text(juce::String(n + 1), x, y, cell, cell, plain(ink, type::body, Weight::SemiBold), juce::Justification::centred);
-            if (s.project.scenes[n].tempo) p.fill(x + cell - 7, y + 5, 3, 3, playing ? colour::bg : colour::amber, 1.5f); // a tempo of its own
+            if (s.project.scenes[n].tempo) p.fill(x + cell - 7, y + 5, 3, 3, playing ? colour::bg : colour::text, 1.5f); // a tempo of its own
             if (track.chained())
                 for (unsigned k = 0; k < track.chain_count; ++k)
                     if (track.chain[k] == n) {
@@ -96,7 +85,7 @@ void draw_seq_sheet(Paint& p, const Snapshot& s) {
         else if (notes) { p.fill(x, y, cell, cell, sequence_pad(c, 0.22f), 5); text = c; }
         else p.fill(x, y, cell, cell, colour::quiet, 5);
         if (copying) p.ring(x - 1, y - 1, cell + 2, cell + 2, colour::text, 6, 1.5f);
-        p.text(juce::String(n + 1), x, y, cell, cell, plain(text, type::body, Weight::SemiBold), juce::Justification::centred);
+        p.text(juce::String(pattern_cell_name(n)), x, y, cell, cell, plain(text, type::body, Weight::SemiBold), juce::Justification::centred);
         if (ice && frozen.state == FreezeState::Deep && !printing) { // freeze plan F2d
             if (playing) deep_snow(p, x + cell - 12.5f, y + 2.5f, 10, colour::bg, c, 1.3f);
             else icon(p, Icon::DeepSnow, x + cell - 12.5f, y + 2.5f, 10, colour::ice, 1.3f);
@@ -116,45 +105,34 @@ void draw_seq_sheet(Paint& p, const Snapshot& s) {
             const bool counts = s.sketches[t][n].notes || (heard && s.ui.seq_frozen_at(n)); // without notes: once frozen
             with += counts; ice += counts && s.ui.seq_frozen_at(n);
         }
-        block(p, x, y, w, "FROZEN", juce::String(ice), "of " + juce::String(with), colour::ice);
+        fact(p, x, y, w, "FROZEN", juce::String(ice), "of " + juce::String(with), colour::ice);
         float load = s.machine.track_load[t];
         float saved = frozen.frozen() ? (s.live_load[t] > 0 ? std::max(0.0f, s.live_load[t] - load) : -1) : ice ? load : -1; // live: what freezing saves
-        block(p, x, y + 44, w, "CPU", saved < 0 ? juce::String::fromUTF8("\xe2\x80\x94") : juce::String::fromUTF8("\xe2\x88\x92") + juce::String(int(std::lround(saved * 100))),
+        fact(p, x, y + 44, w, "CPU", saved < 0 ? juce::String::fromUTF8("\xe2\x80\x94") : juce::String::fromUTF8("\xe2\x88\x92") + juce::String(int(std::lround(saved * 100))),
               saved < 0 ? juce::String() : juce::String("% of a block"), colour::ice);
         juce::String tempo = juce::String(s.tempo / 10) + "." + juce::String(s.tempo % 10);
-        block(p, x, y + 88, w, "TEMPO", tempo, "BPM", colour::amber);
+        fact(p, x, y + 88, w, "TEMPO", tempo, "BPM", colour::text);
         knob_strip(p, cards_of(s));
         return;
     }
-    // Beside them, the chain: what plays now, what comes next, what follows; the tempo under them.
-    const juce::String word = every ? "SEQ " : "P"; // a sequence's number, or a pattern's
+    // Beside them, the tempo; under it what the cells cannot say: the track off in the sequence in hand, a track on a
+    // pattern of its own. What plays, what waits and the chain's order are the cells' (lit, blinking, the corner
+    // numbers); the pattern in hand's length is K1's card.
     const unsigned hand = s.project.scene % pattern_count;
-    if (every) block(p, x, y, w, "NOW", word + juce::String(hand + 1), juce::String(), colour::text);
-    else if (track.off) block(p, x, y, w, "NOW", "OFF", "SEQ " + juce::String(hand + 1), c); // off in the sequence in hand
-    else block(p, x, y, w, "NOW", word + juce::String(live + 1), bars_text(s, s.sketches[t][live].length), c);
-    auto dash = juce::String::fromUTF8("\xe2\x80\x94");
-    int next = every ? -1 : queued, after = -1;
-    if (track.chained()) { next = track.chain_ahead(1); after = track.chain_ahead(2); }
-    auto row = [&](float ry, const char* caps, int pattern, const juce::String& sub) {
-        p.text(caps, x, ry, 48, 18, caps_text(colour::mid));
-        auto value = pattern >= 0 ? word + juce::String(pattern + 1) : dash;
-        auto style = plain(pattern >= 0 ? (every ? colour::text : c) : colour::dim, type::list, Weight::SemiBold);
-        float vw = p.text(value, x + 48, ry, w - 48, 18, style);
-        if (sub.isNotEmpty() && pattern >= 0) p.text(sub, x + 52 + vw, ry + 2, w - 56 - vw, 14, p.fit(sub, plain(colour::sec, type::small), w - 56 - vw, type::floor));
-    };
-    row(y + 42, "NEXT", next, track.chained() ? juce::String("at its end") : juce::String("next bar"));
+    juce::String tempo = juce::String(s.tempo / 10) + "." + juce::String(s.tempo % 10);
+    fact(p, x, y, w, s.project.seq_tempo ? juce::String(pattern_name(s.ui.lead_pattern)) + " TEMPO" : juce::String("TEMPO"),
+         tempo, s.ui.bpm_tenths ? "BPM, by 0.1" : "BPM", colour::text); // amber is for waiting
+    if (!every && track.off) // off in the sequence in hand (Sequences Off: none to name)
+        fact(p, x, y + 44, w, "NOW", "OFF", sequences_on(s.ui) ? "SCENE " + juce::String(hand + 1) : juce::String(), c);
     int own = -1;
     unsigned owns = every && !track.chained() ? own_patterns(s.project, s.ui, own) : 0;
     if (owns) { // a track off the sequence, on a pattern of its own (made on the Patterns page): its number and its pattern
-        p.text("OWN", x, y + 64, 48, 18, caps_text(colour::mid));
+        p.text("OWN", x, y + 46, 48, 18, caps_text(colour::mid));
         juce::String number = "T" + juce::String(own + 1);
-        float tw = p.text(number, x + 48, y + 64, 40, 18, plain(track_colour(unsigned(own)), type::list, Weight::SemiBold));
-        juce::String rest = "P" + juce::String(s.project.tracks[size_t(own)].pattern % pattern_count + 1) + (owns > 1 ? "  +" + juce::String(owns - 1) : juce::String());
-        p.text(rest, x + 53 + tw, y + 66, w - 53 - tw, 14, p.fit(rest, plain(colour::sec, type::small, Weight::Medium), w - 53 - tw, type::floor));
-    } else row(y + 64, "AFTER", after, track.chain_count > 3 ? "+" + juce::String(track.chain_count - 3) : juce::String());
-    juce::String tempo = juce::String(s.tempo / 10) + "." + juce::String(s.tempo % 10);
-    block(p, x, y + 90, w, s.project.seq_tempo ? "P" + juce::String(s.ui.lead_pattern % pattern_count + 1) + " TEMPO" : juce::String("TEMPO"),
-          tempo, s.ui.bpm_tenths ? "BPM, by 0.1" : "BPM", colour::amber);
+        float tw = p.text(number, x + 48, y + 46, 40, 18, plain(track_colour(unsigned(own)), type::list, Weight::SemiBold));
+        juce::String rest = juce::String(pattern_name(s.project.tracks[size_t(own)].pattern)) + (owns > 1 ? "  +" + juce::String(owns - 1) : juce::String());
+        p.text(rest, x + 53 + tw, y + 48, w - 53 - tw, 14, p.fit(rest, plain(colour::sec, type::small, Weight::Medium), w - 53 - tw, type::floor));
+    }
 
     knob_strip(p, cards_of(s)); // K1-K3: the pattern's (shell/bindings.cpp)
 }

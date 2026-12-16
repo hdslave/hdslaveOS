@@ -59,19 +59,25 @@ The track's level, pan and sends are on the [mixer](mixer-and-effects.md#the-mix
 1/64T), **K3** octaves (1–4). **SHIFT** + **K1** gate, **SHIFT** + **K2**
 turns the arpeggiator on or off, **SHIFT** + **K3** hold. The arpeggiator is separate from
 **NOTE REPEAT**: Note Repeat plays every pad held together on each step.
+The light on the page's key is lit while the arpeggiator is on.
 
 ![ARP](../images/screens/stagearp.png)
 
 **CHORD**: one pad plays a chord from the scale. **K1** type (Triad, Dia 7,
 Sus2, Sus4, Power, Dia 9), **K2** voicing (Close, Open, Drop 2, Spread),
 **K3** inversion. **SHIFT** + **K1** turns chords on or off. **SHIFT** +
-**K3** hold.
+**K3** hold. The light on the page's key is lit while chords are on.
 
 ![CHORD](../images/screens/stagechord.png)
 
-**FX**: the track's effect chain. The cards edit the selected slot. Push the
-encoder for the next slot. After the last effect comes the **+**: push there
-to open the effect picker and add one at the end.
+**FX**: the track's effect chain. **K1**–**K3** set the effect in view; hold
+**SHIFT** for its second row. **−** / **+** move to the effect before or after it and to the **+**. Push the
+encoder on an effect to edit it on the track's chain page (every row, and a
+plug-in's own screen); **SAMPLE** comes back to Stage. Push it on the **+**
+to open the effect picker: once you add an effect, or press **B1**
+(**BACK**), you come back to Stage. Tap **MUTE** to turn the effect off or
+on and **ERASE** to remove it; **SHIFT** + **ERASE** copies it. These are
+the mixer's FX keys (see [FX](mixer-and-effects.md#fx)).
 
 ## Keygroup tracks
 
@@ -81,7 +87,7 @@ a single sample. Its pads play notes, as on a plug-in track.
 
 To make one: select an empty track, turn to **Keygroup** and push the
 encoder. Pick the instrument or sample in the browser. **SAMPLE SELECT** on
-the track opens the browser again to change it. **B3** (**PREVIEW**) plays
+the track opens the browser again to change it. **B2** (**PREVIEW**) plays
 each sample, program or instrument when you move to it, as on a kit. The
 fader sets the preview level. Melodee keeps both when you restart.
 
@@ -93,7 +99,10 @@ fader sets the preview level. Melodee keeps both when you restart.
 
 ![ZONES on a keygroup track](../images/screens/keygroupzones.png)
 
-**TUNE** moves every note.
+**TUNE** moves every note. **AMP ENV** and **FILT ENV** have a kit pad's
+**SHIFT** row: **SHIFT** + **K1** sustain, **SHIFT** + **K2** decay from the
+start or the end, **SHIFT** + **K3** the release (the decay in Note On
+mode).
 
 The fader starts on the sound's volume and can take pitch bend. A MIDI
 keyboard's pitch wheel and sustain pedal play it too.
@@ -165,7 +174,7 @@ When it is done, the program is in **Melodee/Samples/Keygroups/<name>/**:
   keygroup track in Melodee have all of them.
 
 The first empty track becomes a keygroup track with the plug-in track's
-patterns, Song clips, mix and pitch bend. With **TAP** at Pre FX it also
+clips, Song clips, mix and pitch bend. With **TAP** at Pre FX it also
 gets the plug-in track's effects (not plug-in effects); at Post FX the
 effects are in the samples. The plug-in track stays as it was. **SHIFT** + **−** undoes the new
 track; the files stay on the card.
@@ -237,7 +246,7 @@ plays for its hold and its release.
 2. Select the MIDI track and play the pads to check that the instrument
    answers.
 3. Press **SHIFT** + **Pad 11** (Resample).
-4. On the **SOUND** row, set **INPUT** (**K1**) to the input the instrument
+4. On the **SOUND** row, set **SOURCE** (**K1**) to the input the instrument
    is on: Rear, Rear L, Rear R, Mic or USB. It starts at Rear.
 5. Play a pad and watch the **IN** meter. Amber is close to clipping: turn
    the instrument down.
@@ -251,12 +260,12 @@ one short note to measure how long the instrument takes to answer. The check
 listening to the input again. Each sample starts where its sound starts.
 
 - Do not play the instrument while it samples. Pressing **PLAY** stops it.
-- **INPUT** is the track's own audio input (the **AUDIO** page in Edit; see
+- **SOURCE** is the track's own audio input (the **AUDIO** page in Edit; see
   [Hear the instrument through the track](#hear-the-instrument-through-the-track)),
   so you hear the instrument through the track. Input Config's source is not
   used and does not change; its gain applies.
-- **No sound at the input**: check the cables, the MIDI channel and
-  **INPUT**.
+- **No sound at the input** (**NO SOURCE** when none is set): check the
+  cables, the MIDI channel and **SOURCE**.
 - **The input is not quiet**: something is sounding or humming at the input
   before the first note.
 - **G#3 clips** (the key named): the instrument reached full scale on that
@@ -266,7 +275,7 @@ listening to the input again. Each sample starts where its sound starts.
   with the key it stopped on in amber on the keys, until you press
   **SAMPLE** again.
 - The program goes on the first empty track as a keygroup track with the
-  MIDI track's patterns, Song clips and mix. The MIDI track stays as it was.
+  MIDI track's clips, Song clips and mix. The MIDI track stays as it was.
 
 ## Keys
 
@@ -278,7 +287,9 @@ the scale and **K3** the pad layout.
 ![Keys](../images/screens/keys.png)
 
 - **K1**: root. **K2**: scale. **K3**: layout (Scale, Chromatic, Chords,
-  16 Levels, Drums or Prog). Drums lays the pads out as a kit's; see
+  16 Levels, Drums or Prog). Chromatic plays every semitone from the root,
+  so it has no **K2**. Drums lays the pads out as a kit's, with **K3**
+  alone; see
   [Drum machine plug-ins](plug-ins.md#drum-machine-plug-ins). Prog plays
   chord progressions; see [Chord progressions](#chord-progressions).
 - **−** / **+**: octave.
@@ -347,7 +358,7 @@ The project keeps the progression of each track, its key and its voicing.
 
 ## MIDI tracks
 
-A MIDI track sends its pads, patterns and arpeggiator to an external
+A MIDI track sends its pads, clips and arpeggiator to an external
 instrument on its own port and channel.
 
 To make one: select an empty track, turn to **MIDI** and push the encoder.
@@ -365,7 +376,9 @@ USB device by name), **K2** channel. The picture shows the notes going out.
 ![DEVICE](../images/screens/stagemidi.png)
 
 **PROGRAM**: bank MSB, bank LSB and program number. Melodee sends them
-when they change and when the track loads. **Off** sends none.
+when they change and when the track loads. **Off** sends none. The picture
+shows the 128 programs, sixteen a row, with the one sent lit; the cards say
+the numbers.
 
 **EDIT** (**B3**): every page of the MIDI track (see
 [Edit pages on a MIDI track](#edit-pages-on-a-midi-track)). Press **SAMPLE**
@@ -373,7 +386,8 @@ to go back to Stage.
 
 **CC**: three MIDI CCs on **K1**–**K3**. **SHIFT** + knob sets what the
 knob sends: a CC number, a 14-bit CC, pitch bend, channel pressure or an
-NRPN. Knob moves record as Motion.
+NRPN. Knob moves record as Motion. Each controller shows its General MIDI
+name over a bar of its level; the cards say the numbers.
 
 ![CC](../images/screens/stagemidicc.png)
 
@@ -391,12 +405,12 @@ change rows.
 
 | Page | K1 | K2 | K3 |
 | --- | --- | --- | --- |
-| **DEVICE** | **PORT** | **CHANNEL** | **DELAY**: −50 to +50 ms. − sends the pattern's notes that much early, for an instrument heard late (one on a computer: about −12 ms); + later. What you play goes out at once, later only by a + delay |
-| **PROGRAM** | **BANK MSB** | **BANK LSB** | **PROGRAM**. Second row: this pattern's own program, sent when the pattern starts |
+| **DEVICE** | **PORT** | **CHANNEL** | **DELAY**: −50 to +50 ms. − sends the clip's notes that much early, for an instrument heard late (one on a computer: about −12 ms); + later. What you play goes out at once, later only by a + delay |
+| **PROGRAM** | **BANK MSB** | **BANK LSB** | **PROGRAM**. Second row: this clip's own program, sent when the clip starts |
 | **SLOTS 1**–**8** | Three knobs a page, 24 in all. Second row: what each sends (CC, 14-bit CC, pitch bend, channel pressure or NRPN). | | |
 | **PADS** | **LAYOUT**, as on Keys | **NOTE**: on Drums, the note of the last pad played, with its General MIDI drum name | |
 | **EXPRESS** | **BEND** | **PRESSURE**: how pad pressure goes out (Poly, Channel or Off) | |
-| **AUDIO** | **INPUT** | **MONITOR** | **LEVEL** |
+| **AUDIO** | **SOURCE** | **MONITOR** | **LEVEL** |
 | **SYSEX** | **FILE**: a `.syx` file in `Melodee/SysEx` on the card | **ON LOAD**: send it when the project loads | Push the encoder to send it now |
 
 The first three slots are the **CC** page's knobs on Stage.
@@ -411,12 +425,13 @@ as any other track's sound does.
    USB).
 2. Select the MIDI track and press **B3** (**EDIT**) on Stage.
 3. Press **B2** (**MAP**), turn to **Audio** and push the encoder.
-4. Turn **K1** (**INPUT**) to the input the instrument is on.
+4. Turn **K1** (**SOURCE**) to the input the instrument is on, as Record's
+   and an audio track's **SOURCE**.
 5. Play the pads. The instrument plays through the track.
 
 | Control | Action |
 | --- | --- |
-| **K1** (**INPUT**) | None, Rear L, Rear R, Rear, Mic or USB. |
+| **K1** (**SOURCE**) | None, Rear L, Rear R, Rear, Mic or USB. |
 | **K2** (**MONITOR**) | On: the input plays through the track. Off: the track is silent. |
 | **K3** (**LEVEL**) | The input's level in the track. |
 

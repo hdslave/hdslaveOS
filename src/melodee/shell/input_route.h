@@ -13,7 +13,7 @@ struct Hardware;
 // The hardware behind Input Config's source (parity phase 6), and the
 // Looper's loops that take a hardware input of their own, on the service
 // thread: the ADC route (the mic or the rear line inputs, never both; a loop's
-// pick wins over Input Config's), USB-C audio from a computer (opened only
+// pick wins over Input Config's), USB-C audio from a computer or, while the port is a USB host, from the audio device on it (opened only
 // while a USB source is chosen, by Input Config or a loop; nothing streams
 // until the computer plays) and the built-in
 // speaker, which plays while neither headphones nor line out is plugged in
@@ -47,8 +47,14 @@ public:
     void want(InputSource source, bool mute_speaker, unsigned loops = 0) {
         wanted.store(uint16_t(unsigned(source) | (mute_speaker ? 0x80u : 0u) | (loops & 7u) << 8), std::memory_order_relaxed);
     }
-    // Service thread, every pass (and on a jack change): routes, USB-C, the speaker.
-    void service(Hardware& hardware, bool plugged);
+    // Service thread, every pass (and on a jack change): routes, USB-C, the speaker. `host_target`: while the USB-C port
+    // is a USB host, the audio device a USB source reads ("host:<card id>", base drivers/usb_audio.h) instead of a
+    // computer; empty otherwise.
+    void service(Hardware& hardware, bool plugged, const std::string& host_target = {});
+    // Any thread: the USB DEVICE page's IN GAIN, on what a device on the port sends (not a computer's).
+    void set_host_gain(float gain) { host_gain.store(gain, std::memory_order_relaxed); }
+    // Screen thread: the loudest sample from a device on the port since the last call (after IN GAIN).
+    float take_host_peak() { return host_peak.exchange(0, std::memory_order_relaxed); }
     // Audio thread: this block from USB-C (interleaved stereo, `frames` <= 128),
     // or nullptr while no USB source is chosen.
     const float* usb_block(unsigned frames);
@@ -66,6 +72,7 @@ public:
     bool speaker_quieted() const { return quieted.load(std::memory_order_relaxed); } // by the monitored mic
     bool jack_out() const { return plugged_now.load(std::memory_order_relaxed); }   // headphones or line out in
     UsbStreamState usb_state() const { return usb.state(); }
+    unsigned usb_rate() const { return usb.rate(); }
     std::string usb_json() const { return usb.json(); } // USB-C in's counters: locked or trimmed, pitch, fill
 
 private:
@@ -73,7 +80,10 @@ private:
     std::atomic<uint16_t> wanted {uint16_t(InputSource::Rear)};
     std::atomic<bool> usb_live {false}, quieted {false}, plugged_now {false};
     std::atomic<int> speaker {-1}; // as last set: 1 on, 0 off, -1 not touched
-    int routed = -1;               // the InputSource and loop needs routed, -1 none yet
+    int routed = -1;               // the InputSource, loop needs and port role routed, -1 none yet
+    std::string usb_target;        // what `usb` was started on: "auto" (a computer) or "host:<id>" (a device on the port)
+    std::atomic<bool> host_live {false};
+    std::atomic<float> host_gain {1.0f}, host_peak {0.0f};
     float block[2 * 128] {};
     std::atomic<int64_t> sent_ns {0};
     std::atomic<unsigned> rate_now {48000};

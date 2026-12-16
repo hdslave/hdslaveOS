@@ -238,7 +238,7 @@ intptr_t Vst2Instance::hostCallback (vst2::Effect* effect, int32_t opcode, int32
         case vst2::host::canDo:
         {
             const char* asked = (const char*) ptr;
-            if (sample_host::vst2_host_can_do (asked, true) == 1)
+            if (sample_host::vst2_host_can_do (asked, true, true) == 1)
                 return 1;
             for (const char* yes : { "sendVstEvents", "sendVstMidiEvent", "sendVstTimeInfo", "receiveVstEvents", "receiveVstMidiEvent",
                                      legacy_screen::vst2_can_do, legacy_screen::vst2_keys_can_do })
@@ -247,6 +247,10 @@ intptr_t Vst2Instance::hostCallback (vst2::Effect* effect, int32_t opcode, int32
             return 0;
         }
         case vst2::host::vendorSpecific: // its own screen: a draw asked for, and maybe a block run; the keys it takes (any thread)
+            if (sample_host::vst2_host_vendor (index) == sample_host::Vst2ScreenCall::Pads && self != nullptr) { // issue 99
+                self->pads.set (static_cast<const uint32_t*> (ptr));
+                return 1;
+            }
             if ((sample_host::vst2_host_vendor (index) == sample_host::Vst2ScreenCall::Keys || index == legacy_screen::vst2_keys) && self != nullptr) {
                 self->keys.store (uint32_t (value), std::memory_order_release);
                 return 1;
@@ -399,6 +403,8 @@ const String Vst2Instance::getProgramName (int index)
 // plug-in's own chunk or every parameter's value as floats.
 void Vst2Instance::getStateInformation (MemoryBlock& state)
 {
+    if (fxbState)
+        return writeFxb (state);
     state.reset();
     state.append (vst2::state::tag, sizeof (vst2::state::tag));
     if ((effect->flags & vst2::flag::programChunks) != 0)
@@ -420,6 +426,8 @@ void Vst2Instance::getStateInformation (MemoryBlock& state)
 
 void Vst2Instance::setStateInformation (const void* data, int size)
 {
+    if (size >= 28 && std::memcmp (data, "CcnK", 4) == 0)
+        return readFxb (static_cast<const uint8*> (data), (size_t) size);
     if (size < 5 || std::memcmp (data, vst2::state::tag, sizeof (vst2::state::tag)) != 0)
         return;
     const auto* bytes = static_cast<const uint8*> (data);
@@ -439,6 +447,153 @@ void Vst2Instance::setStateInformation (const void* data, int size)
         std::memcpy (&value, body + i * (int) sizeof (float), sizeof (value));
         effect->setParameter (effect, i, value);
     }
+}
+
+// JUCE's fxb, big-endian: a header of 'CcnK', a size (0), the kind, the format's version (1), the plug-in's id and
+// version and its program count, 128 bytes kept free; then each program ('CcnK', 0, 'FxCk', 1, id, version, the
+// parameter count, its name in 28 bytes, the values), or for a plug-in that keeps a chunk the bank's chunk with its size.
+// The program in use is written as it is now and the others as switching to each gives them, the program in use then
+// set again with its values as they were.
+namespace
+{
+    void putWord (MemoryBlock& out, uint32 word)
+    {
+        const uint8 bytes[4] { uint8 (word >> 24), uint8 (word >> 16), uint8 (word >> 8), uint8 (word) };
+        out.append (bytes, 4);
+    }
+    void putTag (MemoryBlock& out, const char* tag) { out.append (tag, 4); }
+    uint32 wordAt (const uint8* data, size_t at)
+    {
+        return (uint32) data[at] << 24 | (uint32) data[at + 1] << 16 | (uint32) data[at + 2] << 8 | data[at + 3];
+    }
+}
+
+void Vst2Instance::writeFxb (MemoryBlock& out)
+{
+    out.reset();
+    const bool chunk = (effect->flags & vst2::flag::programChunks) != 0;
+    // A plug-in with no programs is written as one (JUCE wrote it with none, and so no values).
+    const int programs = std::max (1, effect->numPrograms);
+    putTag (out, "CcnK");
+    putWord (out, 0);
+    putTag (out, chunk ? "FBCh" : "FxBk");
+    putWord (out, 1);
+    putWord (out, (uint32) effect->uniqueId);
+    putWord (out, (uint32) effect->version);
+    putWord (out, (uint32) programs);
+    const char future[128] {};
+    out.append (future, sizeof (future));
+    if (chunk)
+    {
+        void* data = nullptr;
+        const auto size = dispatch (vst2::op::getChunk, 0, 0, &data);
+        putWord (out, (uint32) (data != nullptr && size > 0 ? size : 0));
+        if (data != nullptr && size > 0)
+            out.append (data, (size_t) size);
+        return;
+    }
+    const int params = std::max (0, effect->numParams);
+    auto values = [&] { std::vector<float> v ((size_t) params); for (int i = 0; i < params; ++i) v[(size_t) i] = effect->getParameter (effect, i); return v; };
+    auto program = [&] (const std::vector<float>& v) {
+        MemoryBlock block;
+        putTag (block, "CcnK");
+        putWord (block, 0);
+        putTag (block, "FxCk");
+        putWord (block, 1);
+        putWord (block, (uint32) effect->uniqueId);
+        putWord (block, (uint32) effect->version);
+        putWord (block, (uint32) params);
+        char name[28] {};
+        char text[256] {};
+        dispatch (vst2::op::getProgramName, 0, 0, text);
+        String::fromUTF8 (text).copyToUTF8 (name, sizeof (name) - 1);
+        block.append (name, sizeof (name));
+        for (float f : v)
+        {
+            uint32 bits;
+            std::memcpy (&bits, &f, 4);
+            putWord (block, bits);
+        }
+        return block;
+    };
+    std::vector<MemoryBlock> blocks ((size_t) programs);
+    const auto now = values();
+    const int current = (int) dispatch (vst2::op::getProgram);
+    if (current >= 0 && current < programs)
+        blocks[(size_t) current] = program (now);
+    for (int i = 0; i < programs; ++i)
+    {
+        if (i == current)
+            continue;
+        dispatch (vst2::op::setProgram, 0, i);
+        blocks[(size_t) i] = program (values());
+    }
+    if (programs > 1 || current != 0)
+    {
+        dispatch (vst2::op::setProgram, 0, current);
+        for (int i = 0; i < params; ++i)
+            effect->setParameter (effect, i, now[(size_t) i]);
+    }
+    for (const auto& block : blocks)
+        out.append (block.getData(), block.getSize());
+}
+
+bool Vst2Instance::readFxbProgram (const uint8* data, size_t size, size_t at)
+{
+    if (at + 56 > size || std::memcmp (data + at, "CcnK", 4) != 0 || std::memcmp (data + at + 8, "FxCk", 4) != 0)
+        return false;
+    const size_t count = std::min<size_t> (wordAt (data, at + 24), (size - at - 56) / 4);
+    if (effect->numPrograms > 0)
+    {
+        char name[29] {};
+        std::memcpy (name, data + at + 28, 28);
+        dispatch (vst2::op::setProgramName, 0, 0, name);
+    }
+    for (size_t i = 0; i < count && i < (size_t) std::max (0, effect->numParams); ++i)
+    {
+        const uint32 bits = wordAt (data, at + 56 + 4 * i);
+        float value;
+        std::memcpy (&value, &bits, 4);
+        effect->setParameter (effect, (int32_t) i, value);
+    }
+    return true;
+}
+
+void Vst2Instance::readFxb (const uint8* data, size_t size)
+{
+    if (std::memcmp (data + 8, "FxCk", 4) == 0)
+    {
+        readFxbProgram (data, size, 0);
+        return;
+    }
+    if (std::memcmp (data + 8, "FBCh", 4) == 0 || std::memcmp (data + 8, "FPCh", 4) == 0)
+    {
+        const bool bank = data[10] == 'C';
+        const size_t at = bank ? 156 : 56; // the chunk's size: after the bank's free bytes, or the program's name
+        if (at + 4 > size)
+            return;
+        const size_t length = std::min<size_t> (wordAt (data, at), size - at - 4);
+        dispatch (vst2::op::setChunk, bank ? 0 : 1, (intptr_t) length, const_cast<uint8*> (data + at + 4));
+        return;
+    }
+    if (std::memcmp (data + 8, "FxBk", 4) != 0 || size < 156 + 56)
+        return;
+    const int programs = (int) wordAt (data, 24);
+    const size_t length = 56 + (size_t) wordAt (data, 156 + 24) * 4;
+    const int current = (int) dispatch (vst2::op::getProgram);
+    for (int i = 0; i < programs; ++i)
+    {
+        if (i == current)
+            continue;
+        if (156 + (size_t) i * length >= size)
+            return;
+        dispatch (vst2::op::setProgram, 0, i);
+        readFxbProgram (data, size, 156 + (size_t) i * length);
+    }
+    if (programs > 1)
+        dispatch (vst2::op::setProgram, 0, current);
+    if (current >= 0 && current < std::max (programs, 1))
+        readFxbProgram (data, size, 156 + (size_t) current * length);
 }
 
 } // namespace melodee

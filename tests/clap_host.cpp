@@ -366,6 +366,9 @@ int main(int argc, char** argv) {
         auto* level = param(*sine, "Level");
         sine->setCurrentProgram(2);
         CHECK(sine->getCurrentProgram() == 2 && level && std::abs(level->getValue() - 0.9f) < 1e-4f);
+        sine->idle(); // the preset named Wave and asked a rescan of INFO (issue 138): the new name, the pages again
+        CHECK(param(*sine, "Wave Bright") != nullptr && param(*sine, "Wave") == nullptr && sine->remotePagesChanged());
+        sine->remotePages();
         sine->setCurrentProgram(0); // one of a file of several, by its key
         CHECK(sine->getCurrentProgram() == 0 && level && std::abs(level->getValue() - 0.75f) < 1e-4f);
 

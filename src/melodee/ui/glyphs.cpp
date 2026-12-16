@@ -155,6 +155,9 @@ Shape make(Icon icon) {
     case Icon::PlayBack: f = "M17 4 L4 12 L17 20 Z"; break;
     case Icon::Dice: s = box(4, 4, 16, 16, 4); f = circle(9, 9, 1.7f) + circle(15, 15, 1.7f); break;
     case Icon::Sound: s = "M4 10 V14 M8 6 V18 M12 8.5 V15.5 M16 4 V20 M20 10 V14"; break;
+    case Icon::Ban: s = circle(12, 12, 9) + "M5.6 5.6 L18.4 18.4"; break; // not now: a ring struck through
+    case Icon::Redo: s = "M16 4 L21 9 L16 14 M21 9 H9 A5 5 0 0 0 9 19 H13"; break; // Undo turned round
+    case Icon::Progress: s = circle(12, 12, 9); f = "M12 12 V5.5 A6.5 6.5 0 0 1 18.5 12 Z"; break; // a job: a ring with a quarter filled
     case Icon::Snow: // six arms of 9.6 from the middle, each with two barbs at 0.62 of its length
         for (int k = 0; k < 6; ++k) {
             float a = -juce::MathConstants<float>::halfPi + k * juce::MathConstants<float>::pi / 3;

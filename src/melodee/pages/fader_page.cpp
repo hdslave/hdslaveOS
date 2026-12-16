@@ -6,7 +6,8 @@
 // of the track's, not just eight; without PIN it follows the pot turned
 // last. The wheel (or Minus / Plus) walks the stock targets instead: the
 // MPC's eight (Pad Volume, Pan, Tune, Attack, Decay / Release, Cutoff, Kit
-// Volume, Mod Wheel; a synth has the mod wheel alone), Pitch Bend on a
+// Volume, Mod Wheel; worded Pad Level and Kit Level here as Melodee's cards,
+// the stock profile's own names in shell/stock_fader.h; a synth has the mod wheel alone), Pitch Bend on a
 // plug-in or MIDI track, then the track's Level, Pan and Sends A-D on every
 // track (model/fader.h fader_order), and a pot turned after takes over
 // again. B1 LOCK (Settings::fader_lock, for every track): the last pad's

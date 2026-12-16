@@ -6,6 +6,8 @@
 // mixdown into a WAV file). The audio thread only fills the rings; every
 // allocation and file write is here.
 #include "melodee/engine/engine_host.h"
+#include "melodee/shell/app_profile.h"
+#include "melodee/shell/notice.h"
 #include "melodee/shell/sample_library.h"
 #include "melodee/shell/sample_memory.h"
 #include <algorithm>
@@ -14,6 +16,11 @@
 
 namespace melodee {
 namespace fs = std::filesystem;
+namespace {
+// A render's end as the profile says it (finish() texts reach Context::files_landed's notice): the stock app's
+// "Mixdown: ..." under the stock profile (stock_notices), else Melodee's one to three words.
+const char* said(const char* stock, const char* words) { return stock_notices() ? stock : words; }
+} // namespace
 
 std::string SampleLibrary::card() const { std::lock_guard<std::mutex> guard(lock); return card_top; }
 
@@ -27,14 +34,14 @@ void SampleLibrary::save_recall(const RecallJob& job) {
     const auto& ring = host.recall();
     const unsigned rate = ring.rate();
     uint32_t frames = ring.filled();
-    if (frames < rate / 100) { finish("Audio Recall: nothing yet", slot); return; }
-    if (!memory_for(uint64_t(frames) * 2 * sizeof(float))) { finish("Audio Recall: not enough memory", slot); return; }
+    if (frames < rate / 100) { finish("Nothing to recall", slot); return; }
+    if (!memory_for(uint64_t(frames) * 2 * sizeof(float))) { finish("Memory full", slot); return; }
     auto data = std::make_unique<SampleData>();
     data->left.resize(frames); data->right.resize(frames);
-    if (!ring.copy_last(frames, data->left.data(), data->right.data())) { finish("Audio Recall: try again", slot); return; }
+    if (!ring.copy_last(frames, data->left.data(), data->right.data())) { finish("Recall failed", slot); return; }
     uint32_t first = 0, end = frames;
     if (!recall_bounds(data->left.data(), data->right.data(), frames, rate, job.options, first, end)) {
-        finish("Audio Recall: only silence", slot);
+        finish("Only silence", slot);
         return;
     }
     data->left.erase(data->left.begin() + end, data->left.end());
@@ -55,7 +62,7 @@ void SampleLibrary::keep_recall() {
     const uint64_t bytes = ring.wants(seconds);
     if (!bytes) { recall_refused = 0; return; }
     if (recall_refused == seconds) return;
-    if (!memory_for(bytes)) { recall_refused = seconds; finish("Recall length: not enough memory"); return; }
+    if (!memory_for(bytes)) { recall_refused = seconds; finish("Memory full"); return; } // for that Recall length
     ring.make(seconds); // false while the last one is still on its way: made on a later pass
 }
 
@@ -92,7 +99,7 @@ void SampleLibrary::drain_render() {
                 if (render_path.empty() || !stems_ring || !open_stems(folder)) {
                     render_path.clear();
                     stems_done_.store(-1, std::memory_order_release);
-                    finish(top.empty() ? "Mixdown: no card" : "Mixdown: cannot write");
+                    finish(top.empty() ? said("Mixdown: no card", "No card") : said("Mixdown: cannot write", "Write failed"));
                 }
             } else if (render_job.to_file && render_job.path[0]) { // an app's own file (the stock app's Export): replaced
                 std::error_code error;
@@ -110,7 +117,7 @@ void SampleLibrary::drain_render() {
                     fs::remove(render_path, error);
                     render_path.clear();
                     render_file.set_dither(true);
-                    finish("Mixdown: cannot write");
+                    finish(said("Mixdown: cannot write", "Write failed"));
                 }
             } else if (render_job.to_file) {
                 std::string top = card();
@@ -120,7 +127,7 @@ void SampleLibrary::drain_render() {
                 render_path = top.empty() ? std::string() : free_name(folder, render_job.name);
                 if (render_path.empty() || !render_file.open(render_path, render_rate, render_job.bits)) { // at the device's rate
                     render_path.clear();
-                    finish(top.empty() ? "Mixdown: no card" : "Mixdown: cannot write");
+                    finish(top.empty() ? said("Mixdown: no card", "No card") : said("Mixdown: cannot write", "Write failed"));
                 }
             } else {
                 // Into a slot: with a card, straight into Samples/Recorded/RESAMPLE n.wav as it comes (32-bit float: a mix
@@ -185,8 +192,7 @@ void SampleLibrary::drain_render() {
         if (!kept) {
             std::error_code error;
             fs::remove(render_path, error);
-            finish(state == Bounce::State::Failed ? "Resample: card too slow" : state == Bounce::State::Cancelled ? "Resample stopped" : "Resample: write failed",
-                   int(render_job.slot));
+            finish(state == Bounce::State::Failed ? "Card too slow" : state == Bounce::State::Cancelled ? "Resample stopped" : "Write failed", int(render_job.slot));
             return;
         }
         scan_wanted.store(true);
@@ -213,14 +219,15 @@ void SampleLibrary::drain_render() {
         if (!kept) {
             std::error_code error;
             fs::remove(render_path, error);
-            finish(state == Bounce::State::Failed ? "Mixdown: card too slow" : state == Bounce::State::Cancelled ? "Mixdown stopped" : "Mixdown: write failed");
+            finish(state == Bounce::State::Failed ? said("Mixdown: card too slow", "Card too slow")
+                   : state == Bounce::State::Cancelled ? "Mixdown stopped" : said("Mixdown: write failed", "Write failed"));
             return;
         }
-        finish("Mixdown " + fs::path(render_path).stem().string());
+        finish("Mixdown " + notice_name(fs::path(render_path).stem().string()));
         return;
     }
     if (state != Bounce::State::Done || !render_data || render_data->left.empty()) {
-        finish(state == Bounce::State::Failed ? "Resample: fell behind" : "Resample stopped", int(render_job.slot));
+        finish(state == Bounce::State::Failed ? "Resample failed" : "Resample stopped", int(render_job.slot)); // failed: this thread fell behind
         render_data.reset();
         return;
     }
@@ -291,9 +298,9 @@ void SampleLibrary::close_stems() {
     }
     const std::string name = fs::path(stems_folder).filename().string();
     if (stems_cancelled) { stems_done_.store(-1, std::memory_order_release); finish("Stems stopped"); return; }
-    if (slow) { stems_done_.store(-1, std::memory_order_release); finish("Stems: card too slow"); return; }
+    if (slow) { stems_done_.store(-1, std::memory_order_release); finish("Card too slow"); return; }
     stems_done_.store(1, std::memory_order_release);
-    if (render_job.pass >= render_job.passes) finish("Stems " + name); // a pass before the last: the next one says
+    if (render_job.pass >= render_job.passes) finish("Stems " + notice_name(name)); // a pass before the last: the next one says
 }
 
 StemRing* SampleLibrary::stem_ring() {

@@ -4,6 +4,7 @@
 #include "melodee/model/project.h"
 #include "melodee/model/scene_links.h"
 #include "melodee/shell/ui_state.h"
+#include "melodee/shell/app_profile.h"
 #include <algorithm>
 
 // Sequences first. A sequence (the model's Scene) keeps a pattern, or off, for each track, and a pattern picked by
@@ -13,15 +14,20 @@
 // held makes the pads the selected track's patterns on any page, as the Patterns page's pads are (B1 again): a pad
 // launches that track only, and is kept. The track list on Patterns marks a track off its kept pattern (a follow
 // action, a chain, Song). Shift + pad, Seq held or on Patterns, launches the sequence; Shift + pads tapped in order
-// while Seq is held chain the sequences: the selected track's chain leads (shell/chain_jobs.cpp). Settings > SEQ >
+// while Seq and the first are held chain the sequences: the selected track's chain leads (shell/chain_jobs.cpp). Settings > SEQ >
 // Seq + pad turns Seq held's two round (pad_launches_sequence). Pure, for the
 // shell, the screen and the tests.
 namespace melodee {
 
+// Settings > SEQ > Sequences (Off by default): with it Off there are patterns only. No sequence is in hand, nothing is
+// kept in one, nothing launches one, and the SEQ hub's B1 is Patterns alone. The stock app's sequencer
+// (shell/app_profile.h) always has its sequences.
+inline bool sequences_on(const UiState& ui) { return ui.settings.sequences || stock_sequencer(); }
+
 // Whether a pad launches a sequence rather than the selected track's pattern: Shift + pad, or with Settings > SEQ >
 // Seq + pad on Sequences (issue 50) Seq + pad, and Shift then gives the patterns. The setting only turns Seq held's
 // pads round: on Patterns without Seq, Shift + pad stays the sequence.
-inline bool pad_launches_sequence(const UiState& ui) { return ui.shift != (ui.seq_held && ui.settings.seq_pads_sequences); }
+inline bool pad_launches_sequence(const UiState& ui) { return sequences_on(ui) && ui.shift != (ui.seq_held && ui.settings.seq_pads_sequences); }
 // Whether Seq held's pads launch sequences now (pad_launches_sequence). Not while patterns freeze (Seq + Sample
 // Record) or a pattern copy waits for its pads.
 inline bool sequences_on_pads(const UiState& ui) {
@@ -36,7 +42,7 @@ inline unsigned sequence_in_view(const Project& project, const UiState&) { retur
 // playing where it keeps off (moved by a follow action, a chain or Song). Launching the sequence puts it back.
 inline bool own_pattern(const Project& project, const UiState& ui, unsigned t) {
     const auto& track = project.tracks[t % track_count];
-    if (!track.used()) return false;
+    if (!track.used() || !sequences_on(ui)) return false;
     const int target = scene_target(track, sequence_in_view(project, ui));
     if (target == scene_plays_on) return false;
     if (target == scene_stops) return !track.off;
@@ -50,6 +56,11 @@ inline unsigned own_patterns(const Project& project, const UiState& ui, int& fir
         if (own_pattern(project, ui, t)) { if (first < 0) first = int(t); ++count; }
     return count;
 }
+
+// A chain of sequences: whether the sequence ending on tick `end` is in its last bar, so the next is launched for the
+// bar line. `ticks` is EngineHost::ticks(), the ticks played: the tick it names is still to come. At `end - bar` the
+// bar line has not been played, and a launch for the next bar would take that one, a bar early.
+inline bool sequence_chain_due(uint32_t ticks, uint32_t end, uint32_t bar) { return ticks + bar > end; }
 
 // Sequence n launched: which tracks it can move (a used track it keeps a pattern or off for).
 inline bool sequence_takes(const Track& track) { return track.used(); }
@@ -68,6 +79,27 @@ inline uint32_t sequence_length(const Project& project, const PatternBank& patte
             longest = std::max(longest, patterns.at[t][unsigned(target)].length);
     }
     return longest ? longest : fallback;
+}
+
+// The sequence the tracks now play, after follow actions moved their patterns (issue 132): one keeping a pattern or
+// off for at least one used track, where each used track it keeps one for is on it (`stopped`: a follow action's STOP,
+// a bit a track). The one in hand when it still fits, else the first after it that does, going round; -1 none.
+inline int sequence_playing(const Project& project, uint32_t stopped) {
+    auto fits = [&](unsigned n) {
+        bool any = false;
+        for (unsigned t = 0; t < track_count; ++t) {
+            if (!project.tracks[t].used()) continue;
+            const int target = scene_target(project.tracks[t], n);
+            if (target == scene_plays_on) continue;
+            if (target != scene_now(project, t, stopped)) return false;
+            any = true;
+        }
+        return any;
+    };
+    const unsigned hand = project.scene % pattern_count;
+    for (unsigned k = 0; k < pattern_count; ++k)
+        if (fits((hand + k) % pattern_count)) return int((hand + k) % pattern_count);
+    return -1;
 }
 
 } // namespace melodee

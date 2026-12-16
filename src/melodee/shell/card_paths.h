@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include <cstdlib>
 #include "melodee/model/project.h"
 #include "melodee/model/project_file.h"
 #include <cstdio>
@@ -12,6 +13,14 @@
 // again) that folder is not there: the files are looked for at the same place on the card in now. A path on the
 // card in now, off the mounts (the internal drive), relative, or there as saved stays as it is.
 namespace melodee {
+
+// Whether a mount is the card: the MPC's /media/<its volume id>; on the TrimUI Brick Pro the card the system itself
+// mounted, Knulli's /userdata or TrimUI's firmware's /mnt/SDCARD (melodee-brick); on Ableton Move a folder of the
+// Move's user data, /data/UserData/... (melodee-move's drivers report it); anywhere, MELODEE_CARD (the tests).
+inline bool card_mount(const std::string& path) {
+    if (const char* forced = std::getenv("MELODEE_CARD"); forced && *forced && path == forced) return true;
+    return path.rfind("/media/", 0) == 0 || path == "/userdata" || path == "/mnt/SDCARD" || path.rfind("/data/UserData/", 0) == 0;
+}
 
 inline std::string on_card_now(const std::string& saved, const std::string& card_top) {
     namespace fs = std::filesystem;

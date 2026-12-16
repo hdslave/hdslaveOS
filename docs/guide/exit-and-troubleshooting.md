@@ -15,7 +15,8 @@ Press **POWER** briefly. The Exit screen opens.
 
 Or turn the encoder to pick one and push it. **STAY** is picked when the
 screen opens. The header shows **UNSAVED** while the project has changes,
-and **SAVED** once they are kept. With **Autosave** off in Settings,
+and **SAVED** once they are kept. With **Autosave** off (Project page,
+**SHIFT** + **B2**),
 **POWER OFF** and **MPC APP** don't save: they say **DISCARDS** while
 the project has changes.
 
@@ -42,13 +43,13 @@ report the problem.
 **SHIFT** + **Pad 8** and turn **K1** (**FEATURES**) to **Full** (see
 [Basic and Full](settings.md#basic-and-full)).
 
-**Crackles or dropouts.** Open Settings, **ABOUT**. It shows the processor
+**Crackles or dropouts.** Open Settings, **SYSTEM**. It shows the processor
 load per core, the audio dropouts and card read problems, each in amber
 with a count once it happens. Use a larger
 audio buffer in **AUDIO**, or remove effects or plug-ins from the busiest
 track (the Menu's header shows the CPU and the selected track's load).
 
-![About with dropouts and card read problems](../images/screens/abouttrouble.png)
+![System with dropouts and card read problems](../images/screens/abouttrouble.png)
 
 **A plug-in does not load.** The picker shows the reason, for example
 "Windows and Mac builds only". Melodee runs only Linux ARM builds. A
@@ -62,7 +63,7 @@ are decoded into `Melodee/Cache` the first time. Later loads are fast. WAV
 samples need no decoding.
 
 When you report a problem, say what you pressed, what you saw, and the
-version (press **B3** on the **ABOUT** page).
+version (press **B3** on the **SYSTEM** page).
 
 ---
 

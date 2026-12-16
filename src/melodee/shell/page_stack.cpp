@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/page_stack.h"
+#include "melodee/shell/sequences.h"
 
 namespace melodee {
 namespace {
@@ -34,13 +35,15 @@ void push_back_stack(UiState& ui, PageId page) {
 
 PageId back_target(const UiState& ui) { return ui.back_depth ? ui.back_stack[ui.back_depth - 1u] : PageId::Stage; }
 
+PageId seq_home(const UiState& ui) { return sequences_on(ui) ? PageId::Scenes : PageId::Patterns; }
+
 bool seq_editor(PageId page) { return page == PageId::Patterns || page == PageId::Scenes || page == PageId::Roll || page == PageId::Motion; }
 
 PageId seq_editor_page(const UiState& ui) {
     static const PageId editors[] {PageId::Patterns, PageId::Roll, PageId::Motion, PageId::Scenes};
     unsigned kept = ui.seq_editor[ui.track % track_count];
-    if (kept >= 1 && kept <= 4) return editors[kept - 1];
-    return seq_home;
+    if (kept >= 1 && kept <= 3) return editors[kept - 1];
+    return seq_home(ui); // Sequences last (kept 4), or nothing yet: home, Patterns while Sequences is Off
 }
 
 void remember_editor(UiState& ui, PageId page) {
@@ -49,7 +52,7 @@ void remember_editor(UiState& ui, PageId page) {
 }
 
 PageId seq_tap_page(const UiState& ui) {
-    if (seq_editor(ui.page) || ui.page == PageId::ModPage) return seq_home; // home (hubs plan R-a); MOD and MACRO are Motion's next pages
+    if (seq_editor(ui.page) || ui.page == PageId::ModPage) return seq_home(ui); // home (hubs plan R-a); MOD and MACRO are Motion's next pages
     return seq_editor_page(ui);                       // Step Edit, Song or any other page: the hub's page last open
 }
 

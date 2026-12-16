@@ -97,12 +97,15 @@ public:
     void clone(unsigned entry, unsigned copy);
     // The same plug-in opened again at the next sync() (picked again after it failed or stopped working), with the
     // state it last had. The live rack also does it by itself for a plug-in whose file on the card changed
-    // (plugin/plugin_watch.h), and for a CLAP plug-in that asked with request_restart(); reload_notice() then names
-    // it, once ("" none).
+    // (plugin/plugin_watch.h), and for a CLAP plug-in that asked with request_restart(); reload_notice() then gives
+    // its name, once ("" none).
     void reload(unsigned entry);
     std::string reload_notice();
     // One entry's state as it is now, as states() gives it.
     std::vector<uint8_t> state(unsigned entry);
+    // Whether sync() named a plug-in for `entry` (loaded, loading, failed or asleep): what an edit that no longer uses it
+    // lets go of at the next sync() (Context::keep_let_go).
+    bool holds(unsigned entry) const;
     // Undo or redo of a plug-in replaced (shell/plugin_jobs.cpp): the entry opened again at the next sync() with
     // `state`, whichever plug-in the project names for it then.
     void restore(unsigned entry, std::vector<uint8_t> state);
@@ -117,18 +120,37 @@ public:
     // the screen in view, null none (any thread). panel() gives `screen` once the plug-in has drawn and named K1-K3.
     void screen_view(const ScreenView& view);
     void screen_input(unsigned entry, const ScreenInput& input);
-    // The printed buttons the page of `entry`'s screen takes now (screen_key_mute, screen_key_erase), 0 none. Any thread.
+    // The printed buttons the page of `entry`'s screen takes now (screen_key_mute, screen_key_erase), and whether it
+    // takes Back and the knobs (screen_key_back, screen_key_knobs); 0 none. Any thread.
     uint8_t screen_keys(unsigned entry) const;
     bool set_screen_param(const PluginPanel& panel, unsigned k, int value, bool relative); // false when its card went stale
+    // An instrument bypassed (the Move's Mute + push on its module, as Schwung's bypass): it still takes its notes and
+    // plays, so a tail rings on and nothing jumps when it comes back, but none of it is heard. Not kept with the
+    // project. Any thread but audio.
+    void set_unheard(unsigned entry, bool on);
+    bool unheard(unsigned entry) const;
+    // The entries (a bit each) whose page Back reached at its top since the last call (ScreenKey::Back unused): the
+    // shell leaves that page if it is still in view.
+    uint32_t take_screens_left();
+    // What the pages asked of the host since the last call (ScreenAction: a Schwung module's Swap, Remove, Auto
+    // Sample), each with its entry, oldest first; for the shell to do (MIDI thread).
+    void take_screen_actions(std::vector<std::pair<unsigned, ScreenAction>>& out);
+    // Issue 99: the pad colours `entry` set (pad 1 first, 0xRRGGBB, 0 dark); false while it leaves the pads to
+    // Melodee, or it is not open. Any thread.
+    bool screen_pads(unsigned entry, std::array<uint32_t, 16>& out) const;
     ScreenPicturePtr screen_picture() const;
     // Companion screens (plugin/companion_screen.h, sdk/sample-plugin-sdk/include/sample_companion.h). MIDI thread:
     // take_screen_requests() what the screens asked for since, to make as a pot turn does; set_param_index() one
     // parameter by its index in the plug-in (a companion's edit, 0..plugin_param_max) while the entry is still on
-    // `generation`; screen_notice() why a screen stopped, once ("" none). screens() for `status`: entry:folder:state
-    // each, comma separated.
+    // `generation`; screen_notice() the name of a companion whose screen stopped, once ("" none; why: in the log).
+    // screens() for `status`: entry:folder:state each, comma separated.
     void take_screen_requests(std::vector<ScreenRequest>& out);
     void set_param_index(unsigned entry, uint32_t generation, int index, int value);
     uint32_t live_generation(unsigned entry) const; // the generation the entry's plug-in was loaded on, 0 none
+    // Every parameter's value 0..1 now (false: not open), and one's value as the plug-in shows it ("" none). Any
+    // thread but audio.
+    bool param_values(unsigned entry, std::vector<float>& out) const;
+    std::string param_text(unsigned entry, int index) const;
     std::string screen_notice();
     std::string screens() const;
     // Its skin (plugin/plugin_skin.h), null none; loaded with it and never changed after. Any thread.
@@ -197,6 +219,7 @@ private:
         // restore() (an undo) has given the entry a state, until the plug-in loaded with it is in place (load()).
         bool live_own = false;
         bool transport = true;            // the project's TRANSPORT for it (PluginRef::transport), for the next one too
+        bool unheard = false;             // an instrument bypassed (set_unheard()), for the next one too
         std::string preset;               // the preset picked last (PluginRef::preset), named again when it reopens
         uint32_t selection = 0;           // invalidates a pending user preset read when a later program is picked
         std::string error;
@@ -298,6 +321,8 @@ private:
     uint64_t screen_pages = 0; // under `screen_lock`: one more for each page in view another (its entry or area)
     void give_held_pots(PluginHandle& h, unsigned entry, uint64_t page, const std::array<int, 3>& controls);
     std::deque<std::pair<unsigned, ScreenInput>> screen_inputs;
+    uint32_t screen_left = 0; // a bit an entry: Back unused at its page's top (take_screens_left())
+    std::vector<std::pair<unsigned, ScreenAction>> screen_actions; // asked by the pages (take_screen_actions())
     ScreenPicturePtr screen_latest;
     std::mutex screen_calls;
     // The companion screens' process (plugin/companion_host.h), used under `screen_calls` only; a session number for

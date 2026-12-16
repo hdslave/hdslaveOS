@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-// PATTERNS (the SEQUENCE hub's B1 pressed again, after Sequences): the selected track's sixteen patterns of the bank in view, drawn
+// CLIPS (the SEQ hub's B1; with Sequences on, B1 pressed again after Sequences): the selected track's sixteen patterns of the bank in view, drawn
 // as the pads sit (pad 1 bottom left, 13 top left), so a cell is the pad that launches it. The pads launch them
 // as Seq held does (shell/seq_layer.h): at the next bar (stopped, at once), hold one and tap another to copy,
 // Erase + pad clears (asked first); they light as the cells. Pad Bank steps the bank (A-H), as Seq held + Pad Bank.
@@ -9,19 +9,24 @@
 // Right: the eight tracks in view, each with the pattern it plays and how far along it is, OFF for a track off in
 // its sequence; a track off what the sequence in hand keeps for it carries a not-equal mark (shell/sequences.h).
 // The wheel selects the track (the list on the right follows it, eight at a time). The header shows the sequence in
-// hand, and Push launches it again (every track back on what it keeps); Shift + wheel moves the playhead by Q (stopped: where Shift + Play carries on from). Minus / Plus move the track. K1-K3: the pattern's length, Q, swing (Shift: any bars, time signature,
-// the metronome's level). B1-B3 PATTERNS / ROLL / MOTION (B1 again: SCENES); Shift + B1 SCENE (K1 the scene's tempo, Push
-// names it), Shift + B2 FOLLOW (the pattern's follow action, Shift + K1 OR, Push puts it on its column), Shift + B3
+// hand, and Push launches it again (every track back on what it keeps); Shift + wheel moves the playhead by Q (stopped: where Shift + Play carries on from). Minus / Plus move the track. K1-K3: the pattern's length, Q and swing (Shift: the length in
+// sixteenths, time signature, the track's speed). B1-B3 CLIPS / ROLL / MOTION (B1 again: Sequences, with Sequences
+// on); Shift + B1 SCENE, with Sequences on (K1 the sequence's tempo, K2 its colour, Push names it), Shift + B2
+// FOLLOW (the pattern's follow action, Shift + K1 OR, Push puts it on its column), Shift + B3
 // VARY (a variation of the pattern into the next empty one; the wheel picks, Push or B3 makes it).
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
 #include "melodee/model/generators.h"
+#include "melodee/shell/empty_pad.h"
 #include "melodee/shell/features.h"
 #include "melodee/shell/sequences.h"
 #include "melodee/shell/step_lane.h"
 #include "melodee/model/step_order.h"
 #include "melodee/ui/widgets.h"
+#include "melodee/shell/pattern_name.h"
+#include "melodee/ui/pad_grid.h"
 #include <algorithm>
+#include <iterator>
 
 namespace melodee {
 namespace {
@@ -44,7 +49,10 @@ unsigned scene_of(const Project& project, const UiState& ui) { return sequence_i
 
 void draw_cell(Paint& p, const Snapshot& s, unsigned k) {
     unsigned t = s.ui.track % track_count, n = s.ui.pad_pattern(k);
-    float x = grid_x + (k % 4) * (cell_w + cell_gap), y = grid_y + (3 - k / 4) * (cell_h + cell_gap);
+    constexpr PadGrid grid {grid_x, grid_y, cell_w, cell_h, cell_gap, cell_gap};
+    const PadCell at = grid.at(k);
+    const float x = at.x, y = at.y;
+    report_cell(k, x, y, cell_w, cell_h); // the console's cursor over the pads (melodee/console/)
     auto c = track_colour(t);
     const auto& track = s.project.tracks[t];
     const auto& sketch = s.sketches[t][n];
@@ -65,16 +73,16 @@ void draw_cell(Paint& p, const Snapshot& s, unsigned k) {
     } else {
         p.fill(x, y, cell_w, cell_h, colour::quiet, 4);
     }
-    auto number = juce::String(n + 1);
+    auto number = juce::String(pattern_cell_name(n)); // A1-H16 (D4-A)
     auto style = plain(ink, type::small, Weight::Bold);
     p.text(number, x + 5, y + 3, 24, 13, style);
     if (playing) icon(p, direction_icon(track), x + cell_w - 12, y + 4, 8, colour::bg, 1.4f);
-    else if (queued) p.text("NEXT", x + cell_w - 34, y + 3, 30, 13, plain(c, type::small, Weight::Bold), juce::Justification::centredRight);
+    else if (queued) icon(p, Icon::Clock, x + cell_w - 13, y + 3.5f, 9, c, 1.4f); // waits for its launch: no room for NEXT beside A12
     else if (notes && sketch.follows) icon(p, Icon::ArrowRight, x + cell_w - 12, y + 4, 8, colour::sec, 1.4f); // a follow action
     if (notes && sketch.follows && playing) icon(p, Icon::ArrowRight, x + cell_w - 22, y + 4, 8, colour::bg, 1.4f);
     // The sequences that keep this pattern: the first two, then how many more.
     unsigned keeping[2] {};
-    unsigned count = track.used() ? scenes_keeping(track, n, keeping, 2) : 0;
+    unsigned count = track.used() && sequences_on(s.ui) ? scenes_keeping(track, n, keeping, 2) : 0; // Sequences Off: none shown
     if (count) {
         juce::String text = "S" + juce::String(keeping[0] + 1);
         if (count == 2) text += " S" + juce::String(keeping[1] + 1);
@@ -110,7 +118,7 @@ void draw_tracks(Paint& p, const Snapshot& s, unsigned first) {
             continue;
         }
         icon(p, direction_icon(track), list_x + 21, cy - 3.5f, 7, c, 1.2f); // its direction: forward, REV, RND
-        float nw = p.text(juce::String(live + 1), list_x + 31, y, 22, rh, plain(colour::text, type::small, Weight::SemiBold));
+        float nw = p.text(juce::String(pattern_name(live)), list_x + 31, y, 22, rh, plain(colour::text, type::small, Weight::SemiBold));
         float after = list_x + 33 + nw;
         if (track.speed != speed_normal) // its speed when not x1 (Shift + K3)
             after += 2 + p.text(juce::String::fromUTF8(speed_name(track.speed)), after, y, 40, rh, plain(colour::sec, type::small, Weight::SemiBold));
@@ -131,15 +139,14 @@ void draw(Paint& p, const Snapshot& s) {
     unsigned first = s.ui.track / 8 * 8, column = scene_of(s.project, s.ui);
     auto c = colour_of(s);
     Header h = header_of(s);
-    // After the pads chip (PATTERNS) the header has room for one more: the sequence in view (FOLLOW: the pattern in
+    // After the pads chip (CLIPS) the header has room for one more: the sequence in view (FOLLOW: the pattern in
     // hand). The bank follows and shows only where there is room; the cells' numbers say it too (1-16 is bank A).
     const auto& scene = s.project.scenes[column];
     if (s.ui.patterns_cards == 2) // FOLLOW: the pattern in hand's
-        h.left.push_back(chip("T" + juce::String(s.ui.track + 1) + " P" + juce::String(s.track().pattern % pattern_count + 1), c));
-    else
-        {
-        juce::String id = "SEQ " + juce::String(column + 1), name(scene.name);
-        h.left.push_back(chip(name.isEmpty() || name == id ? id : id + " " + name, colour::amber)); // a name of its own beside its number
+        h.left.push_back(chip("T" + juce::String(s.ui.track + 1) + " " + juce::String(pattern_name(s.track().pattern)), c));
+    else if (sequences_on(s.ui)) { // Sequences Off: no sequence in hand, none named
+        juce::String id = "SCENE " + juce::String(column + 1), name(scene.name);
+        h.left.push_back(chip(name.isEmpty() || name == id ? id : id + " " + name, colour::text)); // a name of its own beside its number
     }
     h.left.push_back(bank_pill(s));
     // Rec Quantize (Shift + Pad 10) on or off, after the scene: the header leaves it out when there is no room. Q is K2's card.
@@ -150,13 +157,14 @@ void draw(Paint& p, const Snapshot& s) {
         h.right.push_back(direction == PlayDirection::Forward ? pill(speed, c) : pill(direction_icon(s.track()), speed, c));
     }
     h.right.push_back(tag_of(s, s.ui.track));
-    SoftKeys keys {{"PATTERNS", "ROLL", motion_key(s)}, 0, c};
-    keys.dots[0] = 2; keys.dot_at[0] = 1; // B1's two pages: Sequences, Patterns
-    if (s.ui.sheet_open) keys = SoftKeys {{"BACK", "", "DO IT"}, 2, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}};
-    else if (s.ui.shift) {
-        keys = SoftKeys {{"SEQUENCE", follow_shown(s.ui) ? "FOLLOW" : "", vary_shown(s.ui) ? "VARY" : ""}, -1, c}; // FOLLOW and VARY are Full's
-        if (s.ui.patterns_cards == 1) keys.tints[0] = colour::amber;
-        if (s.ui.patterns_cards == 2) keys.tints[1] = colour::amber;
+    SoftKeys keys = seq_keys(s);
+    if (s.ui.sheet_open) {
+        keys = SoftKeys {{"BACK", "", "DO IT"}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}};
+        keys.bright = 4; // a Push does it too
+    } else {
+        SoftKeys shift {{sequences_on(s.ui) ? "SCENE" : "", follow_shown(s.ui) ? "FOLLOW" : "", vary_shown(s.ui) ? "VARY" : ""}, -1, c}; // FOLLOW and VARY are Full's
+        if (s.ui.patterns_cards == 1 || s.ui.patterns_cards == 2) shift.active = int(s.ui.patterns_cards) - 1; // whose cards K1-K3 hold: its bar
+        keys = key_rows(s, std::move(keys), std::move(shift));
     }
     frame(p, s, keys, h);
 
@@ -164,17 +172,21 @@ void draw(Paint& p, const Snapshot& s) {
     draw_tracks(p, s, first);
 
     if (s.ui.sheet_open) { // Shift + B3: VARY, a variation of the pattern into the next empty one (roadmap P1)
-        p.dim_zone(zone::picture_y, zone::picture_h, 0.7f);
-        MenuSheet m;
-        m.title = "INTO THE NEXT EMPTY PATTERN"; m.accent = c;
+        static const Icon icons[] {Icon::Minus, Icon::Plus, Icon::Dice, Icon::PlayBack, Icon::ArrowUp, Icon::ArrowDown};
+        static_assert(std::size(icons) == unsigned(Variation::Count));
+        CardSheet m;
+        m.chip = "VARY"; m.chip_colour = c; m.accent = c;
+        m.knobs = true; // K1 the amount stays in view, its one place
+        const unsigned t = s.ui.track % track_count;
+        const int into = next_empty_pattern(s.track().pattern, [&](unsigned n) { return !s.sketches[t][n].notes; });
+        m.title = into >= 0 ? "Into " + juce::String(pattern_name(unsigned(into))) : juce::String("No empty clip");
         bool kit = s.track().engine == EngineKind::Sampler || drum_pads(s.track());
         for (unsigned v = 0; v < unsigned(Variation::Count); ++v) {
             bool here = variation_on_kit(Variation(v)) || !kit;
-            m.rows[v] = {variation_name(Variation(v)), v < 3 ? juce::String(s.ui.vary_amount) + " %" : juce::String(), false, false, !here};
+            m.items[v] = card_item(icons[v], variation_name(Variation(v)), {}, false, false, !here);
         }
         m.count = unsigned(Variation::Count); m.current = s.ui.sheet_row % m.count;
-        m.detail = {};
-        wide_sheet(p, m, "VARY", c); // two columns: the cards (K1 the amount) stay in view
+        card_sheet(p, m);
     }
 }
 
@@ -183,7 +195,7 @@ void do_vary(Context& c) {
     c.vary(Variation(c.ui.sheet_row % unsigned(Variation::Count)));
 }
 
-// Push: the sequence in hand again (every track back on what it keeps); on SEQUENCE its name, on FOLLOW the follow
+// Push: the sequence in hand again (every track back on what it keeps); on SCENE its name, on FOLLOW the follow
 // action onto the patterns the other tracks are on; on VARY the variation.
 void push(Context& c) {
     auto& ui = c.ui;
@@ -191,7 +203,7 @@ void push(Context& c) {
     const unsigned scene = scene_of(c.project, ui);
     if (ui.patterns_cards == 1) { c.name_scene(scene); return; }
     if (ui.patterns_cards == 2) { c.follow_to_column(); return; }
-    c.launch_scene(scene);
+    if (sequences_on(ui)) c.launch_scene(scene); // Sequences Off: no sequence to go back to
 }
 
 // The wheel: the track (the VARY sheet: its rows; Shift: the playhead).
@@ -216,12 +228,16 @@ void soft(Context& c, int key) {
     }
     if (ui.shift) { // SCENE, FOLLOW: their cards (again: the pattern's); VARY: its sheet
         ui.shift_used = true;
-        if (key == 0) ui.patterns_cards = ui.patterns_cards == 1 ? 0 : 1;
+        if (key == 0 && sequences_on(ui)) ui.patterns_cards = ui.patterns_cards == 1 ? 0 : 1;
         if (key == 1 && follow_shown(ui)) ui.patterns_cards = ui.patterns_cards == 2 ? 0 : 2;
         if (key == 2 && vary_shown(ui)) { ui.patterns_cards = 0; ui.sheet_open = true; }
         return;
     }
-    if (key == 0) { ui.patterns_cards = 0; c.open(PageId::Scenes); return; } // B1 again: round to its first page, Sequences
+    if (key == 0) { // B1 again: round to its first page, Sequences (Sequences Off: Patterns stays)
+        ui.patterns_cards = 0;
+        if (sequences_on(ui)) c.open(PageId::Scenes);
+        return;
+    }
     seq_hub_soft(c, key);
 }
 } // namespace

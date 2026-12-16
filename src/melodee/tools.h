@@ -14,12 +14,18 @@
 //                                    project filesheet tempo arp chord capture
 //                                    pad play envelope filter follow cloud shift exit
 //                                    Fails when text is drawn under 11 px, wider than
-//                                    its box, or a header's two sides meet.
+//                                    its box, or a header's two sides meet. With
+//                                    MELODEE_PREVIEW_CANVAS=1024x768 also DIR/<page>@brick.png:
+//                                    the console's frame on that panel (melodee/console/frame.h).
 //   --melodee-sound FILE.wav         plays the starting project for two bars and
 //                                    checks it sounds and stays inside full scale
 //   --self-test FILE.wav             the same check, under the name device.py and
 //                                    the SD boot run before leaving the stock app
 //   --melodee-boot DIR               draws the boot animation to DIR/boot-NNN.png, 30 a second
+//   --melodee-console-check          the console layer (a game controller, melodee/console/): every GO place
+//                                    reached and left with its keys alone, the card in hand turned by its stick
+//   --melodee-test-project FILE DIR  a sixteen-track project of kits for checks on a device, its drums
+//                                    written to DIR
 //   --melodee-bench ROUNDS [PAGE...] times drawing each page, ROUNDS draws apiece
 //   --melodee-dsp-bench [KEY=VALUE...] a busy project rendered a block a period at real-time priority, with
 //                                    the render workers: block times and CPU (src/melodee/dsp_bench.cpp)

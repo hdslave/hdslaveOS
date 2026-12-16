@@ -42,7 +42,7 @@ void show(Context& c) {
 bool load(Context& c, size_t at) {
     Progression prog;
     auto error = read_progression(c.prog_paths[at], prog);
-    if (!error.empty()) { c.notice("Progression: " + error); return false; }
+    if (!error.empty()) { c.notice(ui::Icon::Warn, "Not read"); return false; } // read_progression()'s why left out
     auto& t = c.track();
     t.prog = prog;
     t.prog_shift = 0;
@@ -67,7 +67,7 @@ void prog_wheel(Context& c, int delta) {
     if (c.prog_paths.empty()) list(c);
     show(c);
     c.ui.prog_shown_at = c.now;
-    if (c.prog_paths.empty()) { c.notice("No progressions on the card"); return; }
+    if (c.prog_paths.empty()) { c.notice(ui::Icon::Ban, "No progressions"); return; }
     int count = int(c.prog_paths.size()), at = c.ui.prog_at;
     int next = at < 0 ? (delta > 0 ? 0 : count - 1) : std::clamp(at + delta, 0, count - 1);
     if (next == at) return;
@@ -125,7 +125,7 @@ bool prog_view_enter(Context& c) {
     if (at >= c.prog_view.size()) return false;
     const auto row = c.prog_view[at];
     if (row.file < 0) { prog_view_open(c, c.prog_folder.empty() ? row.name : c.prog_folder + "/" + row.name); return true; }
-    if (prog_pick(c, unsigned(row.file))) c.notice(std::string(c.track().prog.file).substr(0, 28));
+    if (prog_pick(c, unsigned(row.file))) c.notice(ui::Icon::Chord, notice_name(c.track().prog.file));
     return false;
 }
 
@@ -150,8 +150,8 @@ void prog_save(Context& c, unsigned pad, unsigned index) {
     c.dirty = true;
     const auto shown = prog_pad_name(t, index); // as the pad names it, in the key K2 KEY moved it to
     const std::string chord = shown.bass.empty() ? shown.chord : shown.chord + "/" + shown.bass;
-    if (!folder.empty() && write_progression(folder + "/" + t.prog.file + ".progression", t.prog)) c.notice("Pad " + std::to_string(pad + 1) + ": " + chord);
-    else c.notice("Not saved: no card");
+    if (!folder.empty() && write_progression(folder + "/" + t.prog.file + ".progression", t.prog)) c.notice(ui::Icon::Save, "Pad " + std::to_string(pad + 1) + " \xc2\xb7 " + notice_name(chord));
+    else c.notice(ui::Icon::Card, "No card"); // not saved
     c.prog_paths.clear(); // listed again on the next wheel turn, with this one
 }
 
@@ -205,8 +205,8 @@ bool prog_store_pad(Context& c, unsigned pad) {
     if (!t.prog.file[0]) std::snprintf(t.prog.file, sizeof(t.prog.file), "%s", fresh_name(folder).c_str());
     static_assert(sizeof(t.prog.name) == sizeof(t.prog.file), "name and file the same size");
     if (!t.prog.name[0]) std::memcpy(t.prog.name, t.prog.file, sizeof(t.prog.name));
-    if (!folder.empty() && write_progression(folder + "/" + t.prog.file + ".progression", t.prog)) c.notice("Pad " + std::to_string(pad + 1) + ": " + t.prog.chords[index].name);
-    else c.notice("Not saved: no card");
+    if (!folder.empty() && write_progression(folder + "/" + t.prog.file + ".progression", t.prog)) c.notice(ui::Icon::Save, "Pad " + std::to_string(pad + 1) + " \xc2\xb7 " + notice_name(t.prog.chords[index].name));
+    else c.notice(ui::Icon::Card, "No card"); // not saved
     c.prog_paths.clear(); // listed again on the next wheel turn, with this one
     return true;
 }

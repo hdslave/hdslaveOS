@@ -7,15 +7,24 @@
 // each getting the part from its cut on. The pad again, Stop or Push ends
 // it and Record stays; Sample Record ends it and goes back to the pad's
 // Sample page. K1 source, K2 rec length, K3 threshold, B1 monitor, as on the
-// MPC and in step with Input Config (B2 opens it); Shift + K3 gain. Push on
-// its own records onto the first empty pad. Takes are saved to
-// Samples/Recorded on the card. With Melodee's own sound as the source (a
-// track, Resample) the pads play the instrument from the tap until the take
-// ends (Context::record_keys(); the shell routes them before this page).
+// MPC; Shift + K3 gain. Push on its own records onto the first empty pad.
+// Takes are saved to Samples/Recorded on the card. With Melodee's own sound
+// as the source (a track, Resample) the pads play the instrument from the tap
+// until the take ends (Context::record_keys(); the shell routes them before
+// this page).
+// Record is Input Config too (R8-A): Shift + Sample, as printed, opens it,
+// B2 is FX (the input's effect chain, the mixer's Input channel's; lit while it
+// holds any), Shift + B2 KNOB FX (Knob FX on the input), and the picture is the back
+// panel's sockets (pages/input_config_page.cpp) while K1 SOURCE turns, before
+// a take and on a track that takes none; the take frame otherwise. On a track
+// that is not a kit the pads play it, as Input Config's did. The stock app's
+// (sample-purist) keeps its two pages: B2 INPUT opens its Input Config.
 #include "melodee/engine/take_recorder.h"
 #include "melodee/pages/common.h"
 #include "melodee/pages/input_meter.h"
 #include "melodee/pages/pages.h"
+#include "melodee/shell/app_profile.h"
+#include "melodee/shell/input_choices.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -24,39 +33,31 @@ namespace melodee {
 namespace {
 using namespace ui;
 using State = TakeRecorder::State;
+constexpr uint32_t source_look_ms = 1500; // as a card shows itself turning (pages/common.cpp)
 
-void draw(Paint& p, const Snapshot& s) {
-    auto c = colour_of(s);
-    auto state = State(s.take.state);
+// R8-A: the sockets while K1 SOURCE (or Shift + K1, its tap) turns here, on a track that is not a kit, and before a
+// take of this track; the stock app's Record always draws the take.
+bool sockets_shown(const Snapshot& s, State state, bool taking) {
+    if (stock_record()) return false;
+    if (s.ui.turning == 0 && s.ui.last_pot_page == PageId::Record && s.now - s.ui.turned_at < source_look_ms) return true;
+    return s.track().engine != EngineKind::Sampler || (state == State::Idle && !taking);
+}
+
+// The take in its frame, the state and time at the corner, the input meter under it.
+void draw_take(Paint& p, const Snapshot& s, juce::Colour c, State state, bool taking) {
     const auto& in = s.ui.settings.input;
-    Header h = header_of(s);
-    h.recording = state == State::Recording;
-    bool taking = s.ui.rec_pad >= 0 && s.ui.rec_track == s.ui.track;
     char label[4];
-    if (taking) { pad_label(unsigned(s.ui.rec_pad), label); h.left.push_back(pill(Icon::Pads, juce::String(label), c)); }
-    h.left.push_back(pill(source_icon(in.source), juce::String(in.source == InputSource::Track ? "T" + juce::String(in.track % track_count + 1)
-                                                                                             : juce::String(input_source_name(in.source))).toUpperCase()));
-    if (source_in_use(s, in.source)) h.left.push_back(pill("IN USE", colour::amber)); // the ADC is on the other input
-    else if (s.speaker_quieted) h.left.push_back(pill(Icon::SpeakerOff, "", colour::amber));
-    h.right.push_back(tag_of(s, s.ui.track));
-    bool kit = s.track().engine == EngineKind::Sampler;
-    SoftKeys keys {{"MONITOR", "INPUT", kit ? "PRINT" : ""}, -1, c}; // B3 PRINT (freeze plan F2c): the kit's PRINT sheet
-    if (kit) keys.glyphs[2] = Icon::Snow;
-    keys.toggles = 1;
-    keys.lit = in.monitor != Monitor::Off ? 1 : 0;
-    keys.leds[0] = in.monitor == Monitor::Auto ? colour::amber : colour::play;
-    keys.glyphs[1] = source_icon(in.source);
-    frame(p, s, keys, h);
-
     float x = zone::pad, w = zone::width - 2 * zone::pad;
     // At the corner the state as a glyph (ready, waiting for the level or the loop, recording, saving) and the time so far.
     Icon glyph = state == State::Armed ? Icon::Ring : state == State::Cued ? Icon::Loop : state == State::Recording ? Icon::Rec
                : state == State::Done || (taking && state == State::Idle) ? Icon::Check : Icon::Pads;
     juce::Colour tone = state == State::Recording ? colour::rec : state == State::Armed || state == State::Cued ? colour::amber : colour::mid;
-    double bar_frames = double(s.project.bar_ticks()) / ticks_per_quarter * 60.0 / (s.tempo / 10.0) * 44100;
+    double bar_frames = double(s.project.bar_ticks()) / ticks_per_quarter * 60.0 / (s.tempo / 10.0) * dsp::model_rate;
     unsigned bars = rec_bars(in.length);
     bool going = state == State::Recording || state == State::Done;
-    juce::String elapsed = going ? juce::String(s.take.frames / 44100.0, 1) + " s" : in.length == rec_seq ? juce::String("SEQ") : juce::String();
+    // The time so far; before a take nothing (K2's REC LENGTH card says Seq; the stock app's word too).
+    juce::String elapsed = going ? juce::String(s.take.frames / double(dsp::model_rate), 1) + " s"
+                         : in.length == rec_seq && stock_record() ? juce::String("SEQ") : juce::String();
     auto time_style = plain(colour::text, type::body, Weight::SemiBold);
     float tw = p.width(elapsed, time_style);
     p.text(elapsed, x + w - tw, zone::picture_y + 1, tw + 1, 16, time_style);
@@ -105,6 +106,42 @@ void draw(Paint& p, const Snapshot& s) {
     }
     // The input level, with the marker it has to pass.
     input_meter(p, s, c, x, y + wh + 4, w);
+}
+
+void draw(Paint& p, const Snapshot& s) {
+    auto c = colour_of(s);
+    auto state = State(s.take.state);
+    const auto& in = s.ui.settings.input;
+    Header h = header_of(s);
+    h.recording = state == State::Recording;
+    bool taking = s.ui.rec_pad >= 0 && s.ui.rec_track == s.ui.track;
+    char label[4];
+    if (taking) { pad_label(unsigned(s.ui.rec_pad), label); h.left.push_back(pill(Icon::Pads, juce::String(label), c)); }
+    if (stock_record()) // the stock app's: the source in the header too (Melodee's: K1's SOURCE card and the picture say it)
+        h.left.push_back(pill(source_icon(in.source), juce::String(in.source == InputSource::Track ? "T" + juce::String(in.track % track_count + 1)
+                                                                                                 : juce::String(input_source_name(in.source))).toUpperCase()));
+    if (source_in_use(s, in.source)) h.left.push_back(pill("IN USE", colour::amber)); // the ADC is on the other input
+    else if (s.speaker_quieted) h.left.push_back(pill(Icon::SpeakerOff, "", colour::amber));
+    h.right.push_back(tag_of(s, s.ui.track));
+    bool kit = s.track().engine == EngineKind::Sampler;
+    const bool merged = !stock_record(); // B2 FX here, or (the stock app's) INPUT opening Input Config
+    SoftKeys keys {{"MONITOR", merged ? "FX" : "INPUT", kit ? "PRINT" : ""}, -1, c}; // B3 PRINT (freeze plan F2c): the kit's PRINT sheet
+    if (kit) keys.glyphs[2] = Icon::Snow;
+    keys.toggles = merged ? 1 | 2 : 1;
+    keys.lit = uint8_t((in.monitor != Monitor::Off ? 1 : 0) | (merged && s.project.input_fx.count() ? 2 : 0));
+    keys.leds[0] = in.monitor == Monitor::Auto ? colour::amber : colour::play;
+    if (!merged) keys.glyphs[1] = source_icon(in.source);
+    else { // Shift + B2 KNOB FX: Knob FX on the input; B1 and B3 as they are
+        SoftKeys shift = keys;
+        shift.labels[1] = "KNOB FX";
+        shift.lit = uint8_t((keys.lit & ~2) | (rec_fx_heard(in, s.project.knob_fx) ? 2 : 0));
+        keys = key_rows(s, std::move(keys), std::move(shift));
+    }
+    frame(p, s, keys, h);
+    const bool sockets = sockets_shown(s, state, taking);
+    if (sockets) input_sockets(p, s, c, zone::picture_y + 6, zone::picture_y + 86); // Input Config's picture, the legend below
+    else draw_take(p, s, c, state, taking);
+    if (!kit) return; // the pads play the track
     // What the pads do now, as glyph pairs: a pad (the take's outlined, any other filled) and what it does.
     struct Pair { int pad; Icon does; }; // pad: 1 the take's pad, 2 another pad, 3 the sixteen pads, 0 none (Stop)
     std::array<Pair, 2> pairs {{{2, Icon::Rec}, {0, Icon::None}}};
@@ -127,18 +164,21 @@ void draw(Paint& p, const Snapshot& s) {
     }
 }
 
-void pad(Context& c, unsigned pad, uint8_t, bool down) {
-    if (!down || c.track().engine != EngineKind::Sampler) return;
-    if (c.ui.erase) { c.notice("Erase a pad on Pads or Trim"); return; } // here the pads record; nothing is erased by accident
+void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
+    if (c.track().engine != EngineKind::Sampler) { if (!stock_record()) play_pad(c, pad, velocity, down); return; } // as Input Config's
+    if (!down) return;
+    if (c.ui.erase) { c.notice(ui::Icon::Ban, "Not on Record"); return; } // here the pads record, nothing is erased by accident: Pads or Trim erase a pad
     if (c.frozen_edit(c.ui.track)) return; // freeze plan F2c: a take onto a frozen kit asks first
     c.record_pad(c.track().bank % sampler_banks * 16 + pad);
 }
 void soft(Context& c, int key) {
     if (key == 0) c.cycle_monitor();
-    if (key == 1) c.open(PageId::InputConfig);
+    if (key == 1 && stock_record()) c.open(PageId::InputConfig);
+    else if (key == 1 && c.ui.shift) c.toggle_rec_fx(); // R8-A: Input Config's B2
+    else if (key == 1) c.open_input_chain(true);
     if (key == 2 && c.track().engine == EngineKind::Sampler && !c.host_recording()) c.open_print_sheet(); // freeze plan F2c
 }
-void push(Context& c) { if (!c.frozen_edit(c.ui.track)) c.record_press(); }
+void push(Context& c) { if (c.track().engine == EngineKind::Sampler && !c.frozen_edit(c.ui.track)) c.record_press(); }
 } // namespace
 
 const PageSpec record_page {draw, pad, no_wheel, push, soft, [](Context&, int) {}};

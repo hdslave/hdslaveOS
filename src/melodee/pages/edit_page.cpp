@@ -15,6 +15,8 @@
 #include "melodee/pages/pages.h"
 #include "melodee/shell/midi_track_jobs.h"
 #include "melodee/ui/widgets.h"
+#include "melodee/shell/pattern_name.h"
+#include "melodee/ui/pad_grid.h"
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -59,9 +61,9 @@ void bars_picture(Paint& p, const Snapshot& s, const EditPage& page) {
             if (s.track().engine == EngineKind::Midi) { // a slot by what it sends; this pattern's program (roadmap P4)
                 if (midi_track::is_cc(id)) label = midi_track::slot_label(v[size_t(midi_track::slot_address(id - midi_track::Cc1))]);
                 else if (midi_track::slot_of_address(id) >= 0) label = "SLOT " + juce::String(midi_track::slot_of_address(id) + 1);
-                else if (id == midi_track::PatternProgram0) label = "P" + juce::String(s.track().pattern % pattern_count + 1) + " PROG";
+                else if (id == midi_track::PatternProgram0) label = juce::String(pattern_name(s.track().pattern)) + " PROG";
             }
-            p.text(label, x, y, cw, 10, caps_text(shade_of(s, page, id)));
+            p.text(label, x, y - 0.5f, cw, 11, caps_text(shade_of(s, page, id))); // a box as tall as its 11 px, centred where it was
             p.text(shown.value + (shown.unit.empty() ? "" : " " + shown.unit), x, y + 10, cw, 13, plain(colour::sec, type::small, Weight::Medium));
             gauge(p, x, y + 25, cw, gauge_of(param, value), shade_of(s, page, id));
         }
@@ -73,10 +75,11 @@ void bars_picture(Paint& p, const Snapshot& s, const EditPage& page) {
 void drum_map_picture(Paint& p, const Snapshot& s) {
     const auto& t = s.track();
     auto c = colour_of(s);
-    float cw = (pw - 3 * 4) / 4, ch = (ph - 3 * 4) / 4;
+    const PadGrid grid {px, py, (pw - 3 * 4) / 4, (ph - 3 * 4) / 4, 4, 4};
+    const float cw = grid.w, ch = grid.h;
     for (unsigned pad = 0; pad < 16; ++pad) {
-        unsigned col = pad % 4, row = 3 - pad / 4; // pad 1 bottom left
-        float x = px + col * (cw + 4), y = py + row * (ch + 4);
+        const PadCell at = grid.at(pad); // pad 1 bottom left
+        const float x = at.x, y = at.y;
         int key = pad_note(s.project, t, pad).key;
         bool multi = midi_multi(t);
         bool last = drum_pads(t) && t.last_pad % sampler_pads == 16 * drum_bank(t) + pad;

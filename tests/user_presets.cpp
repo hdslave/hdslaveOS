@@ -263,7 +263,8 @@ static void freeze_ring_wavs(const std::string& card, const std::string& plugin,
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(!printer.busy());
         context.print_tick();
-        CHECK(std::string(shell->ui().notice).find("cannot hold") != std::string::npos);
+        // Notices are three words since Melodee 0.16 (N9-A): the why goes to the print log.
+        CHECK(std::string(shell->ui().notice) == "T1 not frozen" && printer.status().find("cannot hold") != std::string::npos);
         CHECK(!context.frozen(0) && !context.plugins_asleep() && !host->frozen_tracks());
         return;
     }
@@ -465,7 +466,9 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         prepare((uint64_t{1} << count) - 1);
         deliver();
         selected(smaller); // 24 independent heads cannot fit even with reuse
-        CHECK(std::string(shell->ui().notice).find("kept: cannot hold") != std::string::npos);
+        // Notices are three words since Melodee 0.16 (N9-A): the why goes to the print log.
+        CHECK(std::string(shell->ui().notice) == "T1 print kept");
+        CHECK(printer->status().find("kept its print: cannot hold") != std::string::npos);
         // Finish disposing of retired packs before driving the pager on this thread. The
         // accelerated render can then test the lock limit independently of host scheduling.
         shell->set_printer(nullptr);
@@ -533,7 +536,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         constexpr unsigned empty = 2;
         if (unload_grace) {
             CHECK(c.patterns.at[0][empty].empty());
-            c.launch(0, empty);
+            c.launch(0, empty, LaunchAt::NextBar);
             render();
             CHECK(host->pattern_of(0) == empty);
         }
@@ -544,7 +547,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         deliver();
         CHECK(!c.deep(0) && !(host->printing_tracks() & 1));
         if (unload_grace) {
-            c.launch(0, 0); // the print wins the first note of the filled pattern at the handoff bar
+            c.launch(0, 0, LaunchAt::NextBar); // the print wins the first note of the filled pattern at the handoff bar
             for (unsigned n = 0; n < 4 * rate / block && !(host->printing_tracks() & 1); ++n) render();
             CHECK(host->pattern_of(0) == 0 && (host->printing_tracks() & 1));
             c.print_tick();
@@ -577,12 +580,12 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         }
         if (change_tempo || stale_launch) c.set_tempo(1260); // after the audio engine has queued the 120 BPM pack
         if (other_lead) {
-            if (switched_off) c.track_off(0);
-            c.launch(1, 1); // another track leads the handoff bar at 120 BPM
+            if (switched_off) c.track_off(0, LaunchAt::NextBar);
+            c.launch(1, 1, LaunchAt::NextBar); // another track leads the handoff bar at 120 BPM
         }
         if (empty_handoff) {
             CHECK(c.patterns.at[0][empty].empty());
-            c.launch(0, empty);
+            c.launch(0, empty, LaunchAt::NextBar);
         }
 
         const uint32_t begin = c.now;
@@ -592,7 +595,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         for (unsigned i = 0; i < seconds * rate / block; ++i) {
             const unsigned frames = i * block;
             c.now = begin + uint32_t(uint64_t(frames) * 1000 / rate);
-            if ((empty_handoff || other_lead) && frames == 4 * rate) c.launch(0, 0);
+            if ((empty_handoff || other_lead) && frames == 4 * rate) c.launch(0, 0, LaunchAt::NextBar);
             if (i % 8 == 0) {
                 c.plugins_tick(c.now);
                 c.print_tick();
@@ -623,7 +626,9 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
             CHECK(host->active_freeze_serial(0) == previous);
             CHECK(c.frozen(0) == prior_freeze && bool(host->frozen_tracks() & 1) == prior_freeze);
             if (prior_freeze) selected(2);
-            CHECK(std::string(shell->ui().notice).find("clock changed") != std::string::npos);
+            // Notices are three words since Melodee 0.16 (N9-A): the why goes to the print log.
+            CHECK(std::string(shell->ui().notice) == (prior_freeze ? "T1 print kept" : "T1 not frozen"));
+            CHECK(printer->status().find("clock changed") != std::string::npos);
         } else {
             CHECK(switched && c.deep(0) && (c.plugins_asleep() & 1) && rack->asleep(0));
         }
@@ -657,7 +662,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
             CHECK(rack->status(0) == PluginStatus::None && (host->printing_tracks() & 1));
             if (reload_fails) fs::rename(plugin, plugin + ".unavailable");
             const unsigned target = active_lead ? 1140 : 1260;
-            if (active_lead) c.launch(1, 1);
+            if (active_lead) c.launch(1, 1, LaunchAt::NextBar);
             else c.set_tempo(int(target));
 
             const uint32_t since = c.now;
@@ -691,7 +696,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
             CHECK(!(c.thawing & 1));
             if (reload_fails) {
                 CHECK(!saw_live && c.deep(0) && (host->printing_tracks() & 1));
-                CHECK(std::string(shell->ui().notice) == "Track 1 kept: plug-in offline");
+                CHECK(std::string(shell->ui().notice) == "Track 1 kept"); // its print kept: a plug-in offline (0.16 notice form)
             } else {
                 CHECK(saw_live && !c.frozen(0) && !rack->asleep(0));
                 CHECK(!(host->printing_tracks() & 1));
@@ -727,7 +732,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         c.open_print_sheet();
         c.print_sheet_unfreeze();
         selected(1);
-        CHECK(std::string(shell->ui().notice).find("waiting to unfreeze") != std::string::npos);
+        CHECK(std::string(shell->ui().notice) == "Track 1 unfreezing"); // waits for room in the audio queue
         render();
         deliver();
         CHECK(!c.frozen(0) && !(host->frozen_tracks() & 1));
@@ -1291,23 +1296,9 @@ int main(int argc, char** argv) {
         const size_t steps = c.edits.size();
         pick_track(1);
         CHECK(ui.track == 1 && ui.page == PageId::Plugins);
-        tap(SurfaceButton::WheelPush);
-        CHECK(ui.ask == UiState::Ask::ReplacePlugin); // asked first, the kit by its name
-        CHECK(std::string(ui.ask_name.data()) == "DRUMS" && kit.engine == EngineKind::Sampler && c.edits.size() == steps);
-        tap(SurfaceButton::TopLeft); // B1: not now
-        CHECK(ui.ask == UiState::Ask::None && kit.engine == EngineKind::Sampler && ui.page == PageId::Plugins);
-        tap(SurfaceButton::WheelPush);
-        CHECK(ui.ask == UiState::Ask::ReplacePlugin);
-        c.select_track(2); // another track in hand before the answer, as MIDI Remote picks one
-        tap(SurfaceButton::TopRight); // B3 REPLACE: the answer was the other track's, so this one is asked about
-        CHECK(ui.ask == UiState::Ask::ReplacePlugin && std::string(ui.ask_name.data()) == "BASS");
-        CHECK(kit.engine == EngineKind::Sampler && project.tracks[2].engine == EngineKind::Sampler && c.edits.size() == steps);
-        tap(SurfaceButton::TopLeft);
-        pick_track(1);
-        tap(SurfaceButton::WheelPush);
-        CHECK(ui.ask == UiState::Ask::ReplacePlugin && std::string(ui.ask_name.data()) == "DRUMS");
-        tap(SurfaceButton::TopRight); // B3 REPLACE
+        tap(SurfaceButton::WheelPush); // Melodee 0.16 (D1-A): what undo restores is done at once, not asked: the kit replaced, one undo step
         CHECK(ui.ask == UiState::Ask::None && kit.engine == EngineKind::Plugin && kit.plugin == 1);
+        CHECK(project.tracks[2].engine == EngineKind::Sampler); // the track in hand only
         CHECK(c.edits.size() == steps + 1 && ui.page == PageId::Stage);
         CHECK(tr.engine == EngineKind::Plugin && tr.plugin == entry); // the track the picker was opened on: as it was
         wait([&] { return ready(1) && ready(entry); });
@@ -1328,9 +1319,10 @@ int main(int argc, char** argv) {
         CHECK(ui.page == PageId::Plugins && bass.engine == EngineKind::Sampler);
         listing("Test.clap", 2);
         turn(sine - int(ui.plugins_cursor));
-        tap(SurfaceButton::WheelPush);
-        CHECK(ui.ask == UiState::Ask::ReplacePlugin && std::string(ui.ask_name.data()) == "BASS");
-        tap(SurfaceButton::TopLeft);
+        tap(SurfaceButton::WheelPush); // Melodee 0.16 (D1-A): what undo restores is done at once, not asked: replaced, and undo brings the kit back
+        CHECK(ui.ask == UiState::Ask::None && bass.engine == EngineKind::Plugin);
+        wait([&] { return ready(bass.plugin); });
+        undo();
         CHECK(bass.engine == EngineKind::Sampler && std::string(bass.name) == "BASS");
         shell->set_plugins(nullptr);
         return 0;
@@ -1346,15 +1338,11 @@ int main(int argc, char** argv) {
         CHECK(!drawn->plugins.root.empty() && !drawn->plugins.top);
         listing("Plugins", 5); // Alpha, Beta, B, C, Test
         cursor_on("C.clap");
-        tap(SurfaceButton::WheelPush);
-        CHECK(ui.ask == UiState::Ask::ReplacePlugin && loaded() == "Test.clap");
-        fs::copy_file(plugin, folder / "A.clap"); // the web page installs one meanwhile: the rows below it move down
-        rack->card_changed();
-        listing("Plugins", 6);
-        CHECK(int(ui.plugins_cursor) == row_of("C.clap")); // the cursor went with its plug-in
-        tap(SurfaceButton::TopRight); // REPLACE
+        tap(SurfaceButton::WheelPush); // Melodee 0.16 (D1-A): what undo restores is done at once, not asked
         CHECK(ui.ask == UiState::Ask::None && loaded() == "C.clap");
         wait([&] { return ready(entry); });
+        fs::copy_file(plugin, folder / "A.clap"); // the web page installs one: the rows below it move down
+        rack->card_changed();
 
         // Push on the second folder, and again before it has listed (the rack's thread is busy opening a plug-in):
         // the second Push is not another row's.
@@ -1383,25 +1371,18 @@ int main(int argc, char** argv) {
         CHECK(!drawn->plugins.files.empty());
         const auto under = drawn->plugins.files[std::min<size_t>(drawn->ui.plugins_cursor, drawn->plugins.files.size() - 1)];
         CHECK(fs::path(under.path).filename() == "Two.clap"); // Beta's rows, still: the folder above is not in yet
-        tap(SurfaceButton::WheelPush); // so Push picks that plug-in, another than the track's: it asks
-        CHECK(ui.ask == UiState::Ask::ReplacePlugin && std::string(ui.ask_name.data()) == "Test Sine");
-        listing("Plugins", 6); // the folder above is in while the question is up: Two.clap is no row of it
-        CHECK(int(ui.plugins_cursor) == row_of("Beta")); // BACK's cursor: on the folder it came out of
-        tap(SurfaceButton::TopRight); // REPLACE: the plug-in asked about, still on the card
+        tap(SurfaceButton::WheelPush); // so Push picks that plug-in, another than the track's (Melodee 0.16 (D1-A): what undo restores is done at once, not asked)
         CHECK(ui.ask == UiState::Ask::None && loaded() == "Two.clap");
         wait([&] { return ready(entry); });
         open_picker();
         listing("Plugins", 6);
 
-        // A plug-in asked about, then deleted from the web page: REPLACE loads nothing, and says so.
-        cursor_on("B.clap");
-        tap(SurfaceButton::WheelPush);
-        CHECK(ui.ask == UiState::Ask::ReplacePlugin);
+        // A plug-in deleted from the web page: its row goes. (Melodee 0.16 asks nothing before a replace, so no
+        // question can be left open over a file that went.)
         fs::remove(folder / "B.clap");
         rack->card_changed();
         listing("Plugins", 5);
-        tap(SurfaceButton::TopRight);
-        CHECK(ui.ask == UiState::Ask::None && std::string(ui.notice) == "Not on the card" && loaded() == "Two.clap");
+        CHECK(row_of("B.clap") < 0 && loaded() == "Two.clap");
 
         // B1 from Beta, and B1 again while the plug-in opens again: the listing shown again meanwhile (the one the
         // first B1 asked for) leaves the cursor alone, and the folder above lands on the one it came out of.
@@ -1513,16 +1494,14 @@ int main(int argc, char** argv) {
         fs::last_write_time(plugin, fs::last_write_time(plugin) + std::chrono::seconds(1));
         std::string said; // no tick meanwhile: no sync
         for (int k = 0; k < 500 && (said = rack->reload_notice()).empty(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        CHECK(said.rfind("Reloaded ", 0) == 0);
+        CHECK(said.find("Test") != std::string::npos); // since Melodee 0.16 the rack gives the file's name; the shell words the notice
         c.open(PageId::Master); // Clear Track: Pad Bank + Erase + its pad, then B3
         button(SurfaceButton::PadBank, true);
         button(SurfaceButton::Erase, true);
         pad(0);
         button(SurfaceButton::Erase, false);
         button(SurfaceButton::PadBank, false);
-        CHECK(ui.ask == UiState::Ask::ClearTrack);
-        tap(SurfaceButton::TopRight);
-        CHECK(!tr.used());
+        CHECK(ui.ask == UiState::Ask::None && !tr.used()); // Melodee 0.16 (D1-A): cleared at once, undo brings it back
         wait([&] { return rack->status(entry) == PluginStatus::None; });
         for (int k = 0; k < 20; ++k) tick();
         undo();
@@ -1565,9 +1544,7 @@ int main(int argc, char** argv) {
         pad(0);
         button(SurfaceButton::Erase, false);
         button(SurfaceButton::PadBank, false);
-        CHECK(ui.ask == UiState::Ask::ClearTrack);
-        tap(SurfaceButton::TopRight);
-        CHECK(!tr.used());
+        CHECK(ui.ask == UiState::Ask::None && !tr.used()); // Melodee 0.16 (D1-A): cleared at once, undo brings it back
         let_go(entry);
         CHECK(rack->states()[entry].empty()); // nothing uses it: the project saved now does not carry it
         undo();
@@ -2810,7 +2787,7 @@ int main(int argc, char** argv) {
         auto& t7 = project.tracks[6];
         CHECK(t7.engine == EngineKind::Plugin && t7.plugin == oldest);
         CHECK(c.edits.size() == named); // the oldest step dropped, the new track's kept
-        CHECK(std::string(ui.notice) == "Oldest undo step let go"); // and said
+        CHECK(std::string(ui.notice) == "Undo step dropped"); // and said (0.16 notice form)
         shell->set_plugins(nullptr);
         return 0;
     }
@@ -2821,10 +2798,8 @@ int main(int argc, char** argv) {
         open_picker();
         listing("Plugins", 2);
         cursor_on("C.clap");
-        tap(SurfaceButton::WheelPush);
-        CHECK(ui.ask == UiState::Ask::ReplacePlugin);
-        tap(SurfaceButton::TopRight);
-        CHECK(loaded() == "C.clap");
+        tap(SurfaceButton::WheelPush); // Melodee 0.16 (D1-A): replaced at once
+        CHECK(ui.ask == UiState::Ask::None && loaded() == "C.clap");
         wait([&] { return ready(entry); });
         set_control("Wave", 1000);
         wait([&] { return values(entry)[1] == 2; });
@@ -3080,7 +3055,7 @@ int main(int argc, char** argv) {
         wait(looking); // open again, its list not whole yet: said, and nothing moves
         ui.notice[0] = 0;
         wheel(1);
-        CHECK(std::string(ui.notice) == "Looking for presets" && !ui.preset_due);
+        CHECK(std::string(ui.notice) == "Still loading" && !ui.preset_due); // Melodee 0.16's words
         wait(whole);
         CHECK(playing() == all[3].index && std::string(ref.preset) == "/user/My Patch");
 
@@ -3132,7 +3107,7 @@ int main(int argc, char** argv) {
         wait([&] { return whole() && std::string(ref.preset) == "/user/Other"; });
         to_factory();
         c.midi_program(1, 4); // the list whole: taken at once (Other again, so the walks below start past Mid)
-        CHECK(c.program_waiting[entry] < 0 && std::string(ui.notice) == "Program 5: Other");
+        CHECK(c.program_waiting[entry] < 0 && std::string(ui.notice) == "Program 5 \xc2\xb7 Other"); // Melodee 0.16's form
         wait([&] { return whole() && playing() == all[4].index; });
 
         // A frozen track asks before its preset changes, and not for a turn against the list's end; the keys,
@@ -3330,13 +3305,11 @@ int main(int argc, char** argv) {
     automated_limiter_wav(card, source, *samples);
     tr.pads[0].start = 32;
     tr.pads[0].end = 96;
-    chord();
-    CHECK(ui.name.target == NameTarget::Sample);
-    ui.name.set("Slice");
-    tap(SurfaceButton::TopRight);
+    chord(); // Save Sample names itself (Melodee 0.16, D10-A): after the pad's sample, " 2" as Kick.wav is taken, no Name sheet
+    CHECK(!ui.name.open());
     samples->service(hardware);
     SampleData saved;
-    CHECK(read_wav((root / "Slice.wav").string(), saved).empty());
+    CHECK(read_wav((root / "Kick 2.wav").string(), saved).empty());
     CHECK(saved.frames == 64 && saved.left[32] == 0.25f && saved.right[32] == 0.5f);
     c.open(PageId::Samples);
     chord();
@@ -3411,14 +3384,12 @@ int main(int argc, char** argv) {
         other.pads[0].end = 128;
         c.select_track(0);
         c.open(PageId::Edit);
-        chord();
-        CHECK(ui.name.target == NameTarget::Sample);
-        ui.name.set("Mine");
+        chord(); // Save Sample saves at once (no Name sheet since Melodee 0.16): the job carries track 1's pad
+        CHECK(!ui.name.open());
         c.select_track(1);
-        tap(SurfaceButton::TopRight);
         samples->service(hardware);
         SampleData mine;
-        CHECK(read_wav((root / "Mine.wav").string(), mine).empty());
+        CHECK(read_wav((root / "Kick 3.wav").string(), mine).empty());
         CHECK(mine.frames == 64); // track 1's pad's region, not track 2's whole sample
         c.select_track(0);
         c.open(PageId::Samples);
@@ -3492,8 +3463,6 @@ int main(int argc, char** argv) {
         project.tracks[1].bank = 1; // another bank letter in hand
         same([&] { c.open(PageId::Edit); chord(); CHECK(ui.name.target == NameTarget::Sound); }, [&] { c.select_track(3); }, [&] { c.select_track(2); });
         same([&] { c.open(PageId::Samples); chord(); CHECK(ui.name.target == NameTarget::Bank); }, [&] { c.select_track(1); },
-             [&] { c.select_track(0); });
-        same([&] { c.open(PageId::Edit); chord(); CHECK(ui.name.target == NameTarget::Sample); }, [&] { c.select_track(1); },
              [&] { c.select_track(0); });
         same([&] { c.name_track(2); CHECK(ui.name.target == NameTarget::Track); }, [&] { c.select_track(0); }, [&] { c.select_track(2); });
         same([&] { c.name_scene(2); CHECK(ui.name.target == NameTarget::Scene); }, [&] { project.scene = 0; }, [&] { project.scene = 2; });

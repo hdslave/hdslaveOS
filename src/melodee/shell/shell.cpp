@@ -3,6 +3,8 @@
 #include "melodee/shell/app_profile.h"
 #include "melodee/shell/shell.h"
 #include "melodee/shell/files_view.h"
+#include "melodee/shell/fader_job.h"
+#include "melodee/shell/screen_view.h"
 #include "melodee/shell/stock_seq.h"
 #include "melodee/shell/features.h"
 #include "melodee/crash_log.h"
@@ -22,6 +24,7 @@
 #include "melodee/pages/pages.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/history_jobs.h"
+#include "melodee/shell/options_sheet.h"
 #include "melodee/shell/new_track.h"
 #include "melodee/shell/card_access.h"
 #include "melodee/shell/fader.h"
@@ -48,6 +51,7 @@
 #include "melodee/shell/seq_layer.h"
 #include "melodee/shell/shift_pads.h"
 #include "melodee/shell/track_colours.h"
+#include "melodee/shell/wave_gain.h"
 #include "surface/controls.h"
 #include <algorithm>
 #include <cmath>
@@ -78,6 +82,7 @@ void let_go(Context& c, Button b) {
     default: break;
     }
 }
+
 } // namespace
 
 Shell::Shell(EngineHost& host)
@@ -95,8 +100,24 @@ void Shell::load_engine() {
 
 void Shell::start_settings(const std::string& text) {
     ui_.settings.read(text);
+    main_volume_from_settings();
     want_audio_format();
     refresh_wanted.store(uint8_t(ui_.settings.refresh_fps()), std::memory_order_relaxed);
+}
+
+void Shell::main_volume_to(uint8_t value, uint32_t now) {
+    volume_heard = value;
+    main_volume.store(main_volume_gain(value), std::memory_order_relaxed);
+    if (ui_.settings.main_volume == value) return;
+    ui_.settings.main_volume = value;
+    context_.settings_save_at = std::max<uint32_t>(now, 1) + 1000; // a knob turns in many steps: the card gets the last
+}
+
+void Shell::main_volume_from_settings() {
+    // A control that has spoken already (an MPC's pot as it reports where it sits, a turn before the card was read)
+    // is where the volume is: the settings take its value, the sound keeps it.
+    if (volume_heard >= 0) ui_.settings.main_volume = uint8_t(volume_heard);
+    else main_volume.store(main_volume_gain(ui_.settings.main_volume), std::memory_order_relaxed);
 }
 
 namespace {
@@ -131,6 +152,18 @@ void Shell::midi_panic(uint32_t now) {
     ++context_.heavy_serial;
     context_.now = now;
     context_.midi_panic();
+}
+
+void Shell::usb_host_answer(UsbHost::Answer answer, uint32_t now) {
+    std::lock_guard<std::mutex> guard(lock);
+    context_.now = now;
+    context_.usb_host_answer(answer);
+}
+
+void Shell::usb_cards(const std::vector<std::string>& names, uint32_t now) {
+    std::lock_guard<std::mutex> guard(lock);
+    context_.now = now;
+    context_.usb_cards(names);
 }
 
 void Shell::midi_lost() {
@@ -259,7 +292,7 @@ void Shell::surface(const SurfaceEvent& event, uint32_t now) {
         }
     }
     switch (SurfaceControl(input.index)) {
-    case SurfaceControl::MainVolume: main_volume.store(main_volume_gain(input.value), std::memory_order_relaxed); break;
+    case SurfaceControl::MainVolume: main_volume_to(input.value, now); break;
     case SurfaceControl::K1: pot(0, input.value, event.syncing); break;
     case SurfaceControl::K2: pot(1, input.value, event.syncing); break;
     case SurfaceControl::K3: pot(2, input.value, event.syncing); break;
@@ -279,7 +312,70 @@ void Shell::surface(const SurfaceEvent& event, uint32_t now) {
     }
 }
 
+bool Shell::console_changes(const std::function<void()>& inputs) {
+    auto before = std::make_unique<UsageMark>();
+    { std::lock_guard<std::mutex> guard(lock); usage_mark(*before); }
+    inputs();
+    std::lock_guard<std::mutex> guard(lock);
+    return usage_changed(*before);
+}
+
+bool Shell::console_wheel(int delta, uint32_t now) {
+    return console_changes([&] {
+        SurfaceEvent event;
+        event.input.kind = SurfaceInput::Kind::Control;
+        event.input.index = uint8_t(SurfaceControl::Wheel);
+        event.input.delta = delta;
+        surface(event, now);
+    });
+}
+
+Binding Shell::console_card(unsigned n, bool shift) {
+    std::lock_guard<std::mutex> guard(lock);
+    if (n == 3) return fader_job(*project_, ui_).binding; // the fader, after the cards
+    if (n > 2) return {};
+    return page_bindings(*project_, ui_, context_.pattern(), shift)[n];
+}
+
+// As pot() turns a card, the pot's position left out: the console turns it by steps (melodee/console/).
+void Shell::console_turn(unsigned n, bool shift, int steps, bool fine, uint32_t now) {
+    std::lock_guard<std::mutex> guard(lock);
+    ++context_.heavy_serial;
+    context_.now = now;
+    last_input_ = now;
+    if (n > 3 || !steps || ui_.loading || ui_.update.phase != 0 || card_owns_controls(ui_)) return;
+    if (ui_.menu || ui_.history || ui_.options != UiState::Options::None || ui_.ask != UiState::Ask::None) return; // a sheet over the cards: they wait
+    if (n == 3) { // the fader's job here (shell/fader_job.h), as fader_move() applies it, its position let go
+        const auto job = fader_job(*project_, ui_);
+        if (!job.binding.bound()) return;
+        ui_.fader_moved_at = now;
+        if (fine) context_.fine_edit(job.binding, steps);
+        else context_.apply(job.binding, std::clamp(job.binding.value + steps, job.binding.min, job.binding.max));
+        return;
+    }
+    auto bindings = page_bindings(*project_, ui_, context_.pattern(), shift);
+    if (!ui_.browse.up() && ui_.page == PageId::Samples
+        && (bindings[n].kind == Binding::Kind::BrowseStart || bindings[n].kind == Binding::Kind::BrowseEnd || bindings[n].kind == Binding::Kind::BrowseZoom)
+        && context_.browse_open(bindings[n].kind == Binding::Kind::BrowseZoom ? unsigned(bindings[n].id) : bindings[n].kind == Binding::Kind::BrowseEnd))
+        bindings = page_bindings(*project_, ui_, context_.pattern(), shift);
+    if (focus_handle(ui_, bindings[n])) bindings = page_bindings(*project_, ui_, context_.pattern(), shift);
+    const auto& b = bindings[n];
+    if (!b.bound()) return;
+    if (shift) ui_.shift_used = true;
+    if (ui_.seq_held) ui_.seq_used = true;
+    if (ui_.erase) ui_.erase_used = true;
+    if (ui_.levels_held) ui_.levels_used = true;
+    if (ui_.sheet_open && ui_.page == PageId::Roll) ui_.sheet_open = false; // a card leaves Roll's sheet and does its job
+    ui_.turning = int8_t(n); ui_.turned_at = now; ui_.last_pot = int8_t(n); ui_.last_pot_shift = shift;
+    learn_fader(context_, b, n);
+    if (fine) context_.fine_edit(b, steps);
+    else context_.apply(b, std::clamp(b.value + steps, b.min, b.max));
+    auto& pot = ui_.pots[n];
+    pot.engaged = false; pot.bound = 0; // the value left the knob: it picks it up again
+}
+
 void Shell::usage_mark(UsageMark& mark) const {
+    static_assert(std::is_trivially_copyable_v<UiState>, "copied and compared as bytes here: no string or vector in UiState");
     std::memcpy(static_cast<void*>(&mark.ui), &ui_, sizeof(UiState)); // every byte, so an unchanged state compares equal
     mark.pushes = context_.edits.pushes; mark.sent = context_.sent; mark.dirty = context_.dirty;
 }
@@ -317,10 +413,11 @@ void Shell::button(Button b, bool pressed) {
     if (pressed && b != Button::Erase && b != Button::Shift && ui_.erase) ui_.erase_used = true; // Erase + a button: its release erases nothing
     // Erase's release is a press of its own (a tap erases the thing in focus): one undo step, as any page press.
     // The encoder's too: its tap acts when it is let go (held, it opens the MENU: shell/menu.h). And Mute's on the
-    // mixer's FX block (a tap switches the lit effect: shell/mute_mode.h), and the mixer's Minus / Plus (held, the
-    // strips or the card: shell/mixer_channels.h).
-    const bool release_acts = b == Button::Erase || b == Button::WheelPush || (b == Button::Mute && mixer_fx_lit(ui_))
-                           || ((b == Button::Minus || b == Button::Plus) && mixer_view.down);
+    // FX doors (the mixer's FX block, a chain page, Stage's FX: a tap switches the effect in hand, shell/mute_mode.h;
+    // (b) step 6), and the mixer's Minus / Plus (held, the strips or the card: shell/mixer_channels.h).
+    const bool release_acts = b == Button::Erase || b == Button::WheelPush
+                           || (b == Button::Mute && !ui_.fx_panel && fx_door_chain(context_.project, ui_) >= 0)
+                           || ((b == Button::Minus || b == Button::Plus) && mixer_view.down) || (b == Button::TopRight && ui_.to_pads_hold.down);
     if ((!pressed && !release_acts) || b == Button::Shift || ((b == Button::Minus || b == Button::Plus) && ui_.shift)) { press(b, pressed); return; }
     PageEdit step(context_, b, false);
     press(b, pressed);
@@ -333,12 +430,16 @@ void Shell::press(Button b, bool pressed) {
     if (b == Button::TopLeft && !pressed && stock_sequencer()) stock_bpm_release(context_); // the stock app's B1: the BPM pop-up closes, a tap Preview
     if (b == Button::Shift) {
         ui.shift = pressed;
-        if (pressed) ui.shift_used = false;
+        if (pressed) { ui.shift_used = false; roll_shift_down(context_); } // Roll with pads held: their notes marked (issue 110)
         else if (ui.page == PageId::Roll) roll_shift_up(context_); // Roll: marking ends, or a tap clears the marks
         return;
     }
     if (b == Button::Minus && !pressed && history_hold.down) { // Shift + Minus let go: a tap undoes one step
         if (history_release(history_hold)) context_.undo();
+        return;
+    }
+    if (b == Button::TopRight && !pressed && ui.to_pads_hold.down) { // Chop's B3 let go: a tap lays the slices (shell/slices_to_pads.h)
+        if (to_pads_release(ui.to_pads_hold)) chop_to_pads_now(context_);
         return;
     }
     if ((b == Button::Minus || b == Button::Plus) && !pressed && mixer_view.down && (b == Button::Plus) == (mixer_view.way > 0)) {
@@ -351,6 +452,7 @@ void Shell::press(Button b, bool pressed) {
         bool tap = encoder_release(enc);
         if (ui.lesson && !lesson_takes_push(ui)) return; // a lesson: Push acts only as its step
         if (tap && ui.history) { history_go(context_); return; } // the undo list: to the state under the cursor
+        if (tap && ui.options != UiState::Options::None) { options_push(context_); return; } // a device's options (shell/options_sheet.h)
         if (tap && !ui.menu && ui.ask == UiState::Ask::None && !ui.name.open() && !ui.exit_open && !card_owns_controls(ui)) {
             page_spec(ui.page).push(context_);
             if (ui.lesson) lesson_push(ui, context_.now);
@@ -365,7 +467,7 @@ void Shell::press(Button b, bool pressed) {
     if (new_track_lock(context_, b, pressed)) return; // an empty track in hand: made or left first (shell/new_track.h)
     if (ui.name.open()) { // the Name sheet takes the controls it uses; Play and Stop still work
         if (!pressed) { if (b == Button::TapTempo) tap.down = false; let_go(context_, b); return; }
-        if (stock_record() && ui.name.target == NameTarget::Sample) { // the stock app's Save Sample (shell/name_entry.h stock_*)
+        if (stock_record() && (ui.name.target == NameTarget::Sample || ui.name.place)) { // the stock app's Save Sample and Save sheet (shell/name_entry.h stock_*)
             switch (b) {
             case Button::TopLeft: context_.cancel_name(); return;
             case Button::TopMiddle: if (ui.shift) { ui.shift_used = true; ui.name.clear(); } else ui.name.stock_erase(); return; // Shift: Erase All
@@ -376,13 +478,17 @@ void Shell::press(Button b, bool pressed) {
             default: return;
             }
         }
+        if (ui.name.target == NameTarget::ProjectFind && (b == Button::Minus || b == Button::Plus)) { // FIND: what is found, a page at a time
+            context_.find_move(b == Button::Plus ? int(UiState::ProjectFind::shown) : -int(UiState::ProjectFind::shown));
+            return;
+        }
         switch (b) {
         case Button::TopLeft: context_.cancel_name(); return;
-        case Button::TopMiddle: if (!ui.name.caps_only) ui.name.lower = !ui.name.lower; return;
+        case Button::TopMiddle: context_.typer.next_case(ui.name); return;
         case Button::TopRight: case Button::WheelPush: context_.finish_name(); return;
-        case Button::Erase: if (ui.shift) { ui.shift_used = true; ui.name.clear(); } else ui.name.erase(); return;
-        case Button::Minus: ui.name.move(-1); return;
-        case Button::Plus: ui.name.move(1); return;
+        case Button::Erase: if (ui.shift) { ui.shift_used = true; ui.name.clear(); } else context_.typer.erase(ui.name); return;
+        case Button::Minus: context_.typer.move(ui.name, -1); return;
+        case Button::Plus: context_.typer.move(ui.name, 1); return;
         case Button::Play: case Button::Stop: break;
         default: return;
         }
@@ -393,6 +499,8 @@ void Shell::press(Button b, bool pressed) {
     // The undo list (shell/history_list.h): B1 back, B3 goes there, Minus / Plus move; any other button closes it
     // and does its own job.
     if (pressed && ui.history && !ui.exit_open && history_button(context_, b)) return;
+    // A device's options (shell/options_sheet.h): B1 back, B3 or Push the row; any other button closes it.
+    if (pressed && ui.options != UiState::Options::None && !ui.exit_open && options_button(context_, b)) return;
     if (b == Button::Seq && (!ui.exit_open || !pressed)) { seq_press(context_, pressed); return; } // tap, hold or Shift (shell/seq_layer.cpp)
     if (pressed && !ui.exit_open && seq_button(context_, b)) return; // Seq held: B1-B3, Minus / Plus, Stop, Seq Record, Push
     if (pressed && !ui.exit_open && (b == Button::TopLeft || b == Button::TopMiddle || b == Button::TopRight) &&
@@ -467,10 +575,10 @@ void Shell::press(Button b, bool pressed) {
             ui.shift_used = true;
             if (ui.pad_bank) ui.pad_bank_used = true;
             if (ui.seq_held) ui.seq_used = true;
-            if (ui.copying != UiState::Copying::Off) { context_.notice(ui.moving ? "Move off" : "Copy off"); ui.stop_copying(); }
+            if (ui.copying != UiState::Copying::Off) { copy_off_notice(context_); ui.stop_copying(); }
             else copy_press(context_, kit_pads(), key_pads());
         } else if (ui.copying != UiState::Copying::Off) { // Erase alone leaves copying (or a track move)
-            context_.notice(ui.moving ? "Move off" : "Copy off");
+            copy_off_notice(context_);
             ui.stop_copying();
         } else if (song_buttons()) {
             ui.erase_used = true; // the clip goes as Erase goes down; its release erases nothing more
@@ -491,7 +599,7 @@ void Shell::press(Button b, bool pressed) {
         // Only the soft keys answer: B1 stays (even while a save to leave after is on its way), B2 turns
         // the MPC off, B3 leaves for the stock app. Push presses the key the wheel highlights.
         if (b == Button::WheelPush && !ui.exit_off) b = ui.exit_pick == 2 ? Button::TopRight : ui.exit_pick == 1 ? Button::TopMiddle : Button::TopLeft;
-        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_saved = false; leave_after_save = -1; off_after_save = false; }
+        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_saved = ui.exit_asked = false; leave_after_save = -1; off_after_save = false; }
         if ((b == Button::TopMiddle || b == Button::TopRight) && leave_after_save < 0) {
             off_after_save = ui.exit_off = b == Button::TopMiddle;
             context_.send({Command::Type::Stop});
@@ -581,15 +689,16 @@ void Shell::press(Button b, bool pressed) {
         else context_.stop();
         break;
     case Button::SeqRecord:
-        if (ui.erase) { ui.erase_used = true; erase_selected_pad(context_); break; } // the selected pad's notes, asked first
+        if (ui.erase) { ui.erase_used = true; erase_selected_pad(context_); break; } // the selected pad's notes (one undo)
         if (ui.shift) { context_.capture(); break; } // Recall: the last bars played, into the next empty pattern (Capture)
         context_.seq_record(); // arm, record now, or stop recording; a take is undone like any edit (Shift + Minus)
         break;
     case Button::TapTempo:
         if (ui.shift) { // Shift: the metronome, Off -> On -> Rec (only while Seq Record)
             context_.set_click(context_.ui.settings.click + 1u);
-            static const char* const modes[] {"Metronome off", "Metronome on", "Metronome: rec"};
-            context_.notice(modes[context_.ui.settings.click % 3]);
+            static const char* const modes[] {"Metronome off", "Metronome on", "Metronome on rec"};
+            static const char* const stock[] {"Metronome off", "Metronome on", "Metronome: rec"}; // the stock app's words
+            context_.notice(ui::Icon::Metro, modes[context_.ui.settings.click % 3], stock[context_.ui.settings.click % 3]);
             break;
         }
         context_.tap_tempo();
@@ -618,7 +727,7 @@ void Shell::press(Button b, bool pressed) {
         else page.nudge(context_, 1);
         break;
     // The pads the tracks (Pad Bank held, a track move or copy): B2 MOVE, B3 COPY, B1 back (shell/pad_bank.h).
-    // Note Repeat on: B1-B3 are its rate (Shift: triplets), except on Arp and Chord.
+    // Note Repeat held (latched: on Roll and Step Edit's PLAY, shell/note_repeat.h): B1-B3 are its rate (Shift: triplets).
     case Button::TopLeft: case Button::TopMiddle: case Button::TopRight: {
         int key = b == Button::TopLeft ? 0 : b == Button::TopMiddle ? 1 : 2;
         if (levels_held_cards(*project_, ui)) { // 16 Levels held: its keys, by the type (shell/levels_keys.h); its release toggles nothing
@@ -671,9 +780,9 @@ void Shell::check_pickup(unsigned n, const Binding& binding, int position) {
 }
 
 void Shell::pot(unsigned n, int position, bool syncing) {
-    if ((ui_.menu || ui_.history) && !syncing) return; // the MENU or the undo list is up: the cards under it wait
+    if ((ui_.menu || ui_.history || ui_.options != UiState::Options::None) && !syncing) return; // the MENU, the undo list or options up: the cards wait
     auto bindings = page_bindings(*project_, ui_, context_.pattern());
-    // Samples, K2 / K3 on an audio file: its trim sheet comes up, the file read (shell/browse_trim.h).
+    // Samples, K2 (or Shift + K1 / K2) on an audio file: its trim sheet comes up, the file read (shell/browse_trim.h).
     if (!syncing && !ui_.browse.up() && ui_.page == PageId::Samples
         && (bindings[n].kind == Binding::Kind::BrowseStart || bindings[n].kind == Binding::Kind::BrowseEnd || bindings[n].kind == Binding::Kind::BrowseZoom)
         && context_.browse_open(bindings[n].kind == Binding::Kind::BrowseZoom ? unsigned(bindings[n].id) : bindings[n].kind == Binding::Kind::BrowseEnd))
@@ -700,6 +809,7 @@ void Shell::pot(unsigned n, int position, bool syncing) {
     }
     check_pickup(n, b, before);
     ui_.turning = int8_t(n); ui_.turned_at = context_.now; ui_.last_pot = int8_t(n); ui_.last_pot_shift = ui_.shift;
+    ui_.last_pot_page = ui_.page;
     if (ui_.shift) ui_.shift_used = true;
     if (ui_.ask != UiState::Ask::None) return; // a question open: the pots wait
     if (ui_.erase && b.kind == Binding::Kind::KnobParam) { // Erase + pot on Knob FX's cards: back to the effect's initial value
@@ -751,7 +861,7 @@ void Shell::pot(unsigned n, int position, bool syncing) {
         release(pot);
         return;
     }
-    if (int initial = 0; ui_.erase && feel_reset_value(b, initial)) { // Time Correct's cards: back to as written
+    if (int initial = 0; ui_.erase && feel_reset_value(b, initial)) { // a pattern's feel (Time Correct's cards, Patterns K3): back to as written
         context_.apply(b, initial);
         pot.engaged = false; pot.bound = 0;
         return;
@@ -766,13 +876,15 @@ void Shell::wheel(int delta) {
     if (ui_.exit_open) { if (!ui_.exit_off) ui_.exit_pick = key_pick_turn(ui_.exit_pick, delta); return; } // STAY, POWER OFF, MPC APP
     if (ui_.ask == UiState::Ask::Flatten) { ui_.ask_target = std::clamp<int32_t>(ui_.ask_target + delta, 0, flatten_tail_max); return; } // the tail
     if (ui_.ask != UiState::Ask::None) { ui_.ask_pick = key_pick_turn(ui_.ask_pick, delta, 0b101); return; } // CANCEL or the verb
+    if (ui_.name.target == NameTarget::ProjectFind) { context_.find_move(delta); return; } // FIND: what is found
     if (ui_.name.open()) { // Shift: the character under the cursor; else the cursor
-        if (stock_record() && ui_.name.target == NameTarget::Sample) { ui_.name.stock_turn(delta); return; } // the stock app's Save Sample
-        if (ui_.shift) { ui_.shift_used = true; ui_.name.step_char(delta); } else ui_.name.move(delta);
+        if (stock_record() && (ui_.name.target == NameTarget::Sample || ui_.name.place)) { ui_.name.stock_turn(delta); return; } // the stock app's Save Sample and Save sheet
+        if (ui_.shift) { ui_.shift_used = true; ui_.name.step_char(delta); } else context_.typer.move(ui_.name, delta);
         return;
     }
     if (ui_.menu) { menu_wheel(context_, delta); return; } // the MENU: the wheel walks its cards or tiles
     if (ui_.history) { history_wheel(context_, delta); return; } // the undo list: its rows
+    if (ui_.options != UiState::Options::None) { options_wheel(context_, delta); return; } // a device's options: its rows
     if (ui_.colour_sheet) { track_colour_wheel(context_, delta); return; } // TRACK COLOUR: the next colour
     if (ui_.levels_sheet) { levels_sheet_wheel(context_, delta); return; } // 16 Levels' FILE: its rows (SET: nothing)
     if (stock_levels_held(*project_, ui_)) { // the stock app's 16 Levels held: its scale, a step a detent
@@ -783,7 +895,7 @@ void Shell::wheel(int delta) {
     if (levels_held_cards(*project_, ui_) && LevelsKind(context_.track().levels_kind % unsigned(LevelsKind::Count)) == LevelsKind::Chords) {
         ui_.levels_used = true; // 16 Levels held, of type Chords: the encoder picks the progression from the card, as on Keys' Prog layout
         prog_wheel(context_, delta);
-        if (const auto& prog = context_.track().prog; prog.file[0]) context_.notice(std::string(prog.file).substr(0, 28)); // which one
+        if (const auto& prog = context_.track().prog; prog.file[0]) context_.notice(ui::Icon::Chord, notice_name(prog.file)); // which one
         return;
     }
     if (tap.down) { // Tap Tempo held, as on the stock app: the tempo by a whole BPM, the Tempo page showing meanwhile
@@ -798,9 +910,14 @@ void Shell::wheel(int delta) {
         if (!ui_.prog_storing) prog_wheel(context_, delta);
         return;
     }
-    if (ui_.shift && ui_.last_pot >= 0 && ui_.page != PageId::Patterns && ui_.page != PageId::Roll && ui_.page != PageId::Chop // Patterns: locates by Q; Roll: marks notes; Chop: hit to hit
-        && ui_.page != PageId::StepEdit && ui_.page != PageId::Scenes // hdslaveOS: these pages own Shift + wheel
-        && !(ui_.page == PageId::Motion && ui_.motion_draw)) { // Motion, drawing: the page's (moves the point under the cursor)
+    // A pot turned on another page is not the one in hand: its card there would change unseen (issue 119).
+    if (ui_.shift && ui_.last_pot >= 0 && ui_.last_pot_page == ui_.page
+        && ui_.page != PageId::Patterns && ui_.page != PageId::Roll && ui_.page != PageId::Chop // Patterns: locates by Q; Roll: marks notes; Chop: hit to hit
+        && ui_.page != PageId::Scenes // Sequences: the sequence's colour (issue 119: it set Follow or Chance after a K1 / K3 turn)
+        && ui_.page != PageId::StepEdit // hdslaveOS: Step Edit owns Shift + wheel (the stock app's too: the place by 10 ticks)
+        && !(ui_.page == PageId::Motion && ui_.motion_draw) // Motion, drawing: the page's (moves the point under the cursor)
+        && !(ui_.plugin_panel.screen && plugin_screen_place(*project_, ui_, context_.prints.freeze).entry >= 0 // a plug-in's own page: its
+             && plugin_screen_place(*project_, ui_, context_.prints.freeze).area == 0)) { // wheel, Shift and all (its screen reads in.shift)
         // Shift + wheel: fine edit of the last pot touched, one step a detent.
         ui_.shift_used = true;
         auto bindings = page_bindings(*project_, ui_, context_.pattern(), ui_.last_pot_shift);
@@ -827,7 +944,7 @@ void Shell::pad(unsigned pad, uint8_t velocity, bool down) {
         // all it started: its notes, the step it held on Steps, the pattern it held under Seq.
         context_.release_pad(pad);
         context_.live_erase_release(pad); // Erase + pad while playing: the erasing stops
-        if (ui_.held_step >= 0 && unsigned(ui_.held_step) % bar_steps == pad % 16) ui_.held_step = -1;
+        if (ui_.held_step >= 0 && unsigned(ui_.held_step) % bar_steps == pad % 16) { ui_.held_step = -1; ui_.held_trig = false; ui_.held_step_button = false; }
         if (ui_.held_note == int(pad % 16)) ui_.held_note = -1; // Roll's note held for its locks
         if (ui_.pattern_held >= 0 && unsigned(ui_.pattern_held) % pattern_pads == pad % 16) ui_.pattern_held = -1; // a pattern of any bank
         context_.close_hold(pad);
@@ -846,6 +963,7 @@ void Shell::hit(unsigned pad, uint8_t velocity, bool down) {
     if (down && ui_.erase) ui_.erase_used = true; // Erase + pad: its release deletes nothing
     if (!down) { // a release goes where its press went
         pad_let_go[pad % 16] = context_.now + 1; // its light fades from here
+        if (ui_.name.open()) context_.typer.release(ui_.name, pad);
         if (ui_.name.open() || ui_.colour_sheet) return;
         if (loop_held_pad(context_, pad, false)) return;
         if (seq_pad(context_, pad, false)) return;
@@ -854,14 +972,17 @@ void Shell::hit(unsigned pad, uint8_t velocity, bool down) {
         return;
     }
     if (ui_.menu && !ui_.exit_open && ui_.ask == UiState::Ask::None) { menu_pad(context_, pad); return; } // the MENU: GO's pads open their places
-    if (ui_.shift && new_track_locked(context_)) return; // Shift + pad's pages wait while an empty track is in hand
+    if (ui_.shift && new_track_locked(context_) && !shift_pad_passes_lock(pad)) return; // Shift + pad's jobs wait while an empty track is in hand, but Project's and Settings'
     // A press: what the pads are now, the same choice their lights make (shell/pad_context.h, shell/pad_lights.cpp).
     unsigned kit = context_.track().bank % sampler_banks * 16 + pad % 16;
     switch (pad_context(ui_, context_.track(), pad_facts(), pad)) {
     case PadContext::Sheet: return; // a sheet or a question over the page
     case PadContext::ColourPick: track_colour_pad(context_, pad); return; // TRACK COLOUR: the pad's colour
     case PadContext::Tracks: track_pad(context_, pad); end_copy_away(); return; // Pad Bank + pad: that track (or a track copy's)
-    case PadContext::Name: ui_.name.pad(pad, context_.now); return; // the pads type
+    case PadContext::Name: // the pads type; in FIND pads 1 and 3 walk what is found
+        if (ui_.name.target == NameTarget::ProjectFind && (pad == NameEntry::before_pad || pad == NameEntry::next_pad)) context_.find_move(pad == NameEntry::next_pad ? 1 : -1);
+        else context_.typer.press(ui_.name, pad, context_.now);
+        return;
     case PadContext::LoopHeld: loop_held_pad(context_, pad, true); return; // Loop held: the loop grid on any page
     case PadContext::PatternCopy: pattern_copy_pad(context_, pad); return; // Shift + Erase with Seq held: from, then to
     case PadContext::SeqLayer: seq_pad(context_, pad, true); return; // Seq held: the selected track's patterns (shell/seq_layer.cpp)
@@ -876,7 +997,7 @@ void Shell::hit(unsigned pad, uint8_t velocity, bool down) {
     case PadContext::ResamplePick: context_.resample_pad(kit); return; // Resample (Shift + Pad 11): this pad gets the render
     case PadContext::KeyCopy: key_copy_pad(context_, pad); return;   // a key's notes onto another key (shell/erase_copy.h)
     case PadContext::StepCopy: step_copy_pad(context_, pad); return; // a step onto another step
-    case PadContext::KeyErase: key_erase_pad(context_, pad); return; // that key's notes, once B3 says so
+    case PadContext::KeyErase: key_erase_pad(context_, pad); return; // that key's notes (one undo)
     case PadContext::PadErase: // stopped, the pad empty; playing or recording, its notes out of the pattern
         if (host.playing()) context_.live_erase_press(pad, kit); // as on the MPC: only the notes passed while held
         else if (ui_.recording) context_.erase_pad_notes(kit);
@@ -886,7 +1007,7 @@ void Shell::hit(unsigned pad, uint8_t velocity, bool down) {
         if (ui_.copy_from < 0) { // first the pad to copy, and its track: Pad Bank + pad between takes it to another kit (issue 48)
             if (context_.track().pads[kit].used()) {
                 ui_.copy_from = int8_t(kit); ui_.copy_track = uint8_t(ui_.track % track_count); context_.track().last_pad = uint8_t(kit);
-            } else context_.notice(pad_text("Empty", kit));
+            } else context_.notice(ui::Icon::Ban, pad_text("Empty", kit));
             return;
         }
         if (ui_.copy_track == ui_.track % track_count && unsigned(ui_.copy_from) == kit) return; // then where it goes
@@ -934,8 +1055,8 @@ void Shell::end_copy_away() {
     bool here = true; // tracks, patterns: on any page
     switch (ui_.copying) {
     case UiState::Copying::Pads: here = kit_pads(); break;
-    case UiState::Copying::Keys: here = key_pads() || ui_.page == PageId::Roll || (ui_.page == PageId::StepEdit && !ui_.step_pads); break;
-    case UiState::Copying::Steps: here = ui_.page == PageId::StepEdit && ui_.step_pads; break;
+    case UiState::Copying::Keys: here = key_pads() || ui_.page == PageId::Roll || (ui_.page == PageId::StepEdit && !ui_.step_pads()); break;
+    case UiState::Copying::Steps: here = ui_.page == PageId::StepEdit && ui_.step_pads(); break;
     case UiState::Copying::Notes: here = ui_.page == PageId::Roll; break;
     case UiState::Copying::Scenes: here = ui_.page == PageId::Scenes; break;
     case UiState::Copying::Bars: here = ui_.page == PageId::Song; break; // issue 60
@@ -972,13 +1093,13 @@ void copy_track_light(Track& to, const Track& from) {
     std::memcpy(target + done, source + done, sizeof(Track) - done);
 }
 void copy_light(Project& to, const Project& from) {
-    auto& [name, tempo, seq_tempo, pattern_tempo, signature, swing, root, scale, punch_target, punch_bank, punch_depth, punch_snap, punch_tail,
+    auto& [name, tempo, seq_tempo, pattern_tempo, signature, pattern_signature, swing, root, scale, punch_target, punch_bank, punch_depth, punch_snap, punch_tail,
            punch_quantize, pad_fx_params, flex, tracks, knob_fx, stock_knob, stock_comp, stock_pad_fx, stock_seq, stock_song, compressor, song, buses, samples, chops, plugins, master, looper, loop_mix, loop_fx,
-           modulators, macros, scenes, scene, subs, master_strip, input_strip, input_wet] = to;
-    const auto& [name_, tempo_, seq_tempo_, pattern_tempo_, signature_, swing_, root_, scale_, punch_target_, punch_bank_, punch_depth_, punch_snap_,
+           modulators, macros, scenes, scene, subs, master_strip, input_strip, input_fx, input_wet] = to;
+    const auto& [name_, tempo_, seq_tempo_, pattern_tempo_, signature_, pattern_signature_, swing_, root_, scale_, punch_target_, punch_bank_, punch_depth_, punch_snap_,
                  punch_tail_, punch_quantize_, pad_fx_params_, flex_, tracks_, knob_fx_, stock_knob_, stock_comp_, stock_pad_fx_, stock_seq_, stock_song_, compressor_, song_, buses_, samples_, chops_, plugins_, master_,
-                 looper_, loop_mix_, loop_fx_, modulators_, macros_, scenes_, scene_, subs_, master_strip_, input_strip_, input_wet_] = from;
-    put(name, name_); put(tempo, tempo_); put(seq_tempo, seq_tempo_); put(pattern_tempo, pattern_tempo_); put(signature, signature_);
+                 looper_, loop_mix_, loop_fx_, modulators_, macros_, scenes_, scene_, subs_, master_strip_, input_strip_, input_fx_, input_wet_] = from;
+    put(name, name_); put(tempo, tempo_); put(seq_tempo, seq_tempo_); put(pattern_tempo, pattern_tempo_); put(signature, signature_); put(pattern_signature, pattern_signature_);
     put(swing, swing_); put(root, root_); put(scale, scale_); put(punch_target, punch_target_); put(punch_bank, punch_bank_);
     put(punch_depth, punch_depth_); put(punch_snap, punch_snap_); put(punch_tail, punch_tail_); put(punch_quantize, punch_quantize_);
     put(pad_fx_params, pad_fx_params_); put(flex, flex_);
@@ -987,7 +1108,7 @@ void copy_light(Project& to, const Project& from) {
     (void)chops; (void)chops_; // not copied: as the whole copy leaves them
     put(plugins, plugins_); put(master, master_); put(looper, looper_); put(loop_mix, loop_mix_); put(loop_fx, loop_fx_);
     put(modulators, modulators_); put(macros, macros_); put(scenes, scenes_); put(scene, scene_);
-    put(subs, subs_); put(master_strip, master_strip_); put(input_strip, input_strip_); put(input_wet, input_wet_);
+    put(subs, subs_); put(master_strip, master_strip_); put(input_strip, input_strip_); put(input_fx, input_fx_); put(input_wet, input_wet_);
 }
 bool same_kits(const Project& a, const Project& b) {
     for (unsigned t = 0; t < track_count; ++t) {
@@ -1022,6 +1143,14 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
     fader_check(context_);
     edit_loop_check(context_); // an editor's loop ends with the editor (shell/note_jobs.h)
     out.ui = ui_;
+    if (ui_.name.target == NameTarget::ProjectFind) out.find_rows = context_.find_rows;
+    if (ui_.name.picks_folder()) out.save_folders = context_.save_folders;
+    if (ui_.name.choices) {
+        out.name_choices = context_.typer.choices;
+        const unsigned from = ui_.name.open_from();
+        for (auto& word : out.name_choices) for (size_t n = 0; n < word.size(); ++n) word[n] = n ? ui_.name.cased_after(word[n], word[n - 1]) : ui_.name.cased(word[n], from);
+        if (ui_.name.reading < out.name_choices.size()) out.name_choices[ui_.name.reading].assign(ui_.name.text + from, ui_.name.cursor - from); // as it stands: opened again after B2, in its old case
+    }
     // The kits and pattern sketches are most of what a frame copied (nine tenths of 0.8 MB) and change only with
     // a control, a MIDI message or something told to the audio thread: Context::heavy_serial moves with each of
     // those, and `sent` with every command to the audio thread. While neither has moved the frame is a light one,
@@ -1044,7 +1173,12 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
     for (unsigned t = 0; t < track_count; ++t)
         out.has_notes[t] = !patterns_->at[t][project_->tracks[t].pattern].empty();
     out.playing = host.playing();
+    out.mutes_moved = out.mutes_on = 0;
     for (unsigned t = 0; t < track_count; ++t) {
+        if (const bool muted = track_muted_now(*project_, host, t); muted != project_->tracks[t].mix.mute) { // issue 179
+            out.mutes_moved = uint16_t(out.mutes_moved | 1u << t);
+            if (muted) out.mutes_on = uint16_t(out.mutes_on | 1u << t);
+        }
         out.positions[t] = host.position_of(t);
         out.playing_patterns[t] = uint8_t(host.pattern_of(t));
     }
@@ -1063,7 +1197,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         out.take.left = r.level_left(); out.take.right = r.level_right();
         for (unsigned c = 0; c < out.take.peaks.size(); ++c) out.take.peaks[c] = r.peak(c);
         out.render_state = uint8_t(host.bounce().state()); out.render_frames = host.bounce().frames();
-        out.recall_frames = uint32_t(uint64_t(host.recall().filled()) * 44100 / std::max(1u, host.recall().rate())); // 44.1 kHz frames
+        out.recall_frames = uint32_t(uint64_t(host.recall().filled()) * uint32_t(dsp::model_rate) / std::max(1u, host.recall().rate())); // 44.1 kHz frames
         out.monitoring = host.monitoring();
         out.speaker_quieted = input_ && input_->speaker_quieted();
         out.usb_state = input_ ? uint8_t(input_->usb_state()) : 0;
@@ -1093,6 +1227,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         const auto& t = project_->tracks[ui_.track];
         // Step Edit's SOUND row: the sample the step in hand plays (its own, else its pad's)
         unsigned step_slot = no_sample;
+        int step_gain = 0; // its pad's Normalize, which its own sample plays at too
         if (ui_.page == PageId::StepEdit && step_set(t, ui_.step_cards) == cards_sound) {
             const auto& p = patterns_->at[ui_.track % track_count][t.pattern % pattern_count]; // the pattern Step Edit edits
             const int n = lane_event(p, sound_step(ui_, p), steps_lane(t));
@@ -1101,14 +1236,27 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
                 step_slot = e.sample ? e.sample - 1u
                           : t.engine == EngineKind::Keygroup ? t.pads[0].sample
                           : e.key >= sampler_first_note ? t.pads[(e.key - sampler_first_note) % sampler_pads].sample : no_sample;
+                step_gain = t.engine == EngineKind::Keygroup ? t.pads[0].gain
+                          : e.key >= sampler_first_note ? t.pads[(e.key - sampler_first_note) % sampler_pads].gain : 0;
             }
         }
+        const bool sheet = ui_.page == PageId::Samples && ui_.browse.up();
+        const bool step_slices = sounds_open(ui_) && ui_.sounds_slices && step_slot < sample_slots;
         unsigned slot = ui_.page == PageId::Chop ? context_.chop_cut_slot() // Chop: CLEAN shows the drums stem
-                      : ui_.page == PageId::Samples && ui_.browse.up() ? unsigned(ui_.browse.slot) // the trim sheet's file
-                      : sounds_open(ui_) && ui_.sounds_slices && step_slot < sample_slots ? step_slot // the sounds' SLICES: the step's sample
+                      : sheet ? unsigned(ui_.browse.slot) // the trim sheet's file
+                      : step_slices ? step_slot // the sounds' SLICES: the step's sample
                       : t.pads[t.last_pad % sampler_pads].sample;
+        // Each waveform as loud as its pad plays it: Normalize is the pad's gain, not in the file's peaks (shell/wave_gain.h).
+        const int chop_pad = ui_.page == PageId::Chop ? context_.chop_kit_pad() : -1;
+        const int wave_gain = ui_.page == PageId::Chop ? (chop_pad >= 0 ? t.pads[size_t(chop_pad)].gain : 0)
+                            : sheet ? 0 // a file, on no pad yet
+                            : step_slices ? step_gain
+                            : t.pads[t.last_pad % sampler_pads].gain;
         out.step_wave_shown = step_slot < sample_slots && library_->thumbnail(step_slot, 0, 0, out.step_wave.data(), unsigned(out.step_wave.size()));
+        raise_wave(out.step_wave, step_gain);
         out.sample = slot < sample_slots ? library_->slot(slot) : LoadedSample {};
+        raise_wave(out.sample.overview, wave_gain);
+        for (auto& side : out.sample.sides) raise_wave(side, wave_gain);
         out.zone_file = out.sample.instrument && ui_.page != PageId::Chop ? library_->zone_file(slot, ui_.zone) : std::string();
         // Trim and Chop zoomed in: the view's own peaks, from the audio (the overview's 512 are too few that close).
         const FrameView view = zoomed_view();
@@ -1116,20 +1264,26 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         uint8_t* const sides[2] = {out.detail_sides[0].data(), out.detail_sides[1].data()};
         if (view.width() && slot < sample_slots && library_->detail(slot, view.from, view.to, out.detail.data(), unsigned(out.detail.size()), sides)) {
             out.detail_from = view.from; out.detail_to = view.to;
+            raise_wave(out.detail, wave_gain);
+            for (auto& side : out.detail_sides) raise_wave(side, wave_gain);
         }
         out.pad_waves_shown = 0;
         if (sounds_open(ui_) && !ui_.sounds_slices) { // Step Edit's sounds on the pads: the shown track's bank
             const auto& source = project_->tracks[ui_.sounds_track % track_count];
             for (unsigned n = 0; n < 16; ++n) {
                 const auto& pad = source.pads[(ui_.sounds_bank % sampler_banks * 16 + n) % sampler_pads];
-                if (pad.used() && library_->thumbnail(pad.sample, pad.start, pad.end, out.pad_waves[n].data(), 32))
+                if (pad.used() && library_->thumbnail(pad.sample, pad.start, pad.end, out.pad_waves[n].data(), 32)) {
+                    raise_wave(out.pad_waves[n], pad.gain);
                     out.pad_waves_shown = uint16_t(out.pad_waves_shown | 1u << n);
+                }
             }
         } else if ((ui_.page == PageId::Pads || ui_.sample_held) && t.engine == EngineKind::Sampler) // pads B (and Sample held's): the bank's sixteen waveforms
             for (unsigned n = 0; n < 16; ++n) {
                 const auto& pad = t.pads[t.bank % sampler_banks * 16 + n];
-                if (pad.used() && library_->thumbnail(pad.sample, pad.start, pad.end, out.pad_waves[n].data(), 32))
+                if (pad.used() && library_->thumbnail(pad.sample, pad.start, pad.end, out.pad_waves[n].data(), 32)) {
+                    raise_wave(out.pad_waves[n], pad.gain);
                     out.pad_waves_shown = uint16_t(out.pad_waves_shown | 1u << n);
+                }
             }
         if (ui_.page == PageId::Samples) {
             const auto& shown = context_.files_shown(); // the rows the keys act on (shell/files_view.h)
@@ -1147,7 +1301,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
             unsigned index = 0;
             if (!history_edit_at(row, redos, kept, redo, index)) break;
             const Edit& e = redo ? edits.undone(index) : edits.kept(index);
-            out.history.push_back({e.what, e.track, e.at, history_kind(e)});
+            out.history.push_back({notice_plain(e.what), e.track, e.at, history_kind(e)}); // a name in it marked (notice_name)
         }
     }
     if (whole)
@@ -1200,13 +1354,15 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         }
     }
     for (unsigned t = 0; t < track_count; ++t) out.meters[t] = host.meter(t);
-    // The voices of the track in view, placed where they are heard: the device frame heard now (the audio clock,
-    // at the device's own rate, less what the PCM holds queued) against the frame the taps stand at.
+    // The voices of the track in view, placed where they are heard: the device frame heard when this frame reaches the
+    // panel (the audio clock, at the device's own rate, less what the PCM holds queued, a draw and a push from now:
+    // issue 128, the head trailed the sound) against the frame the taps stand at.
     host.watch_taps(int(ui_.track % track_count));
     if (!host.taps(out.taps) || out.taps.track != ui_.track % track_count) out.taps = TrackTaps {};
     out.tap_frames = 0;
     if (const auto& clock = host.audio_clock(); clock.known() && out.taps.track != 255) {
-        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() +
+                  int64_t(screen_lead_us) * 1000;
         out.tap_frames = double(clock.frame_at(int64_t(ns))) - double(clock.latency_frames()) - double(out.taps.stamp);
     }
     trail.update(out.taps, out.tap_frames, now);
@@ -1225,6 +1381,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
     out.heads = trail.heads();
     out.grains = trail.grains();
     out.compression = host.compression();
+    out.main_volume = main_volume.load(std::memory_order_relaxed);
     {
         float level = -90, reduce = 0;
         host.compressor_activity(level, reduce);
@@ -1381,7 +1538,7 @@ std::string Shell::input_summary() const {
          + " melodee_input=" + std::to_string(r & 0xf) + " melodee_input_engine=" + std::to_string(host.record_source())
          + " melodee_monitor=" + std::to_string((r >> 4) & 3) + " melodee_monitoring=" + std::to_string(int(host.monitoring()))
          + " melodee_threshold=" + std::to_string(int8_t(r >> 24)) + " melodee_speaker=" + std::to_string(input_ ? int(input_->speaker_on()) : -1)
-         + " melodee_recall_frames=" + std::to_string(uint64_t(host.recall().filled()) * 44100 / std::max(1u, host.recall().rate()))
+         + " melodee_recall_frames=" + std::to_string(uint64_t(host.recall().filled()) * uint32_t(dsp::model_rate) / std::max(1u, host.recall().rate()))
          + " melodee_recall_seconds=" + std::to_string(host.recall().seconds())
          + " melodee_render=" + renders[unsigned(host.bounce().state()) % 7] + " melodee_render_frames=" + std::to_string(host.bounce().frames())
          + " melodee_rendering=" + std::to_string((r >> 21) & 3) + " melodee_resample_pick=" + std::to_string((r >> 23) & 1)

@@ -16,7 +16,7 @@
 //   B2 DEFAULT its place's colour again (it then follows the track's place, as before a colour was picked)
 //   B3 DONE    keeps it (one undo step); Push the same
 // The same sheet sets the sequence in hand's colour (Scene::colour) from Sequences' MENU (COLOUR) or Patterns'
-// (SEQUENCE COLOUR): B2 NONE in place of DEFAULT (the sequence white again); DONE one undo step for the sequence.
+// (SCENE COLOUR): B2 NONE in place of DEFAULT (the sequence white again); DONE one undo step for the sequence.
 // A colour picked shows at once wherever the track's colour does (the screen, pads, fader light, a plug-in's
 // companion screen, the Live Set export). MIDI thread, but show_track_colours() any thread that owns the project.
 namespace melodee {
@@ -55,7 +55,8 @@ inline int colour_sheet_slot(const Project& project, const UiState& ui) {
 }
 
 void track_colour_open(Context& c);                          // the MENU's TRACK COLOUR
-void sequence_colour_open(Context& c);                       // the MENU's COLOUR on Sequences / SEQUENCE COLOUR on Patterns
+void track_colour_open(Context& c, unsigned track);          // the same for any track, the one selected staying so
+void sequence_colour_open(Context& c);                       // the MENU's COLOUR on Sequences / SCENE COLOUR on Patterns
 bool track_colour_button(Context& c, SurfaceButton button);  // while it is open: true when the button was its
 void track_colour_wheel(Context& c, int delta);
 void track_colour_pad(Context& c, unsigned pad);

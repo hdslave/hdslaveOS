@@ -10,6 +10,9 @@
 #include "melodee/shell/audio_tracks.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/song_take.h"
+#include "melodee/shell/free_length.h"
+#include "melodee/shell/pattern_name.h"
+#include "melodee/shell/sample_library.h"
 #include <algorithm>
 #include <string>
 
@@ -38,10 +41,15 @@ constexpr auto pending_song_audio = [] {
     region.take_frames = UINT32_MAX;
     return region;
 }();
+
+// A take not written (AudioTakeDone::error, shell/audio_tracks.cpp), as a notice says it: the card too slow while it
+// recorded, else the file not written or not named.
+const char* take_failed(const std::string& error) { return error.find("keep up") != std::string::npos ? "Card too slow" : "Write failed"; }
 } // namespace
 
 void Context::sync_audio() {
     if (!printer) return; // the host tests and the monkey: no card, no takes
+    if (card_hold != CardHold::None) return; // the card is going or away
     if (!audio_tracks) {
         audio_tracks = std::make_shared<AudioTracks>(host);
         audio_tracks->set_pager(&host.streams());
@@ -99,35 +107,76 @@ void Context::audio_tick() {
         Command c {Type::AudioRegions, uint8_t(t)};
         c.audio = made.pack;
         if (!host.send(c)) { audio_tracks->discard(made.pack); audio_stale |= 1u << t; continue; } // again next pass
-        if (made.missing)
-            notice("Track " + std::to_string(t + 1) + ": " + std::to_string(made.missing) + (made.missing == 1 ? " take missing" : " takes missing"));
+        if (made.missing) notice(ui::Icon::Warn, std::to_string(made.missing) + (made.missing == 1 ? " take missing" : " takes missing"));
     }
+    loop_take_tick();
     AudioTakeDone take;
     while (audio_tracks->take_recorded(take)) {
+        if (take.loop >= 0) { land_loop_take(take); continue; }
         audio_take_track = -1;
         audio_began = false;
         const unsigned t = take.job.track % track_count;
         if (song_take.track == int(t)) { land_song_take(take); continue; }
-        if (!take.error.empty()) {
-            if (take.error != "nothing recorded") notice("Audio: " + take.error);
+        // D13-B: a Free pattern's take: the pattern as it was before it, unless the take goes in.
+        auto free_edit = std::move(audio_free_edit);
+        if (free_take.audio) free_take = {};
+        auto back = [&] {
+            if (free_edit && free_edit->pattern_before) restore_pattern(free_edit->track, unsigned(free_edit->pattern), *free_edit->pattern_before);
+            free_edit.reset();
+        };
+        // Another project since (its file stays in the old one's folder), or the track is no longer an audio track.
+        if (take.job.folder != takes_folder() || !project.tracks[t].is_audio()) continue;
+        if (!take.error.empty() || take.pattern < 0) {
+            back();
+            if (!take.error.empty() && take.error != "nothing recorded") notice(ui::Icon::Warn, take_failed(take.error));
             continue;
         }
-        // Another project since (its file stays in the old one's folder), or the track is no longer an audio track.
-        if (take.pattern < 0 || take.job.folder != takes_folder() || !project.tracks[t].is_audio()) continue;
         if (!take.peaks.empty()) { TakePeaks one; one[take.job.take] = std::move(take.peaks); add_peaks(std::move(one)); }
         AudioRegion r;
         r.take = uint16_t(take.job.take);
-        r.frames = r.take_frames = uint32_t((uint64_t(take.frames) * 44100 + take.rate / 2) / std::max(1u, take.rate));
+        r.frames = r.take_frames = uint32_t((uint64_t(take.frames) * uint32_t(dsp::model_rate) + take.rate / 2) / std::max(1u, take.rate));
         r.tempo = take.job.tempo;
-        if (!r.frames) continue;
         const unsigned p = unsigned(take.pattern) % pattern_count;
-        Edit edit = begin_edit("Record audio", t, int(p), false);
-        patterns.at[t][p].audio = r;
+        if (free_edit && (free_edit->track != t || free_edit->pattern != int(p))) back(); // it began on another pattern
+        if (!r.frames) { back(); continue; }
+        if (free_edit) close_gesture(); // a length turned while its file was written: a step before the take's
+        Edit edit = free_edit ? std::move(*free_edit) : begin_edit("Record audio", t, int(p), false);
+        auto& pat = patterns.at[t][p];
+        if (free_edit) // closed at a bar line it had just passed: it plays to that line (the rest stays in its file)
+            r.frames = uint32_t(std::max<uint64_t>(1, std::min<uint64_t>(r.frames, ticks_to_frames(pat.length, r.tempo))));
+        pat.audio = r;
         sync_pattern(t, p);
         commit_edit(std::move(edit));
         dirty = true;
-        notice("Track " + std::to_string(t + 1) + ": P" + std::to_string(p + 1) + " recorded");
+        notice(ui::Icon::Check, "T" + std::to_string(t + 1) + " \xc2\xb7 " + pattern_name(p) + " recorded");
     }
+}
+
+// D13-B: Seq Record off while an audio track's take grows its empty Free pattern: the pattern ends at the end of the bar
+// playing, or, pressed in a bar's first eighth after the first bar, at that bar line (free_end(), as a MIDI take). The
+// audio thread ends the take where the pattern now comes round (EngineHost::audio_tick). Not begun yet: false, and
+// the take is let go as any other (its pattern goes back to Free when it comes back with nothing).
+bool Context::close_audio_free() {
+    if (free_take.track < 0 || !free_take.audio) return false;
+    const FreeTake take = free_take;
+    free_take = {};
+    const unsigned t = unsigned(take.track) % track_count, p = unsigned(take.pattern) % pattern_count;
+    if (host.audio_take_track() != int(t) || host.audio_take_pattern() != int(p) || !host.audio_take().running()) return false;
+    uint32_t position = take.seen;
+    if (host.playing() && !host.count_in() && host.pattern_of(t) % pattern_count == p) {
+        const int at = host.position_of(t);
+        if (at >= 0) position = uint32_t(at);
+    }
+    const unsigned bar = std::max(project.bar_ticks(p), 1u);
+    auto& pat = patterns.at[t][p];
+    const FreeEnd end = free_end(position, bar, ticks_per_quarter / 2, project.max_length(p));
+    pat.free = false;
+    pat.length = end.length;
+    pat.fit_lanes();
+    sync_pattern(t, p);
+    const unsigned bars = pattern_bars(project, pat, p);
+    notice(ui::Icon::Pattern, pattern_name(p) + " \xc2\xb7 " + std::to_string(bars) + (bars == 1 ? " bar" : " bars"));
+    return true;
 }
 
 std::string Context::takes_folder() const {
@@ -144,18 +193,18 @@ void Context::add_peaks(TakePeaks&& more) {
 bool Context::record_audio(unsigned track) {
     const unsigned t = track % track_count;
     if (!project.tracks[t].is_audio()) return false;
-    if (!printer) { notice("Audio: no card"); return false; }
-    if (takes_folder().empty()) { notice("Audio: save the project first"); return false; }
+    if (!printer) { notice(ui::Icon::Card, "No card"); return false; }
+    if (takes_folder().empty()) { notice(ui::Icon::Ban, "Save first"); return false; }
     if (!input_free(project.tracks[t].audio.source)) return false;
     sync_audio();
-    if (audio_take_track >= 0 || audio_tracks->writing()) { notice("Audio: the last take is still being written"); return false; }
+    if (audio_take_track >= 0 || audio_tracks->writing()) { notice(ui::Icon::Ban, "Still writing"); return false; } // the last take
     AudioTakeJob job;
     job.folder = takes_folder();
     job.take = last_take(patterns) + 1; // at least; the thread takes the next free number in the folder
     job.track = t;
     job.tempo = uint16_t(tempo_now());
-    if (!audio_tracks->record(job)) { notice("Audio: the last take is still being written"); return false; }
-    if (!host.send({Type::AudioRecord, uint8_t(t), 0, 0, 0})) { notice("Audio: try again"); return false; }
+    if (!audio_tracks->record(job)) { notice(ui::Icon::Ban, "Still writing"); return false; }
+    if (!host.send({Type::AudioRecord, uint8_t(t), 0, 0, 0})) { notice(ui::Icon::Ban, "Busy"); return false; }
     audio_take_track = int(t);
     audio_began = false;
     ui.audio_rec_track = int8_t(t);
@@ -172,17 +221,17 @@ void Context::end_audio(bool keep) {
 // grows, then the take armed as record_audio() arms one. The song plays on past its end while it records.
 bool Context::record_song_audio(unsigned track, unsigned bar) {
     const unsigned t = track % track_count;
-    if (song_take.track >= 0) { notice("Audio: the last take is still being written"); return false; }
-    if (bar + 1 >= song_bars) { notice("Audio: past the song's last bar"); return false; }
+    if (song_take.track >= 0) { notice(ui::Icon::Ban, "Still writing"); return false; }
+    if (bar + 1 >= song_bars) { notice(ui::Icon::Ban, "Past song end"); return false; }
     const int found = song_take_pattern(project.song, patterns, t);
-    if (found < 0) { notice("No empty pattern left"); return false; }
+    if (found < 0) { notice(ui::Icon::Ban, "No empty clip"); return false; }
     const unsigned p = unsigned(found);
     auto edit = std::make_unique<Edit>(begin_edit("Record audio", t, int(p), true));
     auto back = [&] { // the song and the pattern as they were
         restore_song(*edit->song_before);
         restore_pattern(t, p, *edit->pattern_before);
     };
-    if (!project.song.place({uint8_t(t), uint8_t(p), uint16_t(bar), 1, false})) { back(); notice("Song is full"); return false; } // place() cuts first
+    if (!project.song.place({uint8_t(t), uint8_t(p), uint16_t(bar), 1, false})) { back(); notice(ui::Icon::Ban, "Song full"); return false; } // place() cuts first
     auto& pat = patterns.at[t][p];
     pat.free = false;
     pat.length = project.max_length();
@@ -254,13 +303,13 @@ void Context::land_song_take(const AudioTakeDone& take) {
     const unsigned length = song_take.length;
     const unsigned track = unsigned(song_take.track), pattern = song_take.pattern;
     song_take = {};
-    if (!take.error.empty() && take.error != "nothing recorded") notice("Audio: " + take.error);
+    if (!take.error.empty() && take.error != "nothing recorded") notice(ui::Icon::Warn, take_failed(take.error));
     if (!length) return;
 
     AudioRegion region;
     if (take.error.empty() && take.job.folder == takes_folder()) {
         region.take = uint16_t(take.job.take);
-        region.take_frames = uint32_t((uint64_t(take.frames) * 44100 + take.rate / 2) / std::max(1u, take.rate));
+        region.take_frames = uint32_t((uint64_t(take.frames) * uint32_t(dsp::model_rate) + take.rate / 2) / std::max(1u, take.rate));
         region.tempo = take.job.tempo;
         region.frames = uint32_t(std::min<uint64_t>(region.take_frames, ticks_to_frames(length, region.tempo)));
     }
@@ -292,7 +341,7 @@ void Context::land_song_take(const AudioTakeDone& take) {
         if (open) resolve_edit(*open);
     if (!found) return;
     if (!take.peaks.empty()) { TakePeaks one; one[take.job.take] = take.peaks; add_peaks(std::move(one)); }
-    notice("Track " + std::to_string(track + 1) + ": P" + std::to_string(pattern + 1) + " recorded");
+    notice(ui::Icon::Check, "T" + std::to_string(track + 1) + " \xc2\xb7 " + pattern_name(pattern) + " recorded");
 }
 
 // Stage's cards on the take of the pattern in hand: level, where it starts and ends in the take (it always plays from
@@ -322,6 +371,85 @@ void Context::set_region_value(const Binding& b, int value) {
     }
     r.fade_in = std::min(r.fade_in, r.frames); r.fade_out = std::min(r.fade_out, r.frames);
     sync_pattern(t, p);
+    dirty = true;
+}
+
+// D13-A: COMMIT on the Looper's sheet with an audio track in hand: the loop becomes the take of the pattern in hand,
+// as long as the loop's bars (it plays as the loop did: at the speed it was recorded, WARP off). The library's thread
+// copies the loop (it alone holds loops), this thread hands the copy to the audio tracks' thread, which writes it as
+// the next take; it goes into the pattern as one step Undo takes back (land_loop_take()).
+bool Context::commit_loop_take(unsigned loop) {
+    loop %= loop_tracks;
+    const unsigned t = ui.track % track_count, p = track().pattern % pattern_count;
+    const auto v = host.looper().view(loop);
+    const std::string name = "L" + std::to_string(loop + 1);
+    if (!v.length || (v.state != Looper::State::Playing && v.state != Looper::State::Stopped)) { notice(ui::Icon::Ban, "Nothing to commit"); return false; }
+    if (!printer || !library) { notice(ui::Icon::Card, "No card"); return false; }
+    if (takes_folder().empty()) { notice(ui::Icon::Ban, "Save first"); return false; }
+    sync_audio();
+    if (loop_take.track >= 0 || audio_take_track >= 0 || song_take.track >= 0 || (audio_tracks && audio_tracks->writing())) {
+        notice(ui::Icon::Ban, "Still writing");
+        return false;
+    }
+    if (!library->commit_loop({SampleLibrary::copy_slot, uint8_t(loop)})) { notice(ui::Icon::Ban, "Busy"); return false; }
+    // Its length in ticks at the tempo now: a loop taken at another tempo lasts as long as it did then.
+    const unsigned at = tempo_now(), was = v.tempo ? v.tempo : at;
+    const double ticks = v.ticks > 0 ? v.ticks * at / was : double(frames_to_ticks(uint64_t(v.length) * uint32_t(dsp::model_rate) / std::max(1u, v.rate), at));
+    loop_take = {};
+    loop_take.track = int(t);
+    loop_take.pattern = uint8_t(p);
+    loop_take.loop = uint8_t(loop);
+    loop_take.tempo = uint16_t(was);
+    loop_take.ticks = uint32_t(std::max(1.0, std::round(ticks)));
+    notice(ui::Icon::Check, name + " to " + pattern_name(p)); // "L1 to A1": the track in hand's pattern; the header's job pill shows the take while it is written
+    return true;
+}
+
+void Context::loop_take_tick() {
+    if (loop_take.track < 0 || !library) return;
+    SampleLibrary::LoopCopy copy;
+    while (library->loop_copied(copy)) {
+        if (copy.loop != loop_take.loop) continue; // not ours (none other asks)
+        const unsigned t = unsigned(loop_take.track) % track_count;
+        if (!copy.error.empty() || !project.tracks[t].is_audio() || takes_folder().empty()) {
+            if (!copy.error.empty()) notice(ui::Icon::Ban, copy.error); // "Loop empty", "Loop busy" (shell/looper_files.cpp)
+            loop_take = {};
+            return;
+        }
+        AudioTakeJob job;
+        job.folder = takes_folder();
+        job.take = last_take(patterns) + 1; // at least; the thread takes the next free number in the folder
+        job.track = t;
+        job.tempo = loop_take.tempo;
+        if (!audio_tracks || !audio_tracks->write(job, loop_take.pattern, loop_take.loop, std::move(copy.left), std::move(copy.right), copy.rate)) {
+            notice(ui::Icon::Ban, "Still writing");
+            loop_take = {};
+        }
+        return;
+    }
+}
+
+void Context::land_loop_take(const AudioTakeDone& take) {
+    const LoopTake lt = loop_take;
+    loop_take = {};
+    const unsigned t = take.job.track % track_count, p = unsigned(std::max(take.pattern, 0)) % pattern_count;
+    if (lt.track != int(t) || lt.pattern != p || take.job.folder != takes_folder() || !project.tracks[t].is_audio()) return; // another project since
+    if (!take.error.empty()) { notice(ui::Icon::Warn, take_failed(take.error)); return; }
+    if (!take.peaks.empty()) { TakePeaks one; one[take.job.take] = take.peaks; add_peaks(std::move(one)); }
+    AudioRegion r;
+    r.take = uint16_t(take.job.take);
+    r.frames = r.take_frames = uint32_t((uint64_t(take.frames) * uint32_t(dsp::model_rate) + take.rate / 2) / std::max(1u, take.rate));
+    r.tempo = take.job.tempo;
+    if (!r.frames) return;
+    const unsigned bar = std::max(project.bar_ticks(p), 1u);
+    Edit edit = begin_edit("Commit loop", t, int(p), false);
+    auto& pat = patterns.at[t][p];
+    pat.audio = r;
+    pat.free = false;
+    pat.length = std::clamp<uint32_t>((lt.ticks + bar - 1) / bar * bar, bar, project.max_length(p)); // the loop's bars
+    pat.fit_lanes();
+    sync_pattern(t, p);
+    commit_edit(std::move(edit));
     dirty = true;
 }
 

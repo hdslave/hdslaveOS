@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+#pragma once
+#include <fcntl.h>
+#include <unistd.h>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+
+namespace melodee {
+
+// Waits until a file's bytes, or a folder's names, are on the card itself and not only in the kernel's memory, where
+// a hard reboot loses them for half a minute after a write. It can wait on a slow card: never the audio or MIDI thread.
+inline bool reach_card(const std::string& path) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = ::fsync(fd) == 0;
+    ::close(fd);
+    return ok;
+}
+
+// Written beside, then put in place: a pulled card or a power cut never leaves half a file. It keeps the permissions
+// of the file it replaces (the stock app's are 0644; the app's own umask would make 0600), a new one gets 0644.
+// `through`: on the card before this returns, so a reboot right after finds the old file or the new one, never an
+// empty one (reach_card()).
+inline bool write_whole(const std::string& path, const void* data, size_t size, bool through = false) {
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const auto temporary = path + ".new";
+    const auto was = fs::status(path, error);
+    const auto mode = error || !fs::exists(was) ? fs::perms(0644) : was.permissions();
+    error.clear();
+    {
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        file.write(static_cast<const char*>(data), std::streamsize(size));
+        file.close();
+        if (!file) { fs::remove(temporary, error); return false; }
+    }
+    fs::permissions(temporary, mode, error);
+    error.clear();
+    if (through && !reach_card(temporary)) { fs::remove(temporary, error); return false; }
+    fs::rename(temporary, path, error);
+    if (error) return false;
+    if (through) reach_card(fs::path(path).parent_path().string()); // the name; the bytes are there already
+    return true;
+}
+
+} // namespace melodee

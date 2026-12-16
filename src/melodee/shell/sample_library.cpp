@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/sample_library.h"
+#include "melodee/shell/card_paths.h"
 #include "melodee/model/card_folders.h"
 #include "melodee/shell/app_profile.h"
+#include "melodee/shell/device_places.h"
+#include "melodee/model/project_file.h"
+#include "melodee/shell/notice.h"
 #include "melodee/shell/sf2_file.h"
 #include "melodee/shell/chop.h"
 #include "melodee/engine/stream_pager.h"
@@ -32,16 +36,17 @@ namespace melodee {
 namespace fs = std::filesystem;
 
 namespace {
-// Its note (engine/root_find.h) as SampleRef::root keeps it.
-int8_t found_root(const std::vector<float>& mono) {
-    const SampleRoot root = find_root(mono);
-    return root.found() ? int8_t(root.pitch_class) : root_none;
+// Its note (engine/root_find.h) as SampleRef::root and SampleRef::cents keep it.
+void found_root(const std::vector<float>& mono, int8_t& root, int8_t& cents, bool part = false) {
+    const SampleRoot found = find_root(mono, part);
+    root = found.found() ? int8_t(found.pitch_class) : root_none;
+    cents = found.found() ? int8_t(std::clamp(found.cents, -50, 50)) : int8_t(0);
 }
 // A sample in memory: its hits and beats, and its note (unless the slot keeps one), from its sides summed at 44.1 kHz.
 void analyse_sample(const SampleData& data, LoadedSample& loaded, bool find_note = true) {
     const auto mono = model_mono(data);
     loaded.hit_count = find_hits_in(mono, loaded.hits, loaded.beats, &loaded.autos);
-    if (find_note) loaded.root = found_root(mono);
+    if (find_note) found_root(mono, loaded.root, loaded.cents);
 }
 } // namespace
 
@@ -88,6 +93,53 @@ int8_t SampleLibrary::root_of(unsigned n, const char* path) const {
     std::lock_guard<std::mutex> guard(lock);
     const auto& s = shown_at(n);
     return s.path == path ? s.root : root_unread;
+}
+int8_t SampleLibrary::cents_of(unsigned n, const char* path) const {
+    std::lock_guard<std::mutex> guard(lock);
+    const auto& s = shown_at(n);
+    return s.path == path ? s.cents : int8_t(0);
+}
+bool SampleLibrary::find_part_note(unsigned n, uint32_t from, uint32_t to) {
+    if (part_search.load(std::memory_order_acquire) != PartSearch::Idle) return false;
+    part_found = {};
+    part_found.slot = uint16_t(n % sample_slots); part_found.from = from; part_found.to = to;
+    part_search.store(PartSearch::Running, std::memory_order_release);
+    pool.post([this] {
+        auto& out = part_found;
+        const uint32_t most = out.from + 8 * 44100; // what find_root() hears of it
+        const uint32_t last = out.to ? std::min(out.to, most) : most;
+        SampleData part;
+        std::shared_ptr<ZonePart> stream;
+        uint32_t first = 0;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            const SampleData* data = data_of[out.slot];
+            if (data && !data->multi && !data->growth) {
+                out.path = shown_at(out.slot).path;
+                first = data->own(out.from);
+                const uint32_t end = std::max(data->own(last), first);
+                part.rate = data->rate; part.frames = end - first;
+                if (data->stream) stream = data->stream;
+                else if (end <= data->left.size() && end <= data->right.size()) {
+                    part.left.assign(data->left.begin() + first, data->left.begin() + end);
+                    part.right.assign(data->right.begin() + first, data->right.begin() + end);
+                } else part.frames = 0;
+            }
+        }
+        if (stream && part.frames) { // off the lock: the card's time
+            part.left.resize(part.frames); part.right.resize(part.frames);
+            if (!read_frames(*stream, first, part.frames, part.left.data(), part.right.data())) part.frames = 0;
+        }
+        if (part.frames) found_root(model_mono(part), out.root, out.cents, true);
+        part_search.store(PartSearch::Done, std::memory_order_release);
+    });
+    return true;
+}
+bool SampleLibrary::part_note(PartFound& out) {
+    if (part_search.load(std::memory_order_acquire) != PartSearch::Done) return false;
+    out = std::move(part_found);
+    part_search.store(PartSearch::Idle, std::memory_order_release);
+    return true;
 }
 void SampleLibrary::hold(unsigned n, std::vector<HeldRange> ranges) {
     std::lock_guard<std::mutex> guard(lock);
@@ -302,7 +354,7 @@ void SampleLibrary::remove_service() {
     fs::remove_all(file, error);
     std::error_code still;
     const bool gone = !error && !fs::exists(file, still);
-    finish((gone ? "Deleted " : "Cannot delete ") + file.filename().string());
+    finish(gone ? "Deleted " + file.filename().string() : std::string("Not deleted")); // "Deleted <name>": the stock app's words too
     removal_count.fetch_add(1, std::memory_order_release);
     std::lock_guard<std::mutex> guard(lock);
     if (!wanted.pending) { wanted.pending = true; wanted.up = false; wanted.drive = known.drive; wanted.folder = known.folder; }
@@ -385,19 +437,19 @@ void SampleLibrary::install_service() {
             installs_wanted.erase(installs_wanted.begin());
             root = known.root;
         }
-        if (root.empty()) { finish("Install: no card"); return; }
+        if (root.empty()) { finish("No card"); return; }
         auto next = std::make_unique<ExpansionInstall>();
         auto error = next->open(path, (fs::path(root) / "Expansions").string());
-        if (!error.empty()) { finish("Install: " + error); return; }
-        finish("Installing " + next->title());
+        if (!error.empty()) { finish("Install failed"); return; }
+        finish("Installing " + notice_name(next->title()));
         installing = std::move(next);
         return;
     }
     std::string error;
     if (installing->step(error)) return;
-    if (!error.empty()) finish("Install: " + error);
+    if (!error.empty()) finish("Install failed");
     else {
-        finish("Installed " + installing->title());
+        finish("Installed " + notice_name(installing->title()));
         browse(Drive::Card, installing->folder()); // its programs, in view
     }
     installing.reset();
@@ -429,6 +481,17 @@ std::vector<std::string> SampleLibrary::internal_tops() {
 }
 
 namespace {
+// Why make() or make_streamed() wrote no file, as a done text of one to three words (Context::files_landed's notice).
+const char* fail_words(const std::string& why) {
+    if (why == "no card") return "No card";
+    if (why == "no free name") return "No free name";
+    if (why == "not loaded") return "Still loading";
+    if (why == "too short") return "Too short";
+    if (why == "busy") return "Busy";
+    if (why == "cannot read it") return "Not read";
+    return "Write failed"; // write_wav's "cannot write", "write failed"
+}
+
 std::string upper(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::toupper(c)); });
     return text;
@@ -477,6 +540,35 @@ bool owned_data(const fs::path& dir) {
 }
 bool is_expansion(const fs::path& path) { return upper(path.extension().string()) == ".XPN"; } // an MPC expansion: a zip to install
 bool is_midi_file(const fs::path& path) { auto e = upper(path.extension().string()); return e == ".MID" || e == ".MIDI" || e == ".SMF"; } // roadmap P4
+// An Ableton Drum Rack preset (shell/drum_rack.h), where the device has Ableton's libraries. Told by the file's start,
+// read once while its size and time stay the same: the folder in view is listed again every few seconds. Service thread.
+bool is_rack(const fs::path& path) {
+    if (!device_places().kits() || upper(path.extension().string()) != ".JSON") return false;
+    struct Known { uint64_t bytes = 0; fs::file_time_type time {}; bool rack = false; };
+    static std::map<std::string, Known> known;
+    std::error_code error;
+    Known now;
+    now.bytes = fs::file_size(path, error);
+    if (error) return false;
+    now.time = fs::last_write_time(path, error);
+    auto& had = known[path.string()];
+    if (had.bytes == now.bytes && had.time == now.time && now.bytes) return had.rack;
+    now.rack = is_drum_rack_preset(path.string());
+    had = now;
+    return had.rack;
+}
+// What a rack's preview plays: the sample of its lowest pad whose file is there.
+std::string rack_preview(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    DrumRack rack;
+    if (!parse_drum_rack(text, path, device_places().ableton, rack).empty()) return {};
+    const DrumRackPad* first = nullptr;
+    std::error_code error;
+    for (const auto& pad : rack.pads)
+        if (!pad.file.empty() && (!first || pad.note < first->note) && fs::is_regular_file(pad.file, error)) first = &pad;
+    return first ? first->file : std::string();
+}
 // One entry of a folder as the browser lists it: a folder, a sample file, a bank, an instrument, a kit, an expansion,
 // an .sf2 or a MIDI file; false for what it leaves out (hidden ones, lost+found, Melodee's own folders, the card's
 // boot folder at its top, a program's own data folder, any other file).
@@ -494,10 +586,12 @@ bool entry_of(const fs::directory_entry& it, SampleFile& f, bool card_top) {
     bool expansion = !folder_here && is_expansion(it.path());
     bool presets = !folder_here && is_sf2(it.path().string()); // roadmap P3: an .sf2 opens as a folder of its presets
     bool midi = !folder_here && is_midi_file(it.path());
-    if (!folder_here && !(it.is_regular_file(error) && (is_sample_file(it.path()) || bank || instrument || expansion || presets || midi))) return false;
+    const bool rack = !folder_here && is_rack(it.path());
+    if (!folder_here && !(it.is_regular_file(error) && (is_sample_file(it.path()) || bank || instrument || expansion || presets || midi || rack))) return false;
     f = SampleFile {};
     f.path = it.path().string(); f.folder = folder_here || presets; f.bank = bank; f.instrument = instrument; f.expansion = expansion;
     f.midi = midi;
+    if (rack) f.kit = f.bank = true; // a kit that loads as a bank does
     f.presets = presets;
     if (instrument && packs::drum_program(f.path)) { f.kit = true; f.instrument = false; } // a keygroup .xty told by its start
     f.name = upper(folder_here ? name : it.path().stem().string()); // whole: a row shrinks it to fit, never cuts it
@@ -510,7 +604,7 @@ void list_into(const std::string& folder, std::vector<SampleFile>& out, bool car
     std::error_code error;
     if (folder.empty() || !fs::is_directory(folder, error)) return;
     for (auto it = fs::directory_iterator(folder, fs::directory_options::skip_permission_denied, error);
-         !error && it != fs::directory_iterator() && out.size() < 4000; it.increment(error)) {
+         !error && it != fs::directory_iterator() && out.size() < browse_read_most; it.increment(error)) {
         SampleFile f;
         if (entry_of(*it, f, card_top)) out.push_back(std::move(f));
     }
@@ -529,7 +623,8 @@ void list_paths(const std::vector<std::string>& paths, std::vector<SampleFile>& 
 // The Expansions folder's order as it opened (scan): which folder, for which kind, and whether by kind. Service thread.
 struct ShelfOrder {
     std::string folder;
-    bool keygroups = false, by_kind = false;
+    bool keygroups = false, by_kind = false; // by_kind: settled by what the packs hold (Track type or Maker)
+    uint8_t sort = 0;                         // Settings' Expansions row as it opened
 };
 ShelfOrder shelf_order;
 } // namespace
@@ -578,7 +673,7 @@ void SampleLibrary::service(Hardware& hardware) {
         if (const char* forced = std::getenv("MELODEE_SAMPLES")) root = top = forced;
         else
             for (const auto& space : platform.storage())
-                if (space.path.rfind("/media/", 0) == 0) { top = space.path; root = samples_folder(space.path); break; }
+                if (card_mount(space.path)) { top = space.path; root = samples_folder(space.path); break; }
         bool changed = root != root_seen;
         if (changed) { root_seen = root; std::lock_guard<std::mutex> guard(lock); card_top = top; known.root = root; }
         if (changed) lists_read(); // STARRED and RECENT: the new card's
@@ -617,7 +712,11 @@ void SampleLibrary::scan() {
         folder = list_parent;
     } else if (ask.pending && ask.up) {
         bool at_top = drive == Drive::Internal ? folder.empty() : (folder.empty() || folder == card_top);
-        if (!at_top) {
+        const DevicePlace* place = drive == Drive::Card && !path_within(folder, card_top) ? place_of(folder) : nullptr;
+        if (place && place->path == folder) { // out of one of the device's places: the card's top, on its row
+            left = folder;
+            folder = card_top;
+        } else if (!at_top) {
             left = folder;
             auto parent = fs::path(folder).parent_path().string();
             bool to_top = drive == Drive::Internal && std::find(tops.begin(), tops.end(), parent) != tops.end();
@@ -634,33 +733,46 @@ void SampleLibrary::scan() {
     const bool in_list = list_folder(folder) && !card_top.empty(); // the lists are the card's
     if (in_list && list_parent.empty()) list_parent = start_of(Drive::Card);
     // A card taken out, or a folder gone: back to the drive's start.
-    if (!in_list && drive == Drive::Card && (card_top.empty() || folder.rfind(card_top, 0) != 0)) folder = start_of(drive);
+    if (!in_list && drive == Drive::Card && (card_top.empty() || (folder.rfind(card_top, 0) != 0 && !place_of(folder)))) folder = start_of(drive);
     if (!in_list && !folder.empty() && !fs::is_directory(folder, error) && !(is_sf2(folder) && fs::is_regular_file(folder, error))) folder = start_of(drive);
     std::vector<SampleFile> files;
     if (in_list) list_paths(folder == starred_list ? starred_paths : recent_paths, files);
     else if (drive == Drive::Internal && folder.empty()) for (const auto& t : tops) list_into(t, files);
     else if (is_sf2(folder)) list_presets(folder, files); // inside an .sf2: its presets
     else list_into(folder, files, drive == Drive::Card && folder == card_top);
-    // Covers and packs (shell/packs.h). The folder's own (its cover band) is read here. Each row's (the Expansions
-    // folder's packs, each .xpn, STARRED's and RECENT's files' covers) is read on packs' own thread, after the listing
-    // is out: a folder of hundreds of expansions lists at once, and each pack's cover, maker and programs come in as
-    // they are read.
+    // Covers and packs (shell/packs.h): the folder's own (its cover band), then each row's (the Expansions folder's
+    // packs, each .xpn, STARRED's and RECENT's files' covers), read on packs' own thread after the listing is out.
+    // Reading an expansion walks its folders too, seconds on one with a folder of samples an instrument: its rows do
+    // not wait for that, nor does a folder of hundreds of expansions. Covers, makers and programs come in as read.
     packs::set_card(card_top, root_seen);
-    const bool shelf = !in_list && packs::expansions_folder(folder);
+    // A folder lists as the Expansions folder does by its name, or when expansions are half its rows or more
+    // (packs::shelf_folder): how many of its folders hold an Expansion.xml is looked at on packs' own thread, once.
+    unsigned xpns = 0;
+    bool has_folders = false;
+    for (const auto& f : files) { xpns += f.expansion; has_folders |= f.folder && !f.presets; }
+    bool probed = true;
+    const bool shelf = !in_list && !is_sf2(folder) && packs::shelf_folder(folder, xpns, unsigned(files.size()), &probed);
     const bool keygroups = packs::keygroups_first();
-    if (!in_list && !folder.empty() && !is_sf2(folder)) packs::folder(folder);
+    const uint8_t sort = packs::shelf_sort();
     auto pack_row = [&](const SampleFile& f) { return f.expansion || (shelf && f.folder && !f.presets); };
-    // The Expansions folder: packs with the track's kind first, then the others (packs::shelf_rank), when every pack
-    // in it was already read as it opened; else by name. Settled as it opens and kept while it stays open, so packs read
-    // later never move a row under the cursor.
+    // The Expansions folder by Settings' Expansions row (issue 105): Name always by name; Track type packs with the
+    // track's kind first, then the others (packs::shelf_rank); Maker by <manufacturer>, then name. Those two when every
+    // pack in it was already read as it opened; else by name. Settled as it opens and kept while it stays open, so packs
+    // read later never move a row under the cursor.
     if (!shelf) shelf_order = {};
-    else if (shelf_order.folder != folder || shelf_order.keygroups != keygroups)
-        shelf_order = {folder, keygroups, std::all_of(files.begin(), files.end(), [&](const SampleFile& f) { return !pack_row(f) || packs::known(f.path); })};
+    else if (shelf_order.folder != folder || shelf_order.keygroups != keygroups || shelf_order.sort != sort)
+        shelf_order = {folder, keygroups,
+                       sort != 1 && std::all_of(files.begin(), files.end(), [&](const SampleFile& f) { return !pack_row(f) || packs::known(f.path); }), sort};
     std::map<std::string, int> rank;
+    std::map<std::string, std::string> maker;
     for (const auto& f : files)
         if (shelf_order.by_kind && pack_row(f))
-            if (const auto pack = packs::known(f.path)) rank[f.path] = packs::shelf_rank(*pack, keygroups);
+            if (const auto pack = packs::known(f.path)) {
+                if (shelf_order.sort == 0) rank[f.path] = packs::shelf_rank(*pack, keygroups);
+                else maker[f.path] = packs::maker_key(*pack);
+            }
     auto rank_of = [&](const SampleFile& f) { auto it = rank.find(f.path); return it == rank.end() ? 2 : it->second; };
+    auto maker_of = [&](const SampleFile& f) { auto it = maker.find(f.path); return it == maker.end() ? std::string(2, '\x7f') : it->second; };
     // MPC drum programs (kits) first, then instruments (keygroup programs, SFZ), as an expansion's folder holds
     // them among its samples (on a KEYGROUP track instruments first, then kits); then folders, then files. STARRED by
     // name; RECENT newest first, as kept.
@@ -673,9 +785,13 @@ void SampleLibrary::scan() {
             if (a_first != b_first) return a_first;
             if (a_next != b_next) return a_next;
             if (shelf && rank_of(a) != rank_of(b)) return rank_of(a) < rank_of(b);
+            if (shelf && !maker.empty() && maker_of(a) != maker_of(b)) return maker_of(a) < maker_of(b);
             return a.folder != b.folder ? a.folder : a.name != b.name ? a.name < b.name : a.path < b.path;
         });
-    std::vector<packs::Soon> later; // in the rows' order: those at the top first
+    if (files.size() > browse_rows_most) files.resize(browse_rows_most); // sorted first: the plain files past it go (browse_count)
+    std::vector<packs::Soon> later; // the folder's own, then in the rows' order: those at the top first
+    if (!in_list && !folder.empty() && !is_sf2(folder)) later.push_back({folder, packs::Read::Folder});
+    if (!probed && has_folders && !in_list && !folder.empty()) later.push_back({folder, packs::Read::Shelf}); // before its rows
     for (const auto& f : files) {
         if (in_list) later.push_back({f.path, packs::Read::Art});
         else if (pack_row(f)) later.push_back({f.path, f.expansion ? packs::Read::Xpn : packs::Read::Folder});
@@ -688,6 +804,14 @@ void SampleLibrary::scan() {
         star.path = starred_list; star.name = "STARRED"; star.folder = true; star.list = 1; star.where = std::to_string(starred_paths.size());
         recent.path = recent_list; recent.name = "RECENT"; recent.folder = true; recent.list = 2; recent.where = std::to_string(recent_paths.size());
         files.insert(files.begin(), {star, recent});
+        auto at = files.begin() + 2;
+        if (folder == card_top) // the device's own sounds (shell/device_places.h), those there are
+            for (const auto& place : device_places().rows) {
+                if (!fs::is_directory(place.path, error)) continue;
+                SampleFile row;
+                row.path = place.path; row.name = place.name; row.folder = true;
+                at = files.insert(at, row) + 1;
+            }
     }
     int came_from = -1;
     for (size_t n = 0; n < files.size() && !left.empty(); ++n) if (files[n].path == left) came_from = int(n);
@@ -754,12 +878,12 @@ void SampleLibrary::bank_files() {
         root = known.root;
     }
     for (auto& [name, bytes] : writes) {
-        if (root.empty()) { finish("Save Bank: no card"); continue; }
+        if (root.empty()) { finish("No card"); continue; }
         std::error_code error;
         auto folder = root + "/Banks";
         fs::create_directories(folder, error);
         auto path = free_name(folder, name, ".mldb");
-        if (path.empty()) { finish("Save Bank: no free name"); continue; }
+        if (path.empty()) { finish("No free name"); continue; }
         auto temporary = path + ".new";
         bool wrote;
         {
@@ -768,13 +892,22 @@ void SampleLibrary::bank_files() {
             wrote = bool(file);
         }
         if (wrote) fs::rename(temporary, path, error);
-        if (!wrote || error) { fs::remove(temporary, error); finish("Save Bank: could not write"); continue; }
+        if (!wrote || error) { fs::remove(temporary, error); finish("Write failed"); continue; }
         finish("Saved " + fs::path(path).stem().string());
         scan_wanted.store(true); // the Banks folder, if the browser is in it
     }
     for (auto& path : reads) {
         BankBytes got;
         got.path = path;
+        if (is_rack(path)) { // its 16 pads as a bank file's, so it loads as one does
+            got.rack = true;
+            auto kit = std::make_unique<Project>();
+            got.error = import_drum_rack_preset(path, device_places().ableton, *kit, got.missing);
+            if (got.error.empty()) got.bytes = save_bank(bank_of(*kit, 0, 0, fs::path(path).stem().string().c_str()));
+            std::lock_guard<std::mutex> guard(lock);
+            banks_read.push_back(std::move(got));
+            continue;
+        }
         std::ifstream file(path, std::ios::binary);
         if (!file) got.error = "could not read";
         else got.bytes.assign(std::istreambuf_iterator<char>(file), {});
@@ -801,10 +934,9 @@ static void fade_edges(SampleData& data, bool in, bool out) {
 }
 
 void SampleLibrary::make(const SampleJob& job) {
-    const char* what = job.kind == SampleJob::Kind::Save ? "Save Sample" : "Sample";
     const SampleData* source = job.source < sample_slots ? data_of[job.source] : nullptr; // only this thread writes it
     auto fail = [&](const std::string& why) { // the MIDI thread lets go of the slot it held
-        finish(std::string(what) + ": " + why, job.kind == SampleJob::Kind::Derive ? int(job.target % sample_slots) : -1);
+        finish(fail_words(why), job.kind == SampleJob::Kind::Derive ? int(job.target % sample_slots) : -1);
     };
     if (source && source->stream) { make_streamed(job, *source); return; }
     if (!source || !source->frames || source->left.empty()) { fail("not loaded"); return; }
@@ -855,12 +987,12 @@ void SampleLibrary::make(const SampleJob& job) {
     loaded.frames = data->model_frames();
     loaded.stereo = make_overview(*data, loaded.overview, &loaded.sides);
     analyse_sample(*data, loaded);
-    if (!offer(job.target % sample_slots, data.get())) { fail("busy, try again"); return; }
+    if (!offer(job.target % sample_slots, data.get())) { fail("busy"); return; }
     const SampleData* held = data.get();
     owned.push_back(std::move(data));
     loaded.ready = true;
     if (!path.empty()) scan_wanted.store(true);
-    else finish("Not on the card: " + error);
+    else finish("Not on card"); // no card, or not written: in memory for the session
     std::lock_guard<std::mutex> guard(lock);
     show(job.target).sample = loaded;
     data_of[job.target % sample_slots] = held;
@@ -872,9 +1004,8 @@ void SampleLibrary::make(const SampleJob& job) {
 // its rate and as many bits (no dither: the same values), Extract's edges faded as in make(). Trim and Extract then
 // load the new file into their slot as any file is loaded: a long one is read from the card as it plays.
 void SampleLibrary::make_streamed(const SampleJob& job, const SampleData& source) {
-    const char* what = job.kind == SampleJob::Kind::Save ? "Save Sample" : "Sample";
     auto fail = [&](const std::string& why) {
-        finish(std::string(what) + ": " + why, job.kind == SampleJob::Kind::Derive ? int(job.target % sample_slots) : -1);
+        finish(fail_words(why), job.kind == SampleJob::Kind::Derive ? int(job.target % sample_slots) : -1);
     };
     const std::string from_path = source.stream->source ? source.stream->source->path : std::string(); // the file it plays from
     std::string root;
@@ -939,7 +1070,10 @@ void SampleLibrary::load_written(unsigned slot, const std::string& path) {
 void SampleLibrary::hear(const std::string& path) {
     stop_hearing(); // the last one's file goes before anything takes its place in the preview slot
     // An MPC program with a preview of its own (an expansion's [Previews]): that, as the MPC plays it.
-    const std::string preview = is_mpc_program(path) ? program_preview(path) : std::string();
+    // A Drum Rack preset: its first pad's sample.
+    const bool rack = is_rack(path);
+    const std::string preview = rack ? rack_preview(path) : is_mpc_program(path) ? program_preview(path) : std::string();
+    if (rack && preview.empty()) return;
     if (preview.empty() && is_expansion(path)) return;
     if (preview.empty() && packs::drum_program(path)) return; // a kit with no preview: nothing to hear
     if (preview.empty() && is_instrument(path)) { hear_instrument(path); return; }
@@ -1069,7 +1203,7 @@ void SampleLibrary::take_service() {
         return;
     }
     recorder.release();
-    if (!whole) finish("Take: card too slow, cut short"); // what reached the card is kept
+    if (!whole) finish("Take cut short"); // the card too slow: what reached it is kept
     scan_wanted.store(true); // it shows in the browser
     load_written(slot, take_path);
 }
@@ -1129,7 +1263,7 @@ void SampleLibrary::land(unsigned slot, std::unique_ptr<SampleData> data, unsign
     analyse_sample(*data, loaded);
     const SampleData* held = nullptr;
     if (offer(slot, data.get())) { held = data.get(); owned.push_back(std::move(data)); loaded.ready = true; }
-    else { finish(std::string(what) + ": busy, try again", int(slot)); return; }
+    else { finish(std::string(what) + " busy", int(slot)); return; } // "Take busy", "Resample busy": try again
     if (!loaded.path.empty()) scan_wanted.store(true); // it shows in the browser
     std::lock_guard<std::mutex> guard(lock);
     show(slot).sample = loaded;
@@ -1318,7 +1452,7 @@ bool SampleLibrary::hand_over(Handover& h) {
         h.loaded.ready = true;
     } else {
         ++load_log.failed;
-        if (h.refused && !load_log.refused++) finish("Memory full: sample not loaded"); // once for a project's or a kit's load
+        if (h.refused && !load_log.refused++) finish("Memory full"); // a sample not loaded: once for a project's or a kit's load
     }
     {
         std::lock_guard<std::mutex> guard(lock);
@@ -1344,7 +1478,7 @@ void SampleLibrary::stream_shape(const std::string& path, ShapeRead& out, bool f
     WavReader file;
     if (!file.open(path, stream_most_seconds).empty() || !file.frames() || !file.rate()) return;
     const uint32_t frames = file.frames();
-    const double step = double(file.rate()) / 44100.0; // its frames a 44.1 kHz frame
+    const double step = double(file.rate()) / double(dsp::model_rate); // its frames a 44.1 kHz frame
     const auto model = size_t(std::llround(double(frames) / step));
     std::vector<float> mono;
     if (memory_for(uint64_t(model) * sizeof(float) * 2)) mono.resize(model); // and as much again to find hits in
@@ -1382,7 +1516,7 @@ void SampleLibrary::stream_shape(const std::string& path, ShapeRead& out, bool f
     }
     if (!mono.empty()) {
         out.hit_count = find_hits_in(mono, out.hits, out.beats, &out.autos);
-        if (find_note) out.root = found_root(mono);
+        if (find_note) found_root(mono, out.root, out.cents);
     }
 }
 
@@ -1460,7 +1594,7 @@ void SampleLibrary::take_loaded() {
         auto& shown = show(s.slot).sample;
         if (!shown.streamed) continue;
         shown.overview = s.overview; shown.sides = s.sides; shown.stereo = s.stereo;
-        shown.hits = s.hits; shown.hit_count = s.hit_count; shown.beats = s.beats; shown.autos = s.autos; shown.root = s.root;
+        shown.hits = s.hits; shown.hit_count = s.hit_count; shown.beats = s.beats; shown.autos = s.autos; shown.root = s.root; shown.cents = s.cents;
         shown.shaped = true;
         show(s.slot).peaks = std::move(s.peaks);
         changes.fetch_add(1, std::memory_order_release);

@@ -132,7 +132,7 @@ constexpr bool stage_plugin_page(StageKind kind) {
 }
 
 // The card the wheel fine-edits on Stage, and Push moves on (the MPC's encoder press): the pot touched last.
-// On an empty track it is also the door Push makes (K1 a synth, K2 a kit, K3 a MIDI track); there the wheel moves it.
+// An empty track has none: the wheel and Push work its new-track cards (shell/new_track.h).
 inline int stage_focus(const UiState& ui, const Track&) { return ui.last_pot >= 0 ? ui.last_pot % 3 : 0; }
 
 // The sampler page a kit's Stage page edits the same values as (their bindings and undo scope are shared).
@@ -151,6 +151,12 @@ constexpr PageId stage_kit_page(StageKind kind) {
     case StageKind::Layers: return PageId::LayersPage;
     default: return PageId::Count;
     }
+}
+
+// The chain Stage's FX shows and edits: on a kit the last pad's own (the PadFx page's, F4-B), on any other track the
+// track's.
+inline unsigned stage_fx_chain(const Track& t, unsigned track) {
+    return t.engine == EngineKind::Sampler ? pad_chain(track % track_count, t.last_pad % sampler_pads) : track % track_count;
 }
 
 // PRESET: a turned sound loads once the turning has stopped this long (as mpc-sample-plugins' Synth presets).

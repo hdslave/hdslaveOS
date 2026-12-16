@@ -3,7 +3,7 @@
 // COMPRESSOR (Shift + Pad 5, parity phase 7), as on the MPC: the master
 // compressor after the master chain. B1 SIDECHAIN (one track keys it and
 // the rest of the mix ducks under that track), B2 COLOR (a little low end,
-// wobble and saturation), B3 bypasses or engages it. K1 attack (0.1-150
+// wobble and saturation), B3 ON engages it (lit while it works). K1 attack (0.1-150
 // ms), K2 release (3-300 ms), K3 amount (threshold and ratio together;
 // makeup follows, none with Sidechain), Shift + K3 In Boost (into the
 // detector alone with Sidechain). With Sidechain the pads pick the key
@@ -58,9 +58,10 @@ void draw(Paint& p, const Snapshot& s) {
     h.left.push_back(pill("COMPRESSOR", c.on ? colour::text : colour::mid));
     if (c.sidechain && c.on) { h.right.push_back(sign(Glyph::Duck, track_colour(key))); h.right.push_back(key_tag(s)); }
     else if (!c.sidechain) h.right.push_back(label("MASTER", colour::mid));
-    SoftKeys keys {{"SIDECHAIN", "COLOR", "BYPASS"}, -1, accent}; // three toggles, each lit while it is on
+    // Three toggles, each lit while it is on: B3 ON the compressor itself, lit while it works as the header's LED is.
+    SoftKeys keys {{"SIDECHAIN", "COLOR", "ON"}, -1, accent};
     keys.toggles = 7; // each names a thing on or off: an LED, as every toggle has (not the page key's bar)
-    keys.lit = uint8_t(c.sidechain | c.color << 1 | !c.on << 2);
+    keys.lit = uint8_t(c.sidechain | c.color << 1 | c.on << 2);
     frame(p, s, keys, h);
 
     auto mix = c.on ? accent : colour::mid;                     // what it takes off
@@ -70,7 +71,7 @@ void draw(Paint& p, const Snapshot& s) {
     // One bar: beats numbered under it, the one playing bright.
     float x = zone::pad, y = zone::picture_y + 4, w = zone::width - 2 * zone::pad, h_ = zone::picture_h - 26;
     p.fill(x, y, w, h_, colour::quiet, 3);
-    unsigned beats = std::max(1u, s.project.bar_ticks() / std::max(1u, s.project.beat_ticks()));
+    unsigned beats = std::max(1u, s.project.bar_ticks(s.ui.lead_pattern) / std::max(1u, s.project.beat_ticks(s.ui.lead_pattern)));
     int at = s.comp_bar_at, beat_now = at >= 0 ? at * int(beats) / int(comp_bar_columns) : -1;
     for (unsigned b = 0; b < beats; ++b) {
         float bx = x + w * float(b) / float(beats);

@@ -11,6 +11,7 @@
 //   the bar as it plays, the tempo in the middle.
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
+#include "melodee/shell/pattern_name.h"
 #include <cmath>
 
 namespace melodee {
@@ -21,9 +22,13 @@ using namespace ui;
 void tempo_draw(Paint& p, const Snapshot& s) {
     Header h = header_of(s);
     // Push: BPM per pattern (each pattern number its own tempo, the one launched last leading) or one for the project.
-    h.left.push_back(pill(s.project.seq_tempo ? "P" + juce::String(s.ui.lead_pattern % pattern_count + 1) : juce::String("PROJECT"),
+    h.left.push_back(pill(s.project.seq_tempo ? juce::String(pattern_name(s.ui.lead_pattern)) : juce::String("PROJECT"),
                           s.project.seq_tempo ? colour::text : colour::mid));
-    h.right.push_back(label(s.project.name));
+    // The key the pads play in, set on Keys and 16 Levels SCALE (D3); a long key and name: the name goes first.
+    auto key = key_pill(s); key.spare = true;
+    h.left.push_back(key);
+    auto name = label(s.project.name); name.spare = true;
+    h.right.push_back(name);
     SoftKeys keys {{"HALF", "CLICK", "DOUBLE"}, -1, colour::text};
     keys.toggles = 2; keys.lit = s.ui.settings.click ? 2 : 0;
     keys.leds[1] = s.ui.settings.click == 2 ? colour::amber : colour::play;
@@ -34,7 +39,7 @@ void tempo_draw(Paint& p, const Snapshot& s) {
     ring.addCentredArc(cx, cy, r, r, 0, 0, juce::MathConstants<float>::twoPi, true);
     p.g.setColour(colour::line);
     p.g.strokePath(ring, juce::PathStrokeType(6));
-    unsigned bar = std::max(1u, s.project.bar_ticks());
+    unsigned bar = std::max(1u, s.project.bar_ticks(s.ui.lead_pattern));
     if (s.playing) {
         float phase = float(s.ticks % bar) / bar;
         juce::Path sweep;
@@ -53,7 +58,7 @@ void tempo_draw(Paint& p, const Snapshot& s) {
     }
     char text[16];
     std::snprintf(text, sizeof(text), "%u.%u", s.tempo / 10, s.tempo % 10);
-    p.text(text, cx - 40, cy - 16, 80, 30, plain(colour::text, 24, Weight::Medium), juce::Justification::centred);
+    p.text(text, cx - 40, cy - 16, 80, 30, plain(colour::text, type::hero, Weight::Medium), juce::Justification::centred);
     p.text("BPM", cx - 30, cy + 12, 60, 14, caps_text(colour::mid), juce::Justification::centred);
 }
 void tempo_soft(Context& c, int key) {
@@ -67,7 +72,8 @@ void tempo_wheel(Context& c, int delta) { c.set_tempo(int(c.tempo_now()) + delta
 
 const PageSpec tempo_page {tempo_draw, play_pad, tempo_wheel, [](Context& c) {
                                c.set_seq_tempo(!c.project.seq_tempo); // Push: per pattern or global
-                               c.notice(c.project.seq_tempo ? "BPM per pattern" : "One BPM for the project");
+                               c.notice(ui::Icon::Metro, c.project.seq_tempo ? "BPM per clip" : "BPM global",
+                                        c.project.seq_tempo ? "BPM per clip" : "One BPM for the project"); // the stock profile's words
                            }, tempo_soft,
                            [](Context& c, int way) { c.set_tempo(int(c.tempo_now()) + way * 10); }}; // Minus / Plus: a whole BPM
 

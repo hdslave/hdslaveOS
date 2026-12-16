@@ -18,6 +18,7 @@
 #include "melodee/pages/common.h"
 #include "melodee/pages/input_meter.h"
 #include "melodee/pages/pages.h"
+#include "melodee/ui/widgets.h"
 #include <cmath>
 
 namespace melodee {
@@ -25,13 +26,6 @@ using namespace ui;
 
 namespace {
 const char* const rows[] {"KEYS", "NOTE", "SOUND"};
-
-void block(Paint& p, float x, float y, float w, const juce::String& caps, const juce::String& value, const juce::String& unit,
-           juce::Colour value_colour) {
-    p.text(caps, x, y, w, 12, caps_text(colour::mid));
-    float vw = p.text(value, x, y + 13, w, 24, p.fit(value, plain(value_colour, type::value, Weight::SemiBold), w, type::list));
-    if (unit.isNotEmpty()) p.text(unit, x + vw + 5, y + 21, w - vw - 5, 14, p.fit(unit, plain(colour::sec, type::body), w - vw - 5, type::floor));
-}
 
 juce::String clock(float seconds) {
     int s = int(std::lround(std::max(0.0f, seconds)));
@@ -65,11 +59,11 @@ void draw(Paint& p, const Snapshot& s) {
     const char* const check_word = sampling ? "CHECKING"
                                  : sheet.check_wanted ? (job.busy && !job.checking ? "WAITING" : "OPENING")
                                  : check_live && !job.opened ? "OPENING" : "CHECKING";
-    if (checking) h.left.push_back(chip(Icon::Clock, check_word, colour::ice));
+    if (checking) h.left.push_back(chip(Icon::Clock, check_word, c));
     else if (sampling) h.left.push_back(pill(kind_icon, ours ? "SAMPLING " + juce::String(std::min<unsigned>(job.through + 1, job.count)) + "/" + juce::String(job.count)
-                                                            : juce::String("SAMPLING"), colour::ice));
+                                                            : juce::String("SAMPLING"), c));
     else if (sheet.error[0]) h.left.push_back(chip(Icon::Warn, juce::String::fromUTF8(sheet.error).toUpperCase(), colour::amber)); // why the last run failed
-    else h.left.push_back(chip(kind_icon, !a.found.heard ? "AUTO SAMPLE" : a.found.split ? "SPLIT" : a.found.kind == AutoKind::Mono ? "MONO" : drums ? "DRUMS" : "KEYS", colour::ice));
+    else h.left.push_back(chip(kind_icon, !a.found.heard ? "AUTO SAMPLE" : a.found.split ? "SPLIT" : a.found.kind == AutoKind::Mono ? "MONO" : drums ? "DRUMS" : "KEYS", c));
     h.right.push_back(tag_of(s, t));
     SoftKeys keys {{busy ? "CANCEL" : "BACK", busy ? "" : rows[sheet.row % 3], busy ? "" : "SAMPLE"}, -1, c,
                    {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
@@ -100,7 +94,7 @@ void draw(Paint& p, const Snapshot& s) {
         const float rx = x0 + (r - first + 0.5f) * kw;
         const bool done = ours && ((job.done[r / 64 % job.done.size()] >> (r % 64)) & 1);
         const bool playing = r == now_key;
-        juce::Colour mark = sampling ? (done ? colour::ice : playing ? colour::text : colour::dim) : colour::text;
+        juce::Colour mark = sampling ? (done ? c : playing ? colour::text : colour::dim) : colour::text;
         if (playing && (s.now / 250) % 2) mark = c;
         p.fill(rx - 1.5f, ky - 9, 3, 7, mark, 1.5f);
     }
@@ -163,7 +157,7 @@ void draw(Paint& p, const Snapshot& s) {
         // the line at its end where it is now. Under them the speed and time left, and the whole job's bar.
         const juce::String dash = juce::String::fromUTF8("\xe2\x80\x94");
         const bool live = ours && job.pattern >= 0;
-        block(p, x0, y, 80, "NOTE", live ? juce::String(note_name(job.pattern)) : dash, "", colour::text);
+        fact(p, x0, y, 80, "NOTE", live ? juce::String(note_name(job.pattern)) : dash, "", colour::text);
         if (live && job.velocity) p.text("VEL " + juce::String(int(job.velocity)), x0, y + 40, 80, 12, caps_text(colour::mid));
         const float bx = x0 + 88, bw = zone::width - zone::pad - bx, by = y - 2, bh = 70;
         p.fill(bx, by, bw, bh, colour::panel, 5);
@@ -188,7 +182,7 @@ void draw(Paint& p, const Snapshot& s) {
         const float fy = by + bh + 6;
         if (!outside) {
             float vw = p.text(ours && job.times_real > 0 ? juce::String::fromUTF8("\xc3\x97") + juce::String(job.times_real, 1) : dash,
-                              x0, fy, 70, 16, plain(colour::ice, type::list, Weight::SemiBold));
+                              x0, fy, 70, 16, plain(c, type::list, Weight::SemiBold));
             p.text("SPEED", x0 + vw + 6, fy, 60, 16, caps_text(colour::mid));
         }
         const juce::String left = ours && job.through ? clock(job.seconds_left) : dash;
@@ -200,7 +194,7 @@ void draw(Paint& p, const Snapshot& s) {
         const float done = ours && job.count ? std::clamp((float(job.through) + job.fraction) / float(job.count), 0.0f, 1.0f) : 0;
         if (done > 0) {
             const float dw = gw * done;
-            p.fill(x0, gy, dw, 6, colour::ice, 3);
+            p.fill(x0, gy, dw, 6, c, 3);
             const float run = dw + 30, at = std::fmod(float(s.now % 100000) * 0.12f, run) - 15; // 120 px a second
             for (int k = -12; k <= 12; ++k) {
                 const float sx = x0 + at + k;
@@ -212,17 +206,17 @@ void draw(Paint& p, const Snapshot& s) {
         // "12:30", CARD "<= 120 MB".
         const float sw = 84, kw4 = 78, tw = 64, cw = zone::width - 2.0f * zone::pad - sw - kw4 - tw;
         const unsigned per = layers * takes;
-        block(p, x0, y, sw, drums ? "SOUNDS" : "SAMPLES", juce::String(drums ? unsigned(roots.size()) : samples),
+        fact(p, x0, y, sw, drums ? "SOUNDS" : "SAMPLES", juce::String(drums ? unsigned(roots.size()) : samples),
               drums || per < 2 ? juce::String() : juce::String(roots.size()) + juce::String::fromUTF8(" \xc3\x97 ") + juce::String(per), colour::text);
-        block(p, x0 + sw, y, kw4, "KEYS", juce::String(note_name(a.low)) + juce::String::fromUTF8("\xe2\x80\x93") + juce::String(note_name(a.high)), "", colour::text);
+        fact(p, x0 + sw, y, kw4, "KEYS", juce::String(note_name(a.low)) + juce::String::fromUTF8("\xe2\x80\x93") + juce::String(note_name(a.high)), "", colour::text);
         // About how long it takes, at the speed the check played it; a dash until the check has heard it.
         const float expected = a.seconds_expected();
-        block(p, x0 + sw + kw4, y, tw, "TIME", expected > 0 ? clock(expected) : juce::String::fromUTF8("\xe2\x80\x94"), "", colour::text);
+        fact(p, x0 + sw + kw4, y, tw, "TIME", expected > 0 ? clock(expected) : juce::String::fromUTF8("\xe2\x80\x94"), "", colour::text);
         // At most: each note its hold and its whole tail, 24-bit stereo at the device's rate (a mono sound takes half).
         // From 1000 MB on, in GB.
         const double mb = double(samples) * (a.hold_most() + a.tail) * std::max(1u, s.audio_rate) * 6.0 / (1024.0 * 1024.0);
         const double room = mb >= 1000 ? mb / 1024.0 : mb;
-        block(p, x0 + sw + kw4 + tw, y, cw, "CARD", juce::String::fromUTF8("\xe2\x89\xa4 ") + (room >= 10 ? juce::String(int(std::lround(room))) : juce::String(room, 1)),
+        fact(p, x0 + sw + kw4 + tw, y, cw, "CARD", juce::String::fromUTF8("\xe2\x89\xa4 ") + (room >= 10 ? juce::String(int(std::lround(room))) : juce::String(room, 1)),
               mb >= 1000 ? "GB" : "MB", colour::text);
         // What the check heard, under them: the glide, the layers split at the accent, the takes.
         const AutoZone side = a.found.kind == AutoKind::Mono || !a.found.split ? a.found.zone(0) : a.found.upper; // a split's mono side
@@ -234,7 +228,7 @@ void draw(Paint& p, const Snapshot& s) {
             p.fill(x0, sy, sw, sh, colour::panel, 5);
             const int input = s.project.tracks[t].params[midi_track::AudioIn];
             icon(p, Icon::Jack, x0 + 6, sy + 4, 12, input ? c : colour::amber);
-            if (!input) p.text("NO INPUT", x0 + 22, sy, 120, sh, caps_text(colour::amber));
+            if (!input) p.text("NO SOURCE", x0 + 22, sy, 120, sh, caps_text(colour::amber));
             else {
                 const float lx = x0 + 22 + p.text("IN", x0 + 22, sy, 20, sh, caps_text(colour::mid)) + 6, lw = x0 + sw - 6 - lx;
                 for (int side = 0; side < 2; ++side) {

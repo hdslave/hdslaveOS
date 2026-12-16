@@ -4,6 +4,7 @@
 #include "melodee/model/jam_log.h"
 #include "melodee/model/project.h"
 #include "melodee/shell/chop.h"
+#include "melodee/shell/notice.h"
 #include <deque>
 #include <memory>
 #include <string>
@@ -78,6 +79,12 @@ struct MixState {
         for (unsigned n = 0; n < strip_channels; ++n) if (!same_strip(strips[n], o.strips[n])) return false;
         return true;
     }
+};
+// The mixer's buses and submixes, for a kit loaded with the ones its pads use (issue 109): their effects, strips,
+// levels and names. Mutes and solos are performance, as in MixState.
+struct MixEffects {
+    std::array<Bus, bus_count> buses {};
+    std::array<Submix, sub_count> subs {};
 };
 // A track's name and whether it is one of its own (Tracks, Shift + Push): nothing else of the track changes with it.
 struct TrackName {
@@ -164,6 +171,15 @@ struct PluginSwap {
     std::vector<uint8_t> state_before, state_after;
 };
 
+// A plug-in an edit let go of (an effect erased, a track or a kit pad cleared): its entry, the plug-in it named and its
+// state as last heard (Context::keep_let_go). Undo opens it again with that state (Context::undo, PluginRack::restore)
+// while the entry still names the same plug-in; redo takes the state again first.
+struct KeptPlugin {
+    uint8_t entry = 0;
+    PluginRef ref;
+    std::vector<uint8_t> state;
+};
+
 // A sequence: its name, tempo and colour, and what it keeps for each track (model/scene_links.h): CAPTURE and ERASE
 // on Sequences.
 struct SceneState {
@@ -194,6 +210,7 @@ struct Edit {
     std::unique_ptr<Pattern> pattern_before, pattern_after;
     int16_t pattern_was = -1;     // the track's pattern before the edit made `pattern` the one it plays (Chop's TO PADS), or -1
     std::unique_ptr<Song> song_before, song_after;       // a take into the song
+    int16_t song_from = -1, song_to = -1; // a section placed on Song (issue 129): the cursor before and after, or -1
     std::unique_ptr<TrackMotion> motion_before, motion_after; // a track's patterns' motion (an effect moved or removed)
     std::unique_ptr<TrackState> track_before, track_after; // a track copied onto this one (`track`)
     int8_t swap_a = -1, swap_b = -1; // a track move: the two that traded places; undo and redo trade them again
@@ -208,6 +225,7 @@ struct Edit {
     int16_t chain = -1;
     std::unique_ptr<Chain> chain_before, chain_after;
     std::unique_ptr<MixState> mix_before, mix_after;
+    std::unique_ptr<MixEffects> effects_before, effects_after; // a kit loaded with its send effects (issue 109)
     std::unique_ptr<SoundState> sound_before, sound_after;
     std::unique_ptr<TrackName> name_before, name_after; // a track named (`track`)
     int16_t colour_before = -1, colour_after = -1;        // a track's colour picked (`track`, issue 69): Track::colour
@@ -215,11 +233,28 @@ struct Edit {
     std::unique_ptr<ChopState> chop_before, chop_after;
     std::unique_ptr<TempoState> tempo_before, tempo_after; // the wheel, K1, B1 / B3, Minus / Plus and Tap Tempo
     std::unique_ptr<PluginSwap> plugin; // a plug-in replaced (its track's name and pads in track_before / after)
+    std::vector<KeptPlugin> kept_plugins; // plug-ins the edit let go of, each with its state (Context::keep_let_go)
     std::unique_ptr<SceneState> scene_before, scene_after; // a sequence kept or cleared
     std::unique_ptr<JamList> jams_before, jams_after;      // a jam deleted (JAMS' ERASE)
     std::unique_ptr<ForgetSamples> forget;                 // hdslaveOS: find moved files, FORGET
     size_t bytes = 0;                                      // what it holds, as History counted it when kept (edit_bytes)
 };
+
+// A preset loaded into a plug-in (shell/plugin_jobs.cpp): one undo step, kept as a plug-in replace keeps one, with the
+// same plug-in on both sides: the entry with the preset's name before and after, and the plug-in's state before the
+// load. Undo opens the plug-in again with that state (Context::swap_plugin), edits made by hand included.
+inline Edit preset_edit(const std::string& preset, unsigned track, unsigned entry, const PluginRef& before, const PluginRef& after,
+                        std::vector<uint8_t> state) {
+    Edit e;
+    e.what = "Load preset " + notice_name(preset); // the name one word in Undo's notice (shell/notice.h)
+    e.track = uint8_t(track % track_count);
+    e.plugin = std::make_unique<PluginSwap>();
+    e.plugin->entry = uint8_t(entry % max_plugins);
+    e.plugin->before = before;
+    e.plugin->after = after;
+    e.plugin->state_before = std::move(state);
+    return e;
+}
 
 // The memory an edit holds: itself and the copies it keeps, their notes, Motion and plug-in states included. Counted
 // once, when it is kept (a take that grows its edit afterwards is not counted again).
@@ -243,7 +278,9 @@ inline size_t edit_bytes(const Edit& e) {
        + (e.mix_after ? sizeof(MixState) : 0) + (e.sound_before ? sizeof(SoundState) : 0) + (e.sound_after ? sizeof(SoundState) : 0)
        + (e.master_before ? sizeof(MasterState) : 0) + (e.master_after ? sizeof(MasterState) : 0)
        + (e.chop_before ? sizeof(ChopState) : 0) + (e.chop_after ? sizeof(ChopState) : 0);
+    n += (e.effects_before ? sizeof(MixEffects) : 0) + (e.effects_after ? sizeof(MixEffects) : 0);
     if (e.plugin) n += sizeof(PluginSwap) + e.plugin->state_before.size() + e.plugin->state_after.size();
+    for (const auto& k : e.kept_plugins) n += sizeof(KeptPlugin) + k.state.size();
     for (const auto* j : {e.jams_before.get(), e.jams_after.get()})
         if (j) for (const auto& log : j->jams) n += sizeof(log) + log.bars.size() * sizeof(JamBar);
     if (e.forget) { // hdslaveOS: find moved files
@@ -275,6 +312,14 @@ public:
     // The edit to take back (or do again), moved to the other list; nullptr when there is none.
     Edit* undo() { return step(undo_, redo_); }
     Edit* redo() { return step(redo_, undo_); }
+    // The newest edit took on `more` bytes after it was kept (a plug-in's state, Context::keep_let_go): counted, and
+    // the oldest steps go while the budget is passed (the newest always stays).
+    void grew(size_t more) {
+        if (undo_.empty()) return;
+        undo_.back().bytes += more;
+        bytes_ += more;
+        while (bytes_ > budget && undo_.size() > 1) { bytes_ -= undo_.front().bytes; undo_.pop_front(); }
+    }
     bool can_undo() const { return !undo_.empty(); }
     bool can_redo() const { return !redo_.empty(); }
     void clear() { undo_.clear(); redo_.clear(); bytes_ = 0; }

@@ -3,7 +3,7 @@
 > **Work in progress.**
 
 <p align="center"><strong>A techno OS for the Akai MPC Sample</strong><br>
-Drum machines, acid bass and kick synths with their own screens, on a 16-track groovebox OS built on <a href="https://github.com/keremimo/melodee-sample">Melodee</a> by Kerem Kiliç (Ellic Studio). Currently on Melodee v0.11.0.</p>
+Drum machines, acid bass and kick synths with their own screens, on a 16-track groovebox OS built on <a href="https://github.com/keremimo/melodee-sample">Melodee</a> by Kerem Kiliç (Ellic Studio). Currently on Melodee v0.16.0.</p>
 
 <p align="center">
   <a href="https://github.com/hdslave/hdslaveOS/releases/latest"><b>Download</b></a> ·
@@ -56,7 +56,7 @@ up for making and playing techno.
 - **Freeze keeps the tails.** A printed track keeps its delay repeats, reverb
   tails and kit pad sends. Deep Freeze unloads the plug-ins too, and after a
   tempo change reloads them while the print plays.
-- **Long patterns, quickly.** On **Step Edit**, **SHIFT + encoder** moves the
+- **Long clips, quickly.** On **Step Edit**, **SHIFT + encoder** moves the
   caret a bar at a time, on the same step of the bar.
 - **Your own synth presets.** **SHIFT + SAMPLE SELECT** saves a plug-in
   synth's sound as a user preset, and **PRESETS › User Presets** loads it in
@@ -180,8 +180,8 @@ Mixer opens on the channel strips. Hold **+** to open the selected channel’s c
 hdslaveOS keeps all of Melodee, the 16-track groovebox for the
 **Akai MPC Sample** by Kerem Kiliç (Ellic Studio). Each pad is a
 track: a drum kit, a keygroup (a sampled instrument), a plug-in instrument,
-a MIDI track for external gear, or an audio track. Tracks play patterns,
-patterns make sequences and a song, and every track has a mixer strip and an
+a MIDI track for external gear, or an audio track. Tracks play clips,
+clips make scenes and a song, and every track has a mixer strip and an
 effect chain that takes plug-in effects.
 
 Back up your card before you install hdslaveOS.
@@ -204,8 +204,8 @@ page and control, read the [user guide](docs/GUIDE.md).
   (chip voice), each with factory presets.
 - **Kits** of 128 pads in 8 banks, with the stock Sample mode pages (Trim,
   Mix, Amp Env, Tune, Play, Filter, Filt Env) plus Layers, Follow (tempo
-  follow), Cloud (granular) and a kit filter. Each pad has its own effects
-  and sends to the four buses.
+  follow), Cloud (granular) and a kit filter (Shift on Filter). Each pad has
+  its own effects, on Stage's FX, and sends to the four buses.
 - **Sampling**: Chop (by hits, regions, beats, or by hand as the sample
   plays, up to 128 slices), Sample Record, Audio Recall, Resample and 16
   Levels.
@@ -220,16 +220,16 @@ page and control, read the [user guide](docs/GUIDE.md).
   track or a kit pad. Stock MPC Sample projects (`.xpj`) open too.
 - **Auto sampler**: samples a plug-in track, or an external instrument on a
   MIDI track, into an MPC keygroup program on a new keygroup track.
-- **Audio tracks**: record the input into a pattern, as on the MPC 3. Each
+- **Audio tracks**: record the input into a clip, as on the MPC 3. Each
   take has its level, start and end, fades, reverse and warp.
 - **MIDI tracks** for external synths and drum machines over USB-C or the
   MIDI jacks, with program changes, CC knobs and SysEx.
 - **Chords**: MPC 3 chord progressions on the pads, on any track, and a
   chord builder for your own.
-- **Sequencing**: 128 patterns per track in 8 banks, up to 128 bars each. Step
+- **Sequencing**: 128 clips per track in 8 banks, up to 128 bars each. Step
   sequencer, piano roll, step entry, parameter locks, ratchets and trig
-  conditions. Sequences keep their own track mutes. Copy a sequence with its
-  patterns, or use sequence chains and follow actions.
+  conditions. Scenes (the stock app's sequences) keep their own track mutes.
+  Copy a scene with its clips, or use scene chains and follow actions.
 - **Song**: an arrangement with a lane per track, markers and a tempo lane.
   Export a WAV mixdown, stems, a MIDI file, an MPC 3 project or an Ableton
   Live Set.
@@ -240,11 +240,11 @@ page and control, read the [user guide](docs/GUIDE.md).
 - **Freeze**: print a track to audio and play it from the card, or deep
   freeze it to unload its plug-ins too. Ring prints keep delayed repeats, reverb
   tails and kit pad sends, and follow changes to plug-in tails. Long tails stream as they overlap
-  across successive passes of a frozen pattern. Changing the selection keeps the previous freeze
+  across successive passes of a frozen clip. Changing the selection keeps the previous freeze
   playable if the new selection exceeds the memory available. Deep Freeze preserves
   playback if a new print is incompatible with the handoff or relaunch tempo.
   A later tempo change automatically reloads the plug-ins while the original
-  print plays, then returns the track to live playback on its next pattern pass.
+  print plays, then returns the track to live playback on its next clip pass.
 - **Sync**: MIDI clock and MTC in and out, and CV clock out.
 - **The Menu**: hold the encoder on any page for the page's jobs with their
   shortcuts, and the 16 places laid out as the pads. Four short **lessons**

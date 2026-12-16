@@ -15,6 +15,7 @@
 #include "melodee/plugin/plugin_rack.h"
 #include "melodee/shell/app_profile.h"
 #include "melodee/shell/context.h"
+#include "melodee/shell/pad_tuner.h"
 #include "melodee/shell/print_engine.h"
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/sample_library.h"
@@ -104,24 +105,24 @@ void Context::flatten_pad() {
     const auto& t = track();
     const unsigned k = t.last_pad % sampler_pads;
     const auto& sound = t.pads[k];
-    if (t.engine != EngineKind::Sampler || !sound.used()) { notice("Flatten: no sample"); return; }
-    if (refuse_instrument("Flatten")) return;
+    if (t.engine != EngineKind::Sampler || !sound.used()) { notice(ui::Icon::Ban, "No sample"); return; }
+    if (refuse_instrument()) return;
     if (!printer || !library) return;
     if (frozen_edit(ui.track)) return; // a frozen kit asks to be unfrozen first
-    if (printer->busy()) { notice("A print is under way"); return; }
+    if (printer->busy()) { notice(ui::Icon::Ban, "Print busy"); return; }
     for (unsigned n = 0; n < pad_layers; ++n) {
         const PadLayer layer = sound.layer(n);
-        if (layer.used() && !project.samples[layer.sample % sample_slots].frames) { notice("Flatten: still loading"); return; }
+        if (layer.used() && !project.samples[layer.sample % sample_slots].frames) { notice(ui::Icon::Ban, "Still loading"); return; }
     }
     const auto& ref = project.samples[sound.sample % sample_slots];
-    if (region_frames(sound, ref.frames) > flatten_most_frames) { notice("Flatten: over 2 minutes"); return; }
+    if (region_frames(sound, ref.frames) > flatten_most_frames) { notice(ui::Icon::Wav, "2 minutes max"); return; }
     const bool stock = stock_sample_mode(); // the stock app's Resample Pad: "<name>-Flattened" in the temp project's folder
     std::string path;
     if (stock) {
         path = stock_edit_path(stock_name(ref), "-Flattened");
     } else {
         const std::string root = library->root();
-        if (root.empty()) { notice("No card"); return; }
+        if (root.empty()) { notice(ui::Icon::Card, "No card"); return; }
         // Samples/Flattened/<name> FLAT.wav, a number before FLAT when that is taken.
         const fs::path folder = fs::path(root) / "Flattened";
         const std::string base = flatten_base(ref);
@@ -131,7 +132,7 @@ void Context::flatten_pad() {
             if (!fs::exists(at, e)) path = at.string();
         }
     }
-    if (path.empty()) { notice("Flatten: no free name"); return; }
+    if (path.empty()) { notice(ui::Icon::Ban, "No free name"); return; }
     PrintJob job;
     job.project_path = project_path;
     job.track = ui.track;
@@ -143,7 +144,7 @@ void Context::flatten_pad() {
     job.bank = std::make_unique<PatternBank>(patterns);
     if (plugins) job.states = plugins->states();
     job.card_top = library->card();
-    if (!printer->start(std::move(job))) { notice("A print is under way"); return; }
+    if (!printer->start(std::move(job))) { notice(ui::Icon::Ban, "Print busy"); return; }
     flatten_from = FlattenFrom {};
     flatten_from.track = uint8_t(ui.track); flatten_from.pad = uint8_t(k);
     flatten_from.sound = sound; flatten_from.chain = t.pad_fx.at[k];
@@ -151,7 +152,7 @@ void Context::flatten_pad() {
     flatten_from.stock = stock;
     ui.flatten_track = int8_t(ui.track);
     ui.flatten_pad = uint8_t(k);
-    notice(pad_text("Flattening", k));
+    // the header's job pill shows it while it runs (Context::job_tick)
 }
 
 // The stock app's Normalize (Shift + B2 on Sample mode, app_profile stock_sample_mode): a new file in the temp
@@ -161,14 +162,14 @@ void Context::stock_normalize() {
     const auto& t = track();
     const unsigned k = t.last_pad % sampler_pads;
     const auto& sound = t.pads[k];
-    if (t.engine != EngineKind::Sampler || !sound.used()) { notice("Normalize: no sample"); return; }
-    if (refuse_instrument("Normalize")) return;
+    if (t.engine != EngineKind::Sampler || !sound.used()) { notice(ui::Icon::Ban, "No sample"); return; }
+    if (refuse_instrument()) return;
     if (!printer || !library) return;
-    if (ui.flatten_track >= 0 || printer->busy()) { notice("A print is under way"); return; }
+    if (ui.flatten_track >= 0 || printer->busy()) { notice(ui::Icon::Ban, "Print busy"); return; }
     const auto& ref = project.samples[sound.sample % sample_slots];
-    if (!ref.frames || ref.path[0] != '/') { notice("Normalize: still loading"); return; }
+    if (!ref.frames || ref.path[0] != '/') { notice(ui::Icon::Ban, "Still loading"); return; }
     const std::string path = stock_edit_path(stock_name(ref), "-Normalized");
-    if (path.empty()) { notice("Normalize: no free name"); return; }
+    if (path.empty()) { notice(ui::Icon::Ban, "No free name"); return; }
     PrintJob job;
     job.project_path = project_path;
     job.track = ui.track;
@@ -178,7 +179,7 @@ void Context::stock_normalize() {
     job.normalize_start = sound.start;
     job.normalize_end = sound.end;
     job.flatten_path = path;
-    if (!printer->start(std::move(job))) { notice("A print is under way"); return; }
+    if (!printer->start(std::move(job))) { notice(ui::Icon::Ban, "Print busy"); return; }
     flatten_from = FlattenFrom {};
     flatten_from.track = uint8_t(ui.track); flatten_from.pad = uint8_t(k);
     flatten_from.sound = sound; flatten_from.chain = t.pad_fx.at[k];
@@ -196,15 +197,15 @@ void Context::stock_extract() {
     const auto& sl = ui.slices;
     const unsigned k = t.last_pad % sampler_pads;
     const uint32_t frames = ui.chop_sample < sample_slots ? project.samples[ui.chop_sample].frames : 0;
-    if (t.engine != EngineKind::Sampler || !frames || ui.chop_slice >= sl.count) { notice("Extract: no slice"); return; }
+    if (t.engine != EngineKind::Sampler || !frames || ui.chop_slice >= sl.count) { notice(ui::Icon::Ban, "No slice"); return; }
     if (!printer || !library) return;
-    if (ui.flatten_track >= 0 || printer->busy()) { notice("A print is under way"); return; }
+    if (ui.flatten_track >= 0 || printer->busy()) { notice(ui::Icon::Ban, "Print busy"); return; }
     const auto& ref = project.samples[ui.chop_sample];
-    if (ref.path[0] != '/') { notice("Extract: still loading"); return; }
+    if (ref.path[0] != '/') { notice(ui::Icon::Ban, "Still loading"); return; }
     const uint32_t from = sl.start[ui.chop_slice], to = sl.end(ui.chop_slice, frames);
-    if (to <= from) { notice("Extract: no slice"); return; }
+    if (to <= from) { notice(ui::Icon::Ban, "No slice"); return; }
     const std::string path = stock_extract_path("Chop " + std::to_string(ui.chop_slice + 1) + " - " + stock_name(ref));
-    if (path.empty()) { notice("Extract: no free name"); return; }
+    if (path.empty()) { notice(ui::Icon::Ban, "No free name"); return; }
     PrintJob job;
     job.project_path = project_path;
     job.track = ui.track;
@@ -214,7 +215,7 @@ void Context::stock_extract() {
     job.normalize_start = from;
     job.normalize_end = to - 1; // its last frame
     job.flatten_path = path;
-    if (!printer->start(std::move(job))) { notice("A print is under way"); return; }
+    if (!printer->start(std::move(job))) { notice(ui::Icon::Ban, "Print busy"); return; }
     flatten_from = FlattenFrom {};
     flatten_from.track = uint8_t(ui.track); flatten_from.pad = uint8_t(k);
     flatten_from.sound = t.pads[k]; flatten_from.chain = t.pad_fx.at[k];
@@ -230,15 +231,20 @@ void Context::flatten_tick() {
         const bool ours = ui.flatten_track == int8_t(r.track) && ui.flatten_pad == r.pad;
         ui.flatten_track = -1;
         const char* job = r.extract ? "Extract" : r.normalize ? "Normalize" : "Flatten";
-        if (!r.error.empty()) { notice(r.error == "stopped" ? std::string(job) + " called off" : std::string(job) + ": " + r.error); continue; }
-        if (!ours || r.project_path != project_path) { // another project's
-            if (!flatten_from.stock) notice("Saved Flattened/" + fs::path(r.path).filename().string());
+        if (r.error == "stopped") { notice(ui::Icon::Stop, std::string(job) + " called off"); continue; }
+        if (!r.error.empty()) { notice(ui::Icon::Warn, std::string(job) + " failed"); continue; } // r.error's words left out: three at most (N9-A)
+        if (!ours || r.project_path != project_path) { // another project's: its file is in Samples/Flattened
+            if (!flatten_from.stock) notice(ui::Icon::Save, notice_name(fs::path(r.path).stem().string()));
             continue;
         }
         unsigned held = 0;
         while (held < pending_files.size() && pending_files[held].slot >= 0) ++held;
         const int slot = held < pending_files.size() ? sample_slot(r.path, fs::path(r.path).stem().string()) : -1;
-        if (slot < 0) { notice(std::string(job) + (held < pending_files.size() ? ": samples full" : ": busy")); continue; }
+        if (slot < 0) {
+            if (held < pending_files.size()) notice(ui::Icon::Wav, "Samples full");
+            else notice(ui::Icon::Ban, std::string(job) + " busy");
+            continue;
+        }
         auto source = flatten_from; // the job's own: another may start before this file is read (hdslaveOS)
         source.loop = r.loop;
         source.loop_start = r.loop_start;
@@ -258,18 +264,18 @@ void Context::flatten_landed() {
         const auto& source = *was.flatten;
         auto& ref = project.samples.edit(size_t(was.slot));
         const bool normalized = source.normalize;
-        if (!loaded.ready) { ref = SampleRef {}; notice(normalized ? "Normalize: file not read" : "Flatten: file not read"); continue; }
+        if (!loaded.ready) { ref = SampleRef {}; notice(ui::Icon::Warn, "File not read"); continue; }
         const unsigned t = was.track % track_count, k = unsigned(was.pad) % sampler_pads;
         auto& track = project.tracks[t];
         if (source.extract) { // onto the next empty pad after the one chopped, with that pad's values as they were
             int target = -1;
             for (unsigned n = 1; n <= sampler_pads && target < 0; ++n)
                 if (!track.pads[(k + n) % sampler_pads].used()) target = int((k + n) % sampler_pads);
-            if (target < 0) { ref = SampleRef {}; notice("Extract: no empty pad"); continue; }
+            if (target < 0) { ref = SampleRef {}; notice(ui::Icon::Pads, "No empty pad"); continue; }
             std::snprintf(ref.path, sizeof(ref.path), "%s", loaded.path.c_str());
             std::snprintf(ref.name, sizeof(ref.name), "%s", fs::path(loaded.path).stem().string().c_str());
             ref.frames = loaded.frames;
-            ref.root = loaded.root;
+            keep_note(ref, loaded.root, loaded.cents);
             close_gesture();
             Edit edit;
             edit.track = uint8_t(t);
@@ -293,13 +299,13 @@ void Context::flatten_landed() {
             ref = SampleRef {};
             char label[4];
             pad_label(k, label);
-            notice(std::string(label) + (normalized ? " changed: not normalized" : " changed: not flattened"));
+            notice(ui::Icon::Ban, std::string(label) + " changed"); // not normalized or flattened: the pad is not as it was
             continue;
         }
         std::snprintf(ref.path, sizeof(ref.path), "%s", loaded.path.c_str());
         std::snprintf(ref.name, sizeof(ref.name), "%s", source.stock ? fs::path(loaded.path).stem().string().c_str() : loaded.name.c_str()); // the stock app's: the file's name as it is
         ref.frames = loaded.frames;
-        ref.root = loaded.root;
+        keep_note(ref, loaded.root, loaded.cents);
         close_gesture(); // a pot's turns came before it
         if (normalized) { // the stock app's Normalize: every pad of the kit on the old sample plays the new one, as it was
             const uint16_t old_slot = source.sound.sample;
@@ -340,7 +346,9 @@ void Context::flatten_landed() {
             edit.motion_before = std::move(before);
             edit.motion_after = std::make_unique<TrackMotion>(track_motion(t));
         }
-        notice(gone ? edit.what + ", its Motion cleared" : edit.what);
+        char label[4];
+        pad_label(k, label);
+        notice(ui::Icon::Check, std::string(label) + (gone ? " \xc2\xb7 Motion cleared" : " flattened")); // gone: its baked lanes too
         edits.push(std::move(edit));
         dirty = true;
     }

@@ -243,6 +243,7 @@ SfzRead read_instrument(const std::string& path, std::string* error) {
         KeygroupProgram program;
         auto why = mpc_project_keygroup(std::vector<uint8_t>(text->begin(), text->end()), file, unsigned(std::atoi(which.c_str() + 1)), program);
         if (!why.empty()) { if (error) *error = why; return {}; }
+        resolve_program_slices(file, program); // issue 62: a layer naming a slice of a shared WAV
         return found_only(read_keygroup(program), file, error);
     }
     if (split_program_pad(path, file, which)) { // one pad of a drum program or an MPC Sample project, its layers as zones
@@ -444,7 +445,7 @@ SampleLibrary::PartLanded SampleLibrary::land_part(const std::shared_ptr<Landing
             out.laid_out = true;
         }
         if (!in_place && !SampleCache::map(file, info, part)) { why = "Cannot map"; break; }
-        if (!in_place) part.rate = float(info.source_rate ? info.source_rate : 44100); // laid out at the source's own rate
+        if (!in_place) part.rate = float(info.source_rate ? info.source_rate : dsp::model_rate); // laid out at the source's own rate
         part.total = info.frames;
         // The region's numbers are the source's frames, and so are the part's, laid out or read in place.
         const double ratio = info.source_rate ? double(part.rate) / info.source_rate : 1.0;

@@ -5,8 +5,9 @@
 # plus tools/plugin_support/Dockerfile),
 # and the stem separator beside it (make stems, tools/stems/build.py),
 # then run the tests, the sound self-test, the monkey test (random hands on every
-# control, src/melodee/monkey.cpp), the page previews (and that the HDSLAVE flare
-# decodes), the boot film (it fails when its frames do not decode) and the screensaver (it fails when the
+# control, src/melodee/monkey.cpp), the page previews, the MPC's and Ableton Move's
+# (build/melodee-move-preview) (and that the HDSLAVE flare decodes), the boot film
+# (it fails when its frames do not decode) and the screensaver (it fails when the
 # hdslaveOS name does not draw).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -38,8 +39,10 @@ container=$(docker create --platform linux/arm64 --ulimit stack=268435456:268435
     python3 -m unittest discover -s core/tests -v
     build/melodee --self-test build/test.wav
     build/melodee --melodee-monkey
-    mkdir -p build/melodee-preview build/boot build/saver
+    build/melodee --melodee-move-jobs
+    mkdir -p build/melodee-preview build/melodee-move-preview build/boot build/saver
     build/melodee --melodee-preview build/melodee-preview
+    build/melodee --melodee-move-preview build/melodee-move-preview
     build/melodee --melodee-boot build/boot
     build/melodee --melodee-saver build/saver
     strip -o build/melodee.release build/melodee

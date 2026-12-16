@@ -249,7 +249,7 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     write_project(projects + "/P1.mldp", {card + "/Kit/A.wav", card + "/Kit/B.wav"});
     open(projects + "/P1.mldp");
     CHECK(path(0) == card + "/Kit/A.wav" && path(1) == card + "/Kit/B.wav" && ready(0) && ready(1));
-    CHECK(ui.ask == UiState::Ask::None && ui.find.missing == 0 && notice().empty() && !c.dirty && moved.files().walks() == 0);
+    CHECK(ui.ask == UiState::Ask::None && ui.moved_files.missing == 0 && notice().empty() && !c.dirty && moved.files().walks() == 0);
     const unsigned looked_for = moved.files().looked_for(); // the boot kit's one
     CHECK(looked_for == 1); // every file of P1 in place: none looked for
     // A renamed card: found at once, loaded, nothing asked, nothing written.
@@ -262,7 +262,7 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     open(projects + "/P3.mldp");
     CHECK(ready(0));
     until("asked", [&] { return ui.ask == UiState::Ask::FindMissing; });
-    CHECK(ui.ask_target == 2 && ui.find.missing == 2 && moved.files().walks() == 0);
+    CHECK(ui.ask_target == 2 && ui.moved_files.missing == 2 && moved.files().walks() == 0);
     play_stop();
     { // The screensaver rests by the shell's clock too, as Dim after does (Shell::quiet_since()): ten minutes of
       // nothing and it is due; Power, or something playing, keeps it away.
@@ -302,7 +302,7 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     }
     press(SurfaceButton::TopLeft); // NOT NOW
     for (int k = 0; k < 50; ++k) pass();
-    CHECK(ui.ask == UiState::Ask::None && ui.find.missing == 2 && moved.files().walks() == 0 && path(1) == card + "/Gone/X.wav");
+    CHECK(ui.ask == UiState::Ask::None && ui.moved_files.missing == 2 && moved.files().walks() == 0 && path(1) == card + "/Gone/X.wav");
     open(projects + "/P3.mldp"); // asked again
     until("asked again", [&] { return ui.ask == UiState::Ask::FindMissing; });
     press(SurfaceButton::TopMiddle); // FORGET: only the missing samples go (off their pads), the project changed, one undo
@@ -320,7 +320,7 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     until("saved", [&] { return store->saves() > saves; });
     open(projects + "/P3.mldp"); // asks nothing
     for (int k = 0; k < 50; ++k) pass();
-    CHECK(ui.ask == UiState::Ask::None && ui.find.missing == 0 && path(0) == card + "/Kit/A.wav" && !pads[1].used() && !pads[2].used());
+    CHECK(ui.ask == UiState::Ask::None && ui.moved_files.missing == 0 && path(0) == card + "/Kit/A.wav" && !pads[1].used() && !pads[2].used());
     // FORGET undone, the file copied back and found (FIND MISSING), FORGET done again: the pad keeps the sample found.
     write_project(projects + "/P3b.mldp", {card + "/Kit/A.wav", card + "/Gone/Q.wav"});
     open(projects + "/P3b.mldp");
@@ -347,32 +347,32 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     until("asked", [&] { return ui.ask == UiState::Ask::FindMissing; });
     CHECK(ui.ask_target == 2 && path(0) == card + "/Kit/A.wav");
     press(SurfaceButton::TopRight); // SEARCH
-    CHECK(ui.ask == UiState::Ask::FindSearching && ui.find.asked == 2);
+    CHECK(ui.ask == UiState::Ask::FindSearching && ui.moved_files.asked == 2);
     until("walking", [&] { return moved.files().progress().walking; });
     play_stop();
     until("one found by the part walked", [&] { return moved.files().progress().matched >= 1; }); // Deep/ comes first
     pass();
-    CHECK(ui.find.found == 1); // slots matched, not names (M1.wav and its extension's other cases count once)
+    CHECK(ui.moved_files.found == 1); // slots matched, not names (M1.wav and its extension's other cases count once)
     CHECK(moved.files().progress().walking);
     const auto cancelled_at = std::chrono::steady_clock::now();
     press(SurfaceButton::TopLeft); // CANCEL: the sheet goes at once
     CHECK(ui.ask == UiState::Ask::None);
     until("stopped", [&] { return moved.idle(); }, 5);
     CHECK(std::chrono::steady_clock::now() - cancelled_at < std::chrono::seconds(1)); // within a folder (20 ms) or so
-    CHECK(notice() == "Search stopped, found 1" && moved.files().walks() == walks_now + 1 && !moved.files().indexed());
+    CHECK(notice() == "Stopped, 1 found" && moved.files().walks() == walks_now + 1 && !moved.files().indexed());
     // What it found that is plainly it (it shares Down/ with its saved path) stays; Z is not said missing, only not found yet.
-    CHECK(path(0) == card + "/Kit/A.wav" && ready(0) && path(1) == card + "/Deep/Down/M1.wav" && ui.find.missing == 1);
+    CHECK(path(0) == card + "/Kit/A.wav" && ready(0) && path(1) == card + "/Deep/Down/M1.wav" && ui.moved_files.missing == 1);
     moved.files().folder_pause_us = 0;
     open(projects + "/P4.mldp");
     until("asked", [&] { return ui.ask == UiState::Ask::FindMissing; });
     press(SurfaceButton::TopRight); // SEARCH again
     until("the result", [&] { return ui.ask == UiState::Ask::FindResult; });
     CHECK(moved.files().walks() == walks_now + 2 && moved.files().indexed() && path(1) == card + "/Deep/Down/M1.wav");
-    CHECK(ui.ask_target == 1 && ui.find.found == 1 && ui.find.asked == 2);
+    CHECK(ui.ask_target == 1 && ui.moved_files.found == 1 && ui.moved_files.asked == 2);
     until("loaded", [&] { return ready(1); });
     play_stop();
     press(SurfaceButton::TopLeft); // KEEP
-    CHECK(ui.ask == UiState::Ask::None && ui.find.missing == 1);
+    CHECK(ui.ask == UiState::Ask::None && ui.moved_files.missing == 1);
     // HIDE: the search goes on, its result a notice. (The index dropped first, as a file uploaded from the web page does.)
     moved.files().drop_index();
     wav(card + "/Deep/Other/M5.wav");
@@ -383,7 +383,7 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     press(SurfaceButton::TopRight);
     until("walking", [&] { return moved.files().progress().walking; });
     press(SurfaceButton::TopRight); // HIDE
-    CHECK(ui.ask == UiState::Ask::None && ui.find.searching && ui.find.hidden && moved.searching());
+    CHECK(ui.ask == UiState::Ask::None && ui.moved_files.searching && ui.moved_files.hidden && moved.searching());
     { // A kit loaded meanwhile with a sample missing: its question waits for the search, then comes.
         moved.files().folder_pause_us = 20000;
         write_project(card + "/Kits/Kit2.mldp", {card + "/Gone/KitMiss.wav"});
@@ -457,7 +457,7 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     moved.files().folder_pause_us = 0;
     until("the walk done", [&] { return moved.idle() && !moved.files().progress().walking; });
     for (int k = 0; k < 50; ++k) pass();
-    CHECK(path(0) == card + "/Old/S7.wav" && ui.find.missing == 1 && ui.ask == UiState::Ask::FindMissing); // P8's own question
+    CHECK(path(0) == card + "/Old/S7.wav" && ui.moved_files.missing == 1 && ui.ask == UiState::Ask::FindMissing); // P8's own question
     CHECK(notice().rfind("Found", 0) != 0 && moved.files().indexed()); // the walk went on, for the index
     press(SurfaceButton::TopLeft); // NOT NOW
     // SD card access lent mid-search: the search stops (nothing reads the card while it is lent).
@@ -512,7 +512,7 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     touch(projects + "/Bad.mldp");
     std::ofstream(projects + "/Bad.mldp", std::ios::trunc).close();
     store->load(projects + "/Bad.mldp");
-    until("the notice", [&] { return notice() == "Could not open Bad"; });
+    until("the notice", [&] { return notice() == "Could not open"; }); // three words at most since Melodee 0.16
     CHECK(path(0) == card + "/Old/S7.wav" && c.project_path == projects + "/P8.mldp"); // the project open stays
     shell->set_plugins(nullptr);
     std::puts("find moved ok");

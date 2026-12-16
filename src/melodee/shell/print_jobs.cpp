@@ -15,7 +15,7 @@ void Context::print(const PrintAsk& ask) {
     if (ask.mode == PrintAsk::Freeze) { freeze(ask); return; } // freeze plan F2b, `melodee-freeze` and `melodee-unfreeze`
     if (ask.mode == PrintAsk::Unfreeze) { unfreeze(ask.track); return; }
     if (ask.mode == PrintAsk::AutoSample) {
-        if (ask.check) { if (!autosample_check(ask.track, ask.sampling)) notice("A print is under way"); }
+        if (ask.check) { if (!autosample_check(ask.track, ask.sampling)) notice(ui::Icon::Ban, "Print busy"); }
         else autosample(ask.track, ask.sampling, ask.probe_first);
         return;
     }
@@ -34,7 +34,7 @@ void Context::print(const PrintAsk& ask) {
     bool none = !ask.all;
     for (auto bits : ask.patterns) none &= bits == 0;
     if (none) job.patterns.push_back(project.tracks[t].pattern); // the one it plays
-    if (job.patterns.empty()) { printer->note("track " + std::to_string(t + 1) + " has no pattern with notes"); return; }
+    if (job.patterns.empty()) { printer->note("track " + std::to_string(t + 1) + " has no clip with notes"); return; }
     job.project = std::make_unique<Project>(project);
     if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // slice hits as Chop has them (issue 24)
     job.bank = std::make_unique<PatternBank>(patterns);
@@ -57,7 +57,7 @@ bool Context::freeze(const PrintAsk& ask) {
     if (!printer) return false;
     const unsigned t = ask.track % track_count;
     const auto& tr = project.tracks[t];
-    if (clock_thawing & (1u << t)) { notice("Thawing track " + std::to_string(t + 1)); return false; }
+    if (clock_thawing & (1u << t)) { notice(ui::Icon::Ban, "Track " + std::to_string(t + 1) + " thawing"); return false; }
     if (project_path.empty()) { printer->note("save the project first: its prints go beside its file"); return false; }
     if (!tr.used() || tr.engine == EngineKind::Midi) { printer->note("track " + std::to_string(t + 1) + " has no sound to freeze"); return false; }
     if (tr.engine == EngineKind::Sampler) // a print holds the kit, not pads sent to submixes
@@ -80,7 +80,7 @@ bool Context::freeze(const PrintAsk& ask) {
     }
     bool any = false;
     for (auto bits : f.patterns) any |= bits != 0;
-    if (!any) { printer->note("track " + std::to_string(t + 1) + " has no pattern with notes to freeze"); return false; }
+    if (!any) { printer->note("track " + std::to_string(t + 1) + " has no clip with notes to freeze"); return false; }
     request_freeze(t, f);
     return true;
 }
@@ -121,7 +121,9 @@ void Context::reject_freeze(unsigned t, const std::string& error) {
         print_peaks[t].clear();
         dirty = true;
     }
-    notice("Track " + std::to_string(t + 1) + (frozen(t) ? " kept: " : " live: ") + error);
+    // Three words at most (N9-A): the why in the print log.
+    if (printer) printer->note("track " + std::to_string(t + 1) + (frozen(t) ? " kept its print: " : " stays live: ") + error);
+    notice(ui::Icon::Warn, "T" + std::to_string(t + 1) + (frozen(t) ? " print kept" : " not frozen"));
 }
 
 void Context::clear_submitted_freeze(unsigned t) {
@@ -146,8 +148,10 @@ void Context::confirm_freeze(unsigned t) {
     prints.freeze[t] = freeze_last[t] = selection;
     print_peaks[t] = std::move(freeze_submitted_peaks[t]);
     clear_submitted_freeze(t);
-    if (!(freeze_restoring & bit))
-        notice("Track " + std::to_string(t + 1) + (deep(t) ? " deep frozen" : " frozen"));
+    if (!(freeze_restoring & bit)) {
+        const ui::Icon glyph = deep(t) ? ui::Icon::DeepSnow : ui::Icon::Snow;
+        notice(glyph, "Track " + std::to_string(t + 1) + " frozen");
+    }
     freeze_restoring &= ~bit;
 }
 
@@ -183,7 +187,7 @@ static void begin_thaw(Context& context, unsigned t) {
         context.thaw_since[t] = context.now ? context.now : 1;
         context.thaw_ready[t] = 0;
     }
-    context.notice("Thawing track " + std::to_string(t + 1));
+    // No notice: the header's job pill says "Thawing Tn" while it runs (Context::job_tick).
 }
 
 void Context::unfreeze(unsigned track) {
@@ -197,10 +201,10 @@ void Context::unfreeze(unsigned track) {
     if (deep(t) && !(deep_hold & bit)) {
         begin_thaw(*this, t);
     } else if (go_live(t)) {
-        notice(name + " live");
+        notice(ui::Icon::Check, name + " live");
     } else {
         unfreeze_waiting |= bit;
-        notice(name + ": waiting to unfreeze");
+        notice(ui::Icon::Clock, name + " unfreezing"); // waits for room in the audio queue
     }
 }
 
@@ -231,7 +235,7 @@ void Context::print_tick() {
     autosample_tick();
     const uint32_t lost = host.print_underruns();
     if (lost != last_print_underruns) {
-        if (!last_print_underruns || now - last_print_loss_at > 3000) notice("Frozen playback missed audio");
+        if (!last_print_underruns || now - last_print_loss_at > 3000) notice(ui::Icon::Warn, "Print underrun"); // frozen playback missed audio
         last_print_loss_at = now;
         last_print_underruns = lost;
     }
@@ -250,7 +254,7 @@ void Context::print_tick() {
     for (unsigned t = 0; t < track_count; ++t) {
         if (freeze_submitted_serial[t] && freeze_submitted_serial[t] == host.active_freeze_serial(t)) confirm_freeze(t);
         if (((unfreeze_waiting >> t) & 1) && go_live(t))
-            notice("Track " + std::to_string(t + 1) + " live");
+            notice(ui::Icon::Check, "Track " + std::to_string(t + 1) + " live");
         const uint32_t bit = 1u << t;
         const uint32_t clock = host.freeze_clock_changed(t);
         if (clock && clock != clock_thaw_seen[t] && clock == host.active_freeze_serial(t) &&
@@ -303,8 +307,11 @@ void Context::print_tick() {
         freeze_submitted_peaks[t] = std::move(ready.peaks);
         cancel_freeze_request(t);
         if (host.playing() && !(freeze_restoring & (1u << t)))
-            notice("Track " + std::to_string(t + 1) + " waiting for bar");
-        if (silent) notice("Track " + std::to_string(t + 1) + ": " + std::to_string(silent) + " silent, left live");
+            notice(ui::Icon::Clock, "Track " + std::to_string(t + 1) + " waiting"); // for its bar
+        if (silent) { // printed silent: those clips play live; the count here, the track in the print log
+            printer->note("track " + std::to_string(t + 1) + ": " + std::to_string(silent) + " clip(s) printed silent, left live");
+            notice(ui::Icon::SpeakerOff, std::to_string(silent) + (silent == 1 ? " clip live" : " clips live"));
+        }
     }
     // Start both grace periods only when this request's pack is active, even if an earlier freeze was already playing.
     for (unsigned t = 0; t < track_count; ++t) {
@@ -324,7 +331,8 @@ void Context::print_tick() {
     uint32_t waiting = freeze_waiting;
     for (unsigned t = 0; t < track_count; ++t)
         if (freeze_submitted_serial[t]) waiting &= ~(1u << t);
-    if (waiting && !delivery_blocked && !printer->busy() && !project_path.empty()) {
+    // Not while the card is lent or being put down (its files closed): the prints go beside the project's file.
+    if (waiting && !delivery_blocked && card_hold == CardHold::None && !printer->busy() && !project_path.empty()) {
         unsigned t = 0;
         while (!((waiting >> t) & 1)) ++t;
         const auto& f = freeze_requested[t];
@@ -341,7 +349,7 @@ void Context::print_tick() {
             if (f.plays(p) && ((can[p / 64] >> (p % 64)) & 1)) job.patterns.push_back(uint8_t(p));
         if (job.patterns.empty()) {
             cancel_freeze_request(t);
-            reject_freeze(t, "no pattern with notes");
+            reject_freeze(t, "no clip with notes");
         } else {
             job.project = std::make_unique<Project>(project);
             if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // issue 24
@@ -375,7 +383,7 @@ void Context::thaw_tick() {
             if (!host.active_freeze_serial(t)) {
                 finish_unfreeze(t);
                 thaw_took = now - thaw_since[t];
-                notice(name + " live");
+                notice(ui::Icon::Check, name + " live");
             }
             continue;
         }
@@ -396,10 +404,10 @@ void Context::thaw_tick() {
             if (clock_thawing & bit) {
                 thawing &= ~bit;
                 clock_thawing &= ~bit;
-                notice(name + " kept: plug-in offline");
+                notice(ui::Icon::PlugBroken, name + " kept"); // its print kept: a plug-in offline
                 continue;
             }
-            if (go_live(t)) notice(name + " live: a plug-in did not open");
+            if (go_live(t)) notice(ui::Icon::PlugBroken, name + " live"); // live, with a plug-in that did not open
             continue;
         }
         if (!ready) { thaw_ready[t] = 0; continue; }
@@ -409,7 +417,7 @@ void Context::thaw_tick() {
             if (host.send({Command::Type::Freeze, uint8_t(t), 0, 0, 1})) clock_live_waiting |= bit;
         } else if (go_live(t)) {
             thaw_took = now - thaw_since[t];
-            notice(name + " live");
+            notice(ui::Icon::Check, name + " live");
         }
     }
 }

@@ -77,7 +77,7 @@ The same page updates Melodee: drop the release zip on **Update**, press
 A new build of a plug-in a track uses takes over by itself. Copy it over the
 old file on the card (from this page, over card access, or any other way)
 and a moment after the copy ends Melodee opens it again, with the sound it
-had. The header shows **Reloaded** and the plug-in's name. That track is
+had. The header shows the plug-in's name and **RELOADED**. That track is
 silent while the plug-in opens. Melodee looks only at the plug-in's own file
 (a bundle's library), not at the folders beside it: after changing those,
 pick the plug-in again with **SAMPLE SELECT**.
@@ -143,10 +143,9 @@ first page under **B1**, and Stage moves there as soon as the plug-in is open
 - Hold **SHIFT** on **PRESETS**, **PANEL** or **EDIT** for the plug-in's
   own keys. **SHIFT** + **B1** (**PLUG-INS**) opens the picker, as **SAMPLE
   SELECT** does. **SHIFT** + **B2** (**PRESETS**) opens the plug-in's
-  presets, when it has some. Picking another plug-in in the picker asks
-  "Replace Surge XT?" first. The old plug-in's sound and settings go;
-  **SHIFT** + **−** (undo) brings it back with its settings. The same
-  question comes on an effect slot.
+  presets, when it has some. Picking another plug-in in the picker replaces
+  the one in use at once, on a track or an effect slot. **SHIFT** + **−**
+  (undo) brings the old one back with its settings.
 - The picker loads the plug-in onto the selected track, the one named at
   the top right. When the plug-in would take the place of a kit, a
   keygroup, a MIDI or an audio track, Melodee asks "Replace DRUMS?" (the
@@ -170,6 +169,8 @@ first page under **B1**, and Stage moves there as soon as the plug-in is open
 stays open, so you can play each preset in turn. **K1**–**K3** still set
 the three parameters shown on **EDIT**. **B1** goes back. Push the encoder on
 Stage's **PRESETS** page, or press **SHIFT** + **B2**, to open the same list.
+Each preset load is one undo step: **SHIFT** + **−** (undo) brings back the
+sound before it, edits made by hand included, after the plug-in opens again.
 
 The list belongs to the selected track. Select another plug-in track with
 **PAD BANK** + pad while it is open, and it shows that track's presets. Select
@@ -218,9 +219,9 @@ plays. For any other drum plug-in, set **K3** to Drums on **Keys**.
 ## Plug-in effects
 
 On an effect chain (see [Effect chains](mixer-and-effects.md#effect-chains)), open the effect
-picker and choose the last family, **Plug-ins**. Track, bus, master and
-loop chains take plug-ins. **SHIFT** + **−** (undo) takes a plug-in you
-added out again, or puts back the effect it replaced.
+picker and choose the last family, **Plug-ins**. Track, submix, bus, input,
+master and loop chains take plug-ins. **SHIFT** + **−** (undo) takes a
+plug-in you added out again, or puts back the effect it replaced.
 
 ![A plug-in effect on a track chain](../images/screens/rackplugin.png)
 
@@ -241,6 +242,8 @@ A kit pad's own chain and Knob FX take no plug-ins.
 Some plug-ins draw their own page on the MPC Sample. Melodee keeps **B1**–**B3**
 and draws nothing over the plug-in's knobs: the plug-in shows where a pot sits
 until it reaches its value. **K1**–**K3** turn the three parameters it names.
+With Knob FX on, **K1**–**K3** stay the plug-in's on its full page and are
+Knob FX's again once you leave it.
 
 - **On a plug-in track**: on Stage, **B1** goes **PANEL** (its page),
   **PRESETS**, **EDIT** (Melodee's pages of its parameters). **PANEL** comes
@@ -250,13 +253,16 @@ until it reaches its value. **K1**–**K3** turn the three parameters it names.
   its own (an effect chain inside the plug-in) can take **MUTE** and
   **ERASE** taps too: **MUTE** switches the lit item off or on, **ERASE**
   removes it, and **ERASE** lights while it can. Held with pads, **MUTE**
-  still mutes tracks.
+  still mutes tracks. A plug-in can also light the pads itself, for example
+  to show which pads hold a sample; Melodee's own pad jobs (**MUTE** held,
+  Pad FX, the **SHIFT** pads) still light as usual.
 
 ![PANEL: a plug-in's own page](../images/screens/stagepluginpanel.png)
 
 - **As an effect**: on a chain the plug-in draws everything under the slots,
   with no cards. Push opens its full page; **B3** or **SHIFT** + push goes
-  back. **SHIFT** + **B3** opens the slot's sheet (on any effect).
+  back. **SHIFT** + **B3** (**OPTIONS**) opens the slot's sheet, as on every
+  effect of a track, submix, bus, loop or the master.
 
 ![A plug-in effect's own strip](../images/screens/rackpluginscreen.png)
 

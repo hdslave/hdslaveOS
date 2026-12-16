@@ -43,12 +43,18 @@ struct Snapshot {
     std::shared_ptr<const TakePeaks> audio_peaks; // freeze plan F3: the takes' overviews (Context::audio_peaks)
     std::shared_ptr<const JamList> jams;         // jam capture: the jams kept (Context::jam_view), for JAMS
     UiState ui;
+    std::vector<FindRow> find_rows; // FIND's rows in view (Context::find_rows), while it is open
+    std::vector<std::string> name_choices; // the Name sheet: the open word's readings (NameTyper::choices), in its letters' case
+    SaveFolders save_folders;       // SAVE AS: the folders on K3, while its sheet is open
     Project project;
     Pattern pattern;                         // the selected track's pattern playing
     std::array<bool, track_count> has_notes {}; // the playing pattern of each track holds notes
     bool playing = false;
     uint32_t position = 0;                   // where the selected track is in its pattern, ticks
     uint32_t pass = 0;                       // and its pattern's passes since it began (a kit lane's place, roadmap P1)
+    // Issue 179: the tracks whose mute Motion moved, and those it muted, a bit each; the rest are as set (track_muted()).
+    uint16_t mutes_moved = 0, mutes_on = 0;
+    bool track_muted(unsigned t) const { t %= track_count; return mutes_moved >> t & 1 ? (mutes_on >> t & 1) != 0 : project.tracks[t].mix.mute; }
     std::array<int, track_count> positions {}; // each track's, -1 none
     unsigned count_in = 0;                   // the Count-In's beat, 0 none
     unsigned tempo = 1200;                   // tenths of a BPM, as it plays (BPM per pattern or global, or MIDI clock in's)
@@ -66,6 +72,7 @@ struct Snapshot {
     std::array<PlayHead, HeadTrail::size> heads {};
     std::array<GrainPlace, GrainTrail::size> grains {}; // a cloud's grains heard now, and the marks of those just gone
     float compression = 0;                   // dB the master compressor takes off now (parity phase 7)
+    float main_volume = 0;                   // the main volume's gain now (Shell::volume()), after the master strip
     std::array<CompColumn, comp_columns> comp_trail {}; // what it heard and took off, a column every comp_column_ms, oldest first
     // The mixer (docs/MIXER_PLAN.md): each strip's meter by strip number (each side's peak after its level, pan and
     // mute; its compressor's gain reduction, dB), and the selected track's strip's level and reduction over time.
@@ -140,7 +147,7 @@ struct Snapshot {
     bool mirror_fallback = false;
     bool mirror_held = false;    // a change asked for waits: a computer shows the camera
     bool mirror_network = false; // the stream at melodee.local/mirror (web/web_app.h) instead of a webcam
-    // About (round 2, about C): how the machine is doing, filled by the app (melodee_app.cpp).
+    // System (round 2, about C): how the machine is doing, filled by the app (melodee_app.cpp).
     struct Machine {
         std::array<uint8_t, 8> core_load {}; // each core busy, percent, over the last half second
         uint8_t cores = 0;                   // 0: not read yet
@@ -152,6 +159,12 @@ struct Snapshot {
         float plugins_load = 0;              // their share of the audio time
         std::array<float, track_count> track_load {}; // each track's share of a block (roadmap P2), as render_load
         unsigned pdc_frames = 0;             // roadmap P4: what plug-in delay compensation holds everything back by
+        unsigned usb_devices = 0;            // number of connected USB devices
+        std::string usb_device;              // the first one's name (its product string, or vendor:product)
+        std::vector<std::string> usb_cards;  // the USB DEVICE page: the USB audio devices' names
+        unsigned usb_card_rate = 0;          // the one in use: its stream's rate (0 not streaming)
+        bool usb_card_in = false, usb_card_out = false; // it records, it plays
+        float usb_in_peak = 0, usb_out_peak = 0; // since the last frame: what it sent (after IN GAIN), what it was sent
         uint16_t plugin_keys = 0;            // PLUGIN tracks whose plug-in has a side-chain key port, a bit each (melodee-hdslave)
     } machine;
     std::array<float, modulator_count> mod_values {}; // roadmap P4: each modulator's value now (EngineHost::modulator_value)
