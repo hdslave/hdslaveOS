@@ -329,8 +329,9 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                     read_jams(loaded->bytes, context_.jams); // jam capture: its jams (a JAMS section)
                     context_.publish_jams();
                     if (loaded->stock && !loaded->note.empty()) context_.notice(glyph, loaded->note); // an MPC project's missing samples
-                    if (!loaded->stock) // issue 90: samples moved before it kept copies, looked for on the card
-                        if (auto missing = missing_samples(context_.project); !missing.empty()) store_->relink(loaded->path, std::move(missing));
+                    // Melodee's issue 90 walk (ProjectStore::relink) is left out here: hdslaveOS's find moved files looks
+                    // for the same samples, as Settings > SEQ > Find moved files says (Ask, Always or Off). Both at once
+                    // walked the card twice, raced to relink, and searched though the setting was Off.
                     moved_.opened(loaded->path, now); // hdslaveOS: find moved files
                 }
             } else if (!loaded->note.empty()) context_.notice(glyph, loaded->note);

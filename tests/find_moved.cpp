@@ -512,7 +512,7 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     touch(projects + "/Bad.mldp");
     std::ofstream(projects + "/Bad.mldp", std::ios::trunc).close();
     store->load(projects + "/Bad.mldp");
-    until("the notice", [&] { return notice() == "Could not open Bad"; });
+    until("the notice", [&] { return notice() == "Could not open"; }); // three words at most since Melodee 0.16
     CHECK(path(0) == card + "/Old/S7.wav" && c.project_path == projects + "/P8.mldp"); // the project open stays
     shell->set_plugins(nullptr);
     std::puts("find moved ok");

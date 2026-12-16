@@ -236,16 +236,10 @@ made on a computer is never emptied or deleted.
 ### Samples moved before
 
 A project saved before it kept copies names its samples where they were.
-When such a project opens and a sample is not there, Melodee looks for a
-file of the same name on the card:
-
-- The search runs while you work. The message says how many samples were
-  found and how many were not.
-- Of several files with that name, the one in a folder of the same name
-  as before wins (`Packs/Drums/Kick.wav` moved to `User/Drums/Kick.wav`).
-- Each found file plays on its pad at once. The next save copies it into
-  the project's folder.
-- A sample not found stays silent. Put it back on its pad by hand.
+When such a project opens and a sample is not there, hdslaveOS looks for
+it as [Moved files](#moved-files) describes, following **SETTINGS** >
+**SEQ** > **Find moved files**. Each found file plays on its pad at once,
+and the next save copies it into the project's folder.
 
 ## A new card
 
@@ -390,7 +384,7 @@ rest stay missing, not searched: **FIND MISSING** searches again.
 - SD card access stops a search; it starts again when you ask.
 - A plug-in that is not found shows **Plug-in missing** and its name, or how
   many when several are missing. A project file that cannot be read shows
-  **Could not open** and its name.
+  **Could not open**.
 
 ## The web page
 
