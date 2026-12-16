@@ -29,6 +29,7 @@
 //                  first, TRANSPORT as it was.
 #include "melodee/engine/sample_data.h"
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/shell/pattern_name.h"
 #include "melodee/shell/print_engine.h"
 #include "melodee/shell/seq_layer.h"
 #include "melodee/shell/shell.h"
@@ -159,9 +160,9 @@ Audio play(const std::string& card, const std::string& plugin, bool freeze, bool
         CHECK(pad < pattern_pads);
         c.print_sheet_pad(pad);
         if (!transport) { // it plays only what it is sent: A1 has nothing to print
-            CHECK(!sheet.picked(0) && std::string(shell->ui().notice) == "P1 is empty");
+            CHECK(!sheet.picked(0) && std::string(shell->ui().notice) == pattern_name(0) + " empty"); // Melodee 0.16's words
             tap(SurfaceButton::TopRight);
-            CHECK(!sheet.printing && !c.frozen(0) && std::string(shell->ui().notice) == "No pattern lit");
+            CHECK(!sheet.printing && !c.frozen(0) && std::string(shell->ui().notice) == "No clip lit");
             return {};
         }
         CHECK(sheet.picked(0));
@@ -180,7 +181,9 @@ Audio play(const std::string& card, const std::string& plugin, bool freeze, bool
     if (mode == "plain") { // it played nothing by itself: nothing frozen, and the sheet says why
         CHECK(!c.frozen(0) && !(host->printing_tracks() & 1) && !(host->frozen_tracks() & 1));
         const std::string said = shell->ui().notice;
-        if (said != "Track 1 live: silent") throw std::runtime_error("notice: " + said);
+        // Notices are three words since Melodee 0.16 (N9-A): the why goes to the print log.
+        if (said != "T1 not frozen") throw std::runtime_error("notice: " + said);
+        CHECK(printer->status().find("track 1 stays live: silent") != std::string::npos);
         return {};
     }
     auto wait_prints = [&] {
@@ -217,12 +220,13 @@ Audio play(const std::string& card, const std::string& plugin, bool freeze, bool
     }
     if (mode == "scene") {
         CHECK(c.frozen(0) && c.pattern_frozen(0, 0) && host->pattern_of(0) == 1); // A2 plays live
+        c.ui.settings.sequences = true; // Settings > SEQ > Sequences: Off by default since Melodee 0.16
         c.project.scene = 1; // SEQ 2 keeps A1 for the track
         c.keep(0, 0);
         c.launch_scene(1);
         CHECK(pattern.length == c.project.bar_ticks() && !pattern.free); // the length its print was made at
         const std::string said = shell->ui().notice;
-        if (said != "SEQ 2: 1 track") throw std::runtime_error("notice: " + said);
+        if (said != "Scene 2") throw std::runtime_error("notice: " + said);
         return {};
     }
     auto asked_nothing = [&] { return shell->ui().ask != UiState::Ask::Unfreeze; };
@@ -249,7 +253,7 @@ Audio play(const std::string& card, const std::string& plugin, bool freeze, bool
         c.project.tracks[0].pattern = pattern_count - 1; // A128 in hand
         c.vary(Variation::Humanised);
         const std::string said = shell->ui().notice;
-        if (said != std::string(variation_name(Variation::Humanised)) + " into P2") throw std::runtime_error("notice: " + said);
+        if (said != std::string(variation_name(Variation::Humanised)) + " \xc2\xb7 " + pattern_name(1)) throw std::runtime_error("notice: " + said);
         CHECK(!c.patterns.at[0][1].empty() && c.patterns.at[0][0].empty() && c.pattern_frozen(0, 0) && asked_nothing());
         return {};
     }
@@ -265,6 +269,7 @@ Audio play(const std::string& card, const std::string& plugin, bool freeze, bool
     }
     if (mode == "seq-copy") {
         CHECK(c.frozen(0) && c.pattern_frozen(0, 0) && host->pattern_of(0) == 1); // A2 plays live
+        c.ui.settings.sequences = true; // Off by default since Melodee 0.16: nothing kept in a sequence
         c.project.scene = 0;
         c.keep(0, pattern_count - 1); // SEQ 1 keeps A128: the next blank pattern after it is A1, then A3 (A2 plays)
         c.copy_scene(0, 1);
