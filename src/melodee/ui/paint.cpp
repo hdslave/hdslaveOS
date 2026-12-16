@@ -378,6 +378,8 @@ void Paint::background(int y, int height) {
     if (palette().backdrop == Backdrop::HdslaveFlare) {
         const auto& flare = hdslave_flare();
         if (flare.isValid()) {
+            // The flare is opaque: for the text audit it covers the band as a fill of BG would.
+            if (audit) check_fill(g, juce::Rectangle<float>(0, float(y), float(zone::width), float(height)), colour::bg.withAlpha(1.0f));
             juce::Graphics::ScopedSaveState state(g);
             g.reduceClipRegion(0, y, zone::width, height);
             g.setOpacity(1.0f);
@@ -385,8 +387,10 @@ void Paint::background(int y, int height) {
             return;
         }
     }
-    if (y == 0 && height == zone::height) g.fillAll(colour::bg);
-    else fill(0, y, zone::width, height, colour::bg);
+    if (y == 0 && height == zone::height) {
+        if (audit) check_fill(g, juce::Rectangle<float>(0, 0, float(zone::width), float(zone::height)), colour::bg);
+        g.fillAll(colour::bg);
+    } else fill(0, y, zone::width, height, colour::bg);
 }
 
 void Paint::fill(float x, float y, float w, float h, juce::Colour c, float radius) {
