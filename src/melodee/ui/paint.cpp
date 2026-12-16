@@ -360,30 +360,89 @@ float Paint::text(const juce::String& original, float x, float y, float w, float
 }
 
 // The HDSLAVE flare, decoded on first use (the screen thread's first HDSLAVE frame): an opaque, device-sized image
-// for later blits; invalid if it does not decode to 320 x 240.
-static const juce::Image& hdslave_flare() {
-    static const juce::Image flare = []() -> juce::Image {
+// for later blits; invalid if it does not decode to 320 x 240. Most of it is one flat colour, so it is kept with its
+// commonest colour and, for each band of `band` rows, the columns where any pixel differs from it: background()
+// fills the band flat and copies only those columns, the same pixels for a fraction of the work.
+namespace {
+struct Flare {
+    static constexpr int band = 4;  // rows a band
+    static constexpr int join = 64; // columns: runs closer than this are copied as one (a copy's own cost is about that)
+    juce::Image image;
+    juce::Colour flat;
+    struct Piece { int x = 0; juce::Image image; }; // columns of a band to copy, as their own image
+    std::vector<std::vector<Piece>> bands;          // per band: its pieces, none when it is all flat
+};
+} // namespace
+
+static const Flare& hdslave_flare() {
+    static const Flare flare = []() -> Flare {
+        Flare made;
         juce::MemoryOutputStream png;
-        if (!juce::Base64::convertFromBase64(png, hdslave_flare_png)) return {};
+        if (!juce::Base64::convertFromBase64(png, hdslave_flare_png)) return made;
         auto image = juce::ImageFileFormat::loadFrom(png.getData(), png.getDataSize());
-        if (image.getWidth() != zone::width || image.getHeight() != zone::height) return {};
-        return image.convertedToFormat(juce::Image::RGB);
+        if (image.getWidth() != zone::width || image.getHeight() != zone::height) return made;
+        made.image = image.convertedToFormat(juce::Image::RGB);
+        const int w = made.image.getWidth(), h = made.image.getHeight();
+        const juce::Image::BitmapData pixels(made.image, juce::Image::BitmapData::readOnly);
+        auto rgb = [&](int x, int y) {
+            const auto* p = reinterpret_cast<const juce::PixelRGB*>(pixels.getPixelPointer(x, y));
+            return (uint32_t(p->getRed()) << 16) | (uint32_t(p->getGreen()) << 8) | p->getBlue();
+        };
+        std::unordered_map<uint32_t, int> counts;
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) ++counts[rgb(x, y)];
+        uint32_t flat = 0;
+        int most = -1;
+        for (const auto& [value, n] : counts) if (n > most || (n == most && value < flat)) { most = n; flat = value; }
+        made.flat = juce::Colour(uint8_t(flat >> 16), uint8_t(flat >> 8), uint8_t(flat), uint8_t(255));
+        for (int top = 0; top < h; top += Flare::band) {
+            const int rows = std::min(Flare::band, h - top);
+            std::vector<Flare::Piece> pieces;
+            int run_from = -1, run_to = -1; // the run being gathered, [from, to)
+            auto close = [&] {
+                if (run_from >= 0) pieces.push_back({run_from, made.image.getClippedImage({run_from, top, run_to - run_from, rows})});
+                run_from = run_to = -1;
+            };
+            for (int x = 0; x < w; ++x) {
+                bool differs = false;
+                for (int y = top; y < top + rows && !differs; ++y) differs = rgb(x, y) != flat;
+                if (!differs) continue;
+                if (run_from >= 0 && x - run_to >= Flare::join) close();
+                if (run_from < 0) run_from = x;
+                run_to = x + 1;
+            }
+            close();
+            made.bands.push_back(std::move(pieces));
+        }
+        return made;
     }();
     return flare;
 }
 
-bool hdslave_flare_ready() { return hdslave_flare().isValid(); }
+bool hdslave_flare_ready() { return hdslave_flare().image.isValid(); }
 
 void Paint::background(int y, int height) {
     if (palette().backdrop == Backdrop::HdslaveFlare) {
         const auto& flare = hdslave_flare();
-        if (flare.isValid()) {
+        if (flare.image.isValid()) {
             // The flare is opaque: for the text audit it covers the band as a fill of BG would.
             if (audit) check_fill(g, juce::Rectangle<float>(0, float(y), float(zone::width), float(height)), colour::bg.withAlpha(1.0f));
             juce::Graphics::ScopedSaveState state(g);
             g.reduceClipRegion(0, y, zone::width, height);
             g.setOpacity(1.0f);
-            g.drawImageAt(flare, 0, 0);
+            // Drawn 1:1 the split is exact: a flat fill writes the very pixels the copy would. Scaled, the image
+            // is resampled, so it is copied whole as before.
+            if (g.getInternalContext().getPhysicalPixelScaleFactor() != 1.0f) {
+                g.drawImageAt(flare.image, 0, 0);
+                return;
+            }
+            const int bottom = std::min(zone::height, y + height);
+            g.setColour(flare.flat);
+            for (int top = std::max(0, y) / Flare::band * Flare::band; top < bottom; top += Flare::band) {
+                const auto& pieces = flare.bands[size_t(top / Flare::band)];
+                if (pieces.size() != 1 || pieces[0].x != 0 || pieces[0].image.getWidth() != zone::width)
+                    g.fillRect(0, top, zone::width, std::min(Flare::band, zone::height - top));
+                for (const auto& piece : pieces) g.drawImageAt(piece.image, piece.x, top);
+            }
             return;
         }
     }
