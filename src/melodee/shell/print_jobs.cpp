@@ -4,6 +4,8 @@
 #include "melodee/engine/engine_host.h"
 #include "melodee/engine/print_player.h"
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/plugin/plugin_sleep.h"
+#include "melodee/shell/chain_notes.h"
 #include "melodee/shell/print_engine.h"
 #include "melodee/shell/sample_library.h"
 #include <filesystem>
@@ -27,10 +29,9 @@ void Context::print(const PrintAsk& ask) {
     job.track = t;
     job.tap = ask.tap;
     job.tail = ask.tail;
-    for (unsigned p = 0; p < pattern_count; ++p) {
-        bool asked = (ask.patterns[p / 64] >> (p % 64)) & 1;
-        if (ask.all ? !patterns.at[t][p].empty() : asked) job.patterns.push_back(uint8_t(p));
-    }
+    const ClipSet printable = clips_to_print(project, patterns, t);
+    for (unsigned p = 0; p < pattern_count; ++p)
+        if (has_clip(ask.all ? printable : ask.patterns, p)) job.patterns.push_back(uint8_t(p));
     bool none = !ask.all;
     for (auto bits : ask.patterns) none &= bits == 0;
     if (none) job.patterns.push_back(project.tracks[t].pattern); // the one it plays
@@ -46,10 +47,9 @@ void Context::print(const PrintAsk& ask) {
 
 std::array<uint64_t, (pattern_count + 63) / 64> Context::freezable(unsigned track) const {
     const unsigned t = track % track_count;
-    std::array<uint64_t, (pattern_count + 63) / 64> bits {};
-    const bool any = hears_transport(project, t);
+    ClipSet bits {};
     for (unsigned p = 0; p < pattern_count; ++p)
-        if (any || !patterns.at[t][p].empty()) bits[p / 64] |= uint64_t(1) << (p % 64);
+        if (clip_can_print(project, t, p, !patterns.at[t][p].empty())) bits[p / 64] |= uint64_t(1) << (p % 64);
     return bits;
 }
 
@@ -69,18 +69,19 @@ bool Context::freeze(const PrintAsk& ask) {
     f.tail = ask.tail;
     bool none = !ask.all;
     for (auto bits : ask.patterns) none &= bits == 0;
-    // A deep freeze: the whole track, as nothing of it plays live. A pattern without notes only when picked, on a
-    // track whose plug-in hears the transport (freezable()); a deep freeze naming none keeps those frozen now.
+    // A deep freeze: the whole track, as nothing of it plays live. A clip that prints only when picked (freezable()),
+    // when it is; a deep freeze naming none keeps those frozen now.
     bool named = false;
     for (auto bits : ask.patterns) named |= bits != 0;
-    const auto can = freezable(t);
+    const ClipSet printable = clips_to_print(project, patterns, t), can = freezable(t);
     for (unsigned p = 0; p < pattern_count; ++p) {
-        const bool picked = ((ask.patterns[p / 64] >> (p % 64)) & 1) || (ask.deep && !named && pattern_frozen(t, p));
-        if (patterns.at[t][p].empty() ? picked && ((can[p / 64] >> (p % 64)) & 1) : none || ask.all || ask.deep || picked) f.set(p, true);
+        const bool picked = has_clip(ask.patterns, p) || (ask.deep && !named && pattern_frozen(t, p));
+        if (has_clip(printable, p) ? none || ask.all || ask.deep || picked : picked && has_clip(can, p)) f.set(p, true);
     }
     bool any = false;
     for (auto bits : f.patterns) any |= bits != 0;
     if (!any) { printer->note("track " + std::to_string(t + 1) + " has no clip with notes to freeze"); return false; }
+    added_prints[t] = {};
     request_freeze(t, f);
     return true;
 }
@@ -177,6 +178,7 @@ void Context::refreeze(unsigned track) {
         deep_serial[t] = 0;
         deep_active_at[t] = 0;
     }
+    added_prints[t].adding = {}; // asked for again after, so that what is to play now does not wait for them
     request_freeze(t, prints.freeze[t]);
 }
 
@@ -224,6 +226,7 @@ void Context::finish_unfreeze(unsigned t) {
     freeze_restoring &= ~bit;
     unfreeze_waiting &= ~bit;
     deep_serial[t] = deep_active_at[t] = 0;
+    added_prints[t] = {};
     dirty |= frozen(t);
     prints.freeze[t] = {};
     print_peaks[t].clear();
@@ -232,6 +235,7 @@ void Context::finish_unfreeze(unsigned t) {
 void Context::print_tick() {
     audio_tick(); // freeze plan F3: audio tracks' regions and takes (shell/audio_jobs.cpp)
     if (!printer) return;
+    printer->set_loading(ui.loading);
     autosample_tick();
     const uint32_t lost = host.print_underruns();
     if (lost != last_print_underruns) {
@@ -269,14 +273,28 @@ void Context::print_tick() {
     FreezeReady ready;
     while (printer->take_ready(ready)) {
         const unsigned t = ready.track % track_count;
-        const bool wanted = ready.project_path == project_path && ready.serial == freeze_serial[t] && freeze_requested[t].frozen();
-        if (!wanted) {
+        // A freeze asked for, or new clips of a deep freeze that plays on meanwhile (added_prints).
+        const bool freeze_job = freeze_requested[t].frozen();
+        const PrintEnd end = print_end(ready.serial == freeze_serial[t] && (freeze_job || frozen(t)), ready.project_path == project_path, ready.pack != nullptr);
+        if (end != PrintEnd::Ready) {
             printer->discard(ready.pack);
+            print_lost(end, added_prints[t], freeze_waiting, t, ready.added); // renamed meanwhile: asked for again
+            if (end == PrintEnd::Failed && freeze_job) { // new clips: the prints before play on, no notice
+                cancel_freeze_request(t);
+                reject_freeze(t, ready.error);
+            }
             continue;
         }
-        if (!ready.pack) {
-            cancel_freeze_request(t);
-            reject_freeze(t, ready.error);
+        if (!freeze_job) { // the new clips' prints, in one pack with those that play
+            Command c {Command::Type::Freeze, uint8_t(t), 0, 0, 1};
+            c.freeze = ready.pack;
+            if (!host.send(c)) {
+                printer->discard(ready.pack);
+                print_lost(PrintEnd::NotSent, added_prints[t], freeze_waiting, t, ready.added);
+                continue;
+            }
+            print_peaks[t] = std::move(ready.peaks);
+            dirty |= prints_landed(prints.freeze[t], added_prints[t], ready.added, ready.in_pack);
             continue;
         }
         // Patterns without notes that printed silent (a plug-in that does not play by itself) are not frozen: they
@@ -286,6 +304,7 @@ void Context::print_tick() {
             if (!((ready.silent[p / 64] >> (p % 64)) & 1)) continue;
             ++silent;
             freeze_requested[t].set(p, false); freeze_last[t].set(p, false);
+            added_prints[t].failed[p / 64] |= uint64_t(1) << (p % 64); // a deep freeze does not print it again by itself
         }
         bool left = false;
         for (auto bits : freeze_requested[t].patterns) left |= bits != 0;
@@ -328,14 +347,25 @@ void Context::print_tick() {
     deep_now.store(deep_bits, std::memory_order_relaxed);
     thawing_now.store(thawing, std::memory_order_relaxed);
     thaw_took_now.store(thaw_took, std::memory_order_relaxed);
+    // A clip without notes a deep-frozen track has come to play since (launched, put in the song, kept in a scene), under a
+    // plug-in that plays by itself: printed too, the prints it has playing on meanwhile. The serial stays: prints ready
+    // and not taken yet still land.
+    for (unsigned t = 0; t < track_count; ++t) {
+        const uint32_t bit = 1u << t;
+        const bool asked = ui.print_sheet.printing && ui.print_sheet.track == t; // its sheet waits for the prints under way
+        auto& more = added_prints[t];
+        if (!deep(t) || asked || freeze_pending(t) || ((freeze_waiting | thawing | unfreeze_waiting) & bit) || project_path.empty() || printer->busy() || more.adding != ClipSet {}) continue;
+        more.adding = clips_to_add(project, patterns, t, prints.freeze[t], more);
+        if (more.adding != ClipSet {}) freeze_waiting |= bit;
+    }
     uint32_t waiting = freeze_waiting;
     for (unsigned t = 0; t < track_count; ++t)
         if (freeze_submitted_serial[t]) waiting &= ~(1u << t);
     // Not while the card is lent or being put down (its files closed): the prints go beside the project's file.
     if (waiting && !delivery_blocked && card_hold == CardHold::None && !printer->busy() && !project_path.empty()) {
-        unsigned t = 0;
-        while (!((waiting >> t) & 1)) ++t;
-        const auto& f = freeze_requested[t];
+        const unsigned t = unsigned(next_to_print(waiting, added_prints));
+        const bool freeze_job = freeze_requested[t].frozen(); // else new clips of the freeze that plays
+        const auto& f = freeze_job ? freeze_requested[t] : prints.freeze[t];
         PrintJob job;
         job.project_path = project_path;
         job.track = t;
@@ -344,21 +374,19 @@ void Context::print_tick() {
         job.freeze = true;
         job.deep = f.state == FreezeState::Deep; // freeze plan F2d
         job.serial = freeze_serial[t];
-        const auto can = freezable(t);
-        for (unsigned p = 0; p < pattern_count; ++p)
-            if (f.plays(p) && ((can[p / 64] >> (p % 64)) & 1)) job.patterns.push_back(uint8_t(p));
+        job.opening = ui.loading;
+        job.added = added_prints[t].adding;
+        job.patterns = clips_in_job(project, patterns, t, f, job.added);
+        job.project = std::make_unique<Project>(project);
+        if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // slice hits as Chop has them (issue 24)
+        job.bank = std::make_unique<PatternBank>(patterns);
+        if (plugins) job.states = plugins->states();
+        if (library) job.card_top = library->card();
+        job.known = prints;
         if (job.patterns.empty()) {
-            cancel_freeze_request(t);
-            reject_freeze(t, "no clip with notes");
-        } else {
-            job.project = std::make_unique<Project>(project);
-            if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // issue 24
-            job.bank = std::make_unique<PatternBank>(patterns);
-            if (plugins) job.states = plugins->states();
-            if (library) job.card_top = library->card();
-            job.known = prints;
-            if (printer->start(std::move(job))) freeze_waiting &= ~(1u << t);
-        }
+            if (freeze_job) { cancel_freeze_request(t); reject_freeze(t, "no clip with notes"); }
+            else { added_prints[t].adding = {}; freeze_waiting &= ~(1u << t); }
+        } else if (printer->start(std::move(job))) freeze_waiting &= ~(1u << t);
     }
     PrintResult r;
     while (printer->take(r)) {
@@ -366,11 +394,14 @@ void Context::print_tick() {
         const auto* known = prints.find(r.record.track, r.record.pattern);
         if (known && *known == r.record) continue;
         prints.put(r.record);
+        const auto& more = added_prints[r.record.track % track_count];
+        if (has_clip(more.adding, r.record.pattern) || has_clip(more.failed, r.record.pattern)) continue; // not the freeze's yet, or no pack came
+        if (!r.made) continue; // the same print, its samples in another place: nothing to save
         dirty = true; // its record goes with the project
     }
 }
 
-// Freeze plan F2d: each thawing track goes live once every plug-in it uses (its own and its chain's) has been open
+// Freeze plan F2d: each thawing track goes live once every plug-in it uses (its own, its chain's, its MIDI FX's) has been open
 // for 1.5 s (the audio thread has taken it, and work a plug-in does in the background after loading its state, such
 // as TONE3000 preparing its models, is done before it plays: done while it played, it cost xruns on the MPC); one
 // that fails to open, or 30 s without, an automatic clock thaw keeps the print. An explicit unfreeze goes live.
@@ -396,9 +427,8 @@ void Context::thaw_tick() {
                 if (st == PluginStatus::Failed || st == PluginStatus::Crashed) failed = true;
                 else if (st != PluginStatus::Ready || plugins->asleep(entry)) ready = false;
             };
-            const auto& tr = project.tracks[t];
-            if (tr.engine == EngineKind::Plugin) check(tr.plugin);
-            for (const auto& slot : tr.fx.slots) if (slot.kind == plugin_effect_kind) check(unsigned(slot.params[0]));
+            const uint32_t entries = track_plugins(project, t);
+            for (unsigned e = 0; e < max_plugins; ++e) if ((entries >> e) & 1) check(e);
         }
         if (failed || now - thaw_since[t] > 30000) {
             if (clock_thawing & bit) {

@@ -34,14 +34,6 @@ unsigned last_take(const PatternBank& bank) {
     return most;
 }
 
-// Only one take can be writing. Its placeholder travels with pattern copies and undo snapshots, but has no
-// take number or playable frames, so the engine and project file treat it as empty until the WAV is ready.
-constexpr auto pending_song_audio = [] {
-    AudioRegion region;
-    region.take_frames = UINT32_MAX;
-    return region;
-}();
-
 // A take not written (AudioTakeDone::error, shell/audio_tracks.cpp), as a notice says it: the card too slow while it
 // recorded, else the file not written or not named.
 const char* take_failed(const std::string& error) { return error.find("keep up") != std::string::npos ? "Card too slow" : "Write failed"; }
@@ -248,7 +240,9 @@ bool Context::record_song_audio(unsigned track, unsigned bar) {
     return true;
 }
 
-// While the take runs, keep the bars it reached and refresh the engine's extra bar of lookahead.
+bool Context::song_records() const { return song_take.track >= 0 || (ui.recording && (host.playing() ? host.song_playing() : played_song)); }
+
+// While the take runs (the song's bar is the audio thread's own then): the clip reaches the bar after the one playing.
 // The song back before the bar last heard (the loop came round, or a jump): Seq Record ends, one pass as a pattern's.
 void Context::song_take_tick() {
     auto& st = song_take;
@@ -280,68 +274,69 @@ void Context::end_song_take() {
     }
     song_take_grow(project.song, t, p, st.bar, st.last); // the engine may have reached a bar since the last tick
     const unsigned bars = song_take_close(project.song, t, p, st.bar, st.last);
-    if (bars) {
-        auto& pat = patterns.at[t][p];
-        st.length = pat.length = bars * std::max(project.bar_ticks(), 1u);
-        pat.audio = pending_song_audio;
-        pat.fit_lanes();
-        sync_pattern(t, p);
-        commit_edit(std::move(*st.edit));
-    } else {
-        restore_pattern(t, p, *st.edit->pattern_before);
-    }
-    st.edit.reset();
+    auto& pat = patterns.at[t][p];
+    pat.length = std::max(bars, 1u) * std::max(project.bar_ticks(), 1u);
+    pat.fit_lanes();
+    pat.audio = song_take_mark();
+    st.length = pat.length;
+    sync_pattern(t, p);
     sync_song();
+    if (take_edit) { // the tracks muted meanwhile (issue 179): before it, so that this take is the newest step
+        auto& muted = take_edit->patterns_before;
+        muted.erase(std::remove_if(muted.begin(), muted.end(), [&](const Edit::PatternAt& k) { return k.track == t && k.pattern == p; }), muted.end()); // its own clip's are in its step
+        commit_edit(std::move(*take_edit));
+        take_edit.reset();
+    }
+    st.keep = commit_edit(std::move(*st.edit));
+    st.pushes = edits.pushes;
+    st.edit.reset();
+    dirty = true;
 }
 
-// Resolve the pending region wherever it survives, including undo and redo snapshots made during the write.
+unsigned Context::fill_song_take(const AudioRegion& region, bool& kept) {
+    unsigned clips = 0, found = 0;
+    for (unsigned t = 0; t < track_count; ++t)
+        for (unsigned p = 0; p < pattern_count; ++p) {
+            auto& pattern = patterns.at[t][p];
+            if (!awaits_take(pattern)) continue;
+            pattern.audio = project.tracks[t].is_audio() ? region : AudioRegion {};
+            clips += pattern.audio.used();
+            sync_pattern(t, p);
+        }
+    edits.change([&](Edit& e) { found += fill_take(e, region); });
+    for (auto* open : {&gesture.edit, &hold.edit, &take_edit, &live_erase.edit}) if (*open) found += fill_take(**open, region); // not in the history yet
+    kept = clips || found;
+    return clips;
+}
+
+// The take's file is whole (or failed): in place of the mark its clip was given, wherever that is by now. Where it is
+// nowhere any more (undone, and something else done since), or the take cannot be used, that is said.
 void Context::land_song_take(const AudioTakeDone& take) {
     if (!song_take.ended) {
         end_song_take();
         if (ui.recording) set_recording(false);
     }
-    const unsigned length = song_take.length;
-    const unsigned track = unsigned(song_take.track), pattern = song_take.pattern;
+    const SongTake st = std::move(song_take);
     song_take = {};
-    if (!take.error.empty() && take.error != "nothing recorded") notice(ui::Icon::Warn, take_failed(take.error));
-    if (!length) return;
-
-    AudioRegion region;
+    AudioRegion r;
     if (take.error.empty() && take.job.folder == takes_folder()) {
-        region.take = uint16_t(take.job.take);
-        region.take_frames = uint32_t((uint64_t(take.frames) * uint32_t(dsp::model_rate) + take.rate / 2) / std::max(1u, take.rate));
-        region.tempo = take.job.tempo;
-        region.frames = uint32_t(std::min<uint64_t>(region.take_frames, ticks_to_frames(length, region.tempo)));
+        r.take = uint16_t(take.job.take);
+        r.take_frames = uint32_t((uint64_t(take.frames) * uint32_t(dsp::model_rate) + take.rate / 2) / std::max(1u, take.rate));
+        r.tempo = take.job.tempo;
+        r.frames = uint32_t(std::min<uint64_t>(r.take_frames, ticks_to_frames(st.length, r.tempo))); // no longer than the clip
     }
-
-    bool found = false;
-    auto resolve = [&](Pattern& value, const AudioRegion& audio) {
-        if (value.audio != pending_song_audio) return false;
-        value.audio = audio;
-        found |= audio.used();
-        return true;
-    };
-    for (unsigned t = 0; t < track_count; ++t) {
-        const AudioRegion audio = project.tracks[t].is_audio() ? region : AudioRegion {};
-        for (unsigned p = 0; p < pattern_count; ++p)
-            if (resolve(patterns.at[t][p], audio)) sync_pattern(t, p);
+    if (!r.used()) r = {};
+    if (r.used() && !take.peaks.empty()) { TakePeaks one; one[take.job.take] = take.peaks; add_peaks(std::move(one)); }
+    bool kept = false;
+    const unsigned clips = fill_song_take(r, kept);
+    dirty = dirty || st.keep;
+    if (!take.error.empty()) {
+        if (take.error != "nothing recorded") notice(ui::Icon::Warn, take_failed(take.error));
+        else if (st.keep) notice(ui::Icon::Warn, "Nothing recorded");
+        return;
     }
-    auto resolve_edit = [&](Edit& edit) {
-        for (auto* p : {edit.pattern_before.get(), edit.pattern_after.get()})
-            if (p) resolve(*p, region);
-        for (auto* t : {edit.track_before.get(), edit.track_after.get()})
-            if (t) for (auto& p : t->patterns) resolve(p, t->track.is_audio() ? region : AudioRegion {});
-        for (auto* column : {&edit.column_before, &edit.column_after})
-            for (auto& [t, p] : *column) resolve(p, region);
-        for (auto* list : {&edit.patterns_before, &edit.patterns_after})
-            for (auto& p : *list) resolve(p.value, region);
-    };
-    edits.each(resolve_edit);
-    for (auto* open : {gesture.edit.get(), hold.edit.get(), live_erase.edit.get(), take_edit.get(), chop_take_edit.get()})
-        if (open) resolve_edit(*open);
-    if (!found) return;
-    if (!take.peaks.empty()) { TakePeaks one; one[take.job.take] = take.peaks; add_peaks(std::move(one)); }
-    notice(ui::Icon::Check, "T" + std::to_string(track + 1) + " \xc2\xb7 " + pattern_name(pattern) + " recorded");
+    if (!r.used() || !kept) notice(ui::Icon::Warn, "Take not kept");
+    else if (clips) notice(ui::Icon::Check, "T" + std::to_string(unsigned(st.track) % track_count + 1) + " \xc2\xb7 " + pattern_name(st.pattern % pattern_count) + " recorded");
 }
 
 // Stage's cards on the take of the pattern in hand: level, where it starts and ends in the take (it always plays from

@@ -129,8 +129,8 @@ The frozen track plays the prints instead of its sound and its effect
 chain. This saves CPU. The pads still play the sound live.
 
 1. Select the track.
-2. Press **SAMPLE RECORD** to open the **PRINT** sheet. On a kit, press
-   **SAMPLE RECORD** for Record, then **B3** (**PRINT**).
+2. Press **SAMPLE RECORD** for Record, then **B3** (**PRINT**) to open the
+   **PRINT** sheet.
 3. The pads are the track's clips. Lit pads are printed. Tap a pad to
    leave its clip out or take it back. **B2** (**ALL**) lights every
    clip with notes. **−** / **+** change the bank of clips.
@@ -197,6 +197,14 @@ notes on Stop ends them there. When the track plays live again (a clip
 without a print, or Unfreeze), the plug-in hears Play at the song's place,
 as after Stop and Play.
 
+A plug-in in the track's [MIDI FX](instrument-and-midi-tracks.md#midi-fx) can
+play in a clip that has no notes. While such a plug-in is on, **ALL** and
+**DEEP FREEZE** also take the clips without notes that the track uses: the one
+it is on, and those in its clip chain, a scene or the song (a muted Song clip
+does not count). When a deep-frozen track starts to use another such
+clip later, Melodee prints it then. The clip is silent until its print is
+ready.
+
 MIDI tracks cannot be frozen yet: their sheet says **MIDI TRACKS** Later.
 
 Level, pan, sends, mute and solo stay live on a frozen track. A kit's pad
@@ -206,7 +214,16 @@ clip playing. Cards whose values the print holds are dim with a snowflake.
 
 Changing anything a print is made of (the sound, a pad, the chain, a
 frozen clip's notes, the **TRANSPORT** of a plug-in the print holds) asks
-**Unfreeze track N?** first: **B3** (**UNFREEZE**) or **B1** (**CANCEL**).
+**Unfreeze track N?** first: **B3** (**UNFREEZE**) or **B1** (**CANCEL**). A deep-frozen track plays nothing
+live, so a change to any of its clips asks, also to one without a print.
+On other frozen tracks you can change a clip without a print: it plays
+live. **SEQ RECORD** asks on every frozen track. If you arm it on another
+track and then press **PLAY** on a frozen one, the clips play, Melodee asks,
+and nothing is recorded.
+
+Another track copied onto a frozen one is printed again. A deep-frozen
+track takes all the clips that came. A MIDI track, or a kit with pads sent
+to submixes, plays live there.
 
 To unfreeze, open the **PRINT** sheet and press **SHIFT** + **B1**
 (**UNFREEZE**), or press **B3** (**UNFREEZE**) with no clip lit. A

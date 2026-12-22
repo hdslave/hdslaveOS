@@ -24,7 +24,8 @@ unsigned playing_pattern(Context& c) {
 
 // That pattern of the selected track, on its bar while playing (`at`: Launch, or a new take's next bar). An empty one
 // starts as long as the one playing, so a new idea fits what is there (Free while that one is: shell/free_length.h).
-// One frozen without notes (a plug-in's own sequence printed) keeps its length, which its print was made at.
+// One frozen without notes (a plug-in's own sequence printed) keeps its length, which its print was made at; one with
+// Free picked by hand keeps it.
 void launch_one(Context& c, unsigned pattern, LaunchAt at) {
     unsigned t = c.ui.track % track_count, now = playing_pattern(c);
     pattern %= pattern_count;
@@ -32,10 +33,11 @@ void launch_one(Context& c, unsigned pattern, LaunchAt at) {
     const auto& playing = c.patterns.at[t][now];
     uint32_t length = playing.length;
     bool free_now = playing.is_free();
-    const bool fresh = target.empty() && !c.pattern_frozen(t, pattern);
-    if (fresh && pattern != now && length && (target.length != length || target.free != free_now)) {
+    const bool fresh = target.empty() && !c.pattern_frozen(t, pattern) && !target.grows_alone();
+    if (fresh && pattern != now && length && (target.length != length || target.free != free_now || playing.grows_alone())) {
         target.length = length;
         target.free = free_now;
+        target.free_alone = playing.grows_alone();
         c.sync_pattern(t, pattern);
     }
     const bool first = c.pick(t, pattern, at); // kept in the sequence in hand (model/scene_links.h)
@@ -55,6 +57,7 @@ void launch_column(Context& c, unsigned pattern) { c.launch_scene(pattern); }
 // whatever Launch says, as an edit's launch does (shell/launch_at.cpp); notes played before it land in its last bar
 // (Context::record).
 void new_take(Context& c) {
+    if (!c.ui.recording && c.frozen_edit(c.ui.track)) return; // as Seq Record asks
     unsigned t = c.ui.track % track_count;
     int empty = -1;
     for (unsigned n = 0; n < pattern_count && empty < 0; ++n)

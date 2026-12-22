@@ -85,7 +85,7 @@ void draw_plugins(Screen& s, const Snapshot& snap) {
     }
     if (rows.empty()) {
         title(s, "Plug-ins");
-        s.label(body_x, 28, body_w, snap.plugins.root.empty() ? "NO CARD" : "NONE ON THE CARD", Align::Centre);
+        s.label(body_x, 28, body_w, snap.plugins.looking ? "LOOKING" : snap.plugins.root.empty() ? "NO CARD" : "NONE ON THE CARD", Align::Centre);
         return;
     }
     list(s, body_x, 0, body_w, full_h, rows, std::min<int>(snap.ui.plugins_cursor, int(rows.size()) - 1));
@@ -150,7 +150,7 @@ void draw_projects(Screen& s, const Snapshot& snap) {
         else if (e.mpc()) r.right = "MPC";
         rows.push_back(r);
     }
-    title(s, v.folder.empty() ? "Projects" : v.folder);
+    title(s, v.folder.empty() ? "Projects" : v.folder == starred_projects ? "Starred" : v.folder == recent_projects ? "Recent" : v.folder);
     list(s, body_x, 10, body_w, 45, rows, std::min<int>(snap.ui.project_cursor, int(rows.size()) - 1));
 }
 

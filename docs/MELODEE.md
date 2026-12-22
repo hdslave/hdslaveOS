@@ -25,6 +25,9 @@ sample-base runtime in the `base/` submodule. Layering follows
 | `model/` | The project: tracks, clips (event lists), song, mix, motion, kits, limits (`limits.h`). Plain data, no threads. |
 | `engine/` | Audio: DSP pieces, the sampler, PLUGIN tracks' engine and MIDI's silent one, effects and punches, the Looper (`looper.*`), the engine host (16 tracks and L1–L4, mixer, sequencer clock, MIDI out timing) and the command queue that feeds it. |
 | `plugin/` | Plug-ins (below, "Plug-ins"): the rack that loads them on its own thread, JUCE's headless VST3 and LV2 hosts, Melodee's own CLAP host (`clap_instance.*`) and VST2 host with its 32-bit bridge (`bridge32/`), the GUI-library stubs and bridge runtime carried in the binary. Only `plugin_runner.h` reaches the engine host. |
+| `schwung/` | Schwung's modules (below, "Schwung modules"): the module host, shared with melodee-move; on the MPC, its device (`mpc_device.*`), the view, the catalog's manager and installer. |
+| `store/` | Ellic Studio's plug-in list (below, "Ellic Studio's plug-in list"): the list and its signature, the store's thread, the installer on the card. |
+| `net/` | The internet: a computer's over the cable (`usb_lease.*`), a USB Ethernet adapter's (`adapter.*`), an iPhone's (`iphone_tether.*`); and HTTPS through the MPC's libcurl (`https.*`), for the manager. |
 | `ui/` | The design system: tokens, the Rubik typeface, the components every page is built from. |
 | `pages/` | One file per page: what it draws from a snapshot and what its pads, pots, wheel and soft keys do. |
 | `shell/` | The control grammar and everything around the pages: printed buttons and their Shift jobs, Shift + pad (`shift_pad_jobs`), Pad Bank, mute mode, Note Repeat, the Seq layer (`seq_layer`), undo, the fader, takeover, lights, MIDI in and out, the card (`project_store`, `sample_library`, `card_access`), audio input and renders, and the snapshot handed to the screen. |
@@ -109,7 +112,10 @@ one owner per piece of state.
   gate's quiet count starts again from it: the plug-in runs on for the
   gate's half second (measured: 173 blocks at 44.1 kHz) before it can sleep
   again, as after a note. So an effect resting through a stop hears it; a
-  plug-in that hears no change sleeps on. A sleeping plug-in's load shows 0.
+  plug-in that hears no change sleeps on. A Schwung module that plays a
+  stream of its own (a source: Radio Garden) never sleeps while it is open;
+  a Schwung audio effect, which cannot say its tail, stays awake 10 s after
+  its last sound. A sleeping plug-in's load shows 0.
   A CLAP plug-in's `steady_time` counts the frames it slept through too
   (at its own rate), so on waking it can tell how long it slept: a call's
   `steady_time` is the last call's plus the last call's frames plus those
@@ -174,12 +180,12 @@ cards.
 | Mute | Mute mode: a tap latches, a hold lasts | Unmute everything |
 | Loop | On release, the last kit pad's loop on or off, lit while it loops (on Song, the clip's bars as the song loop). Held: the pads are the loop grid on any page while it is down (lit at once; half a second or a grid pad makes it a hold, and its release does nothing). With 16 Levels, pressed together in either order: the Looper from any page, and neither does its own job. No double tap | Reverse the last pad (on Chop, the slice in hand); held half a second: the Looper on or off (off asks first while a loop holds audio) |
 | 16 Levels | A tap: the last pad (or a synth's last note) on all sixteen pads, again off; the page stays. Held: K1–K3 are its settings on any page (the type, then the two ends or the key's root and scale) and − / + its octave or Zones' page; let go after a hold, nothing. Of type Loop, the Looper. With Loop, pressed together in either order: the Looper, and no toggle | The type: Velocity, Filter (kits), Tune, Scale, Zones (an instrument's pad), Loop |
-| Sample Select | Samples (the browser) on a kit, the plug-in picker on a PLUGIN track, Sounds elsewhere | Kit: Save Sample; on Samples, Save Bank. MIDI: Save sound. On Sounds: star |
+| Sample Select | Samples (the browser) on a kit, the plug-in picker on a PLUGIN track, Sounds elsewhere | Kit: Save Sample (asks for a name); on Samples, Save Bank. MIDI: Save sound. On Sounds: star |
 | Tap Tempo | Tap the tempo; held half a second, the Tempo page | Metronome Off → On → Rec |
 | Wheel | Moves the cursor or the value; turned while a pot was touched last with Shift, fine edit (on Roll: marks notes; the wheel alone walks each chord's notes, then a quarter step on or the next note between) | |
 | Push | Opens or confirms | Back along the page stack (16 deep; on Song a marker, on Project up a folder) |
 | − / + | Lists move as the wheel does; on play pages the octave (16 Levels held: its octave or Zones' page; on Roll the pitch: the chord at the cursor, then a semitone); Settings and Tempo the value; Song markers; Clips the track; sampler pages and Punch the bank | Undo / redo, on every page; Shift + − undoes as it is let go, and held 0.4 s opens the undo list |
-| Sample Record | Record on a kit (there it ends the take and opens Stage's TRIM on the pad; B3 PRINT the PRINT sheet); the PRINT sheet on a PLUGIN or MIDI track (Print and freeze, below); with Seq held, the clip pads freeze or thaw | Audio Recall: the ring's last stretch (Recall length) onto the next empty pad |
+| Sample Record | Record on a kit (there it ends the take and opens Stage's TRIM on the pad; B3 PRINT the PRINT sheet); on a PLUGIN, KEYGROUP or MIDI track Record too, the take becoming notes in a clip (Record to notes, below); with Seq held, the clip pads freeze or thaw | Audio Recall: the ring's last stretch (Recall length) onto the next empty pad; on a PLUGIN, KEYGROUP or MIDI track as notes into a clip |
 | Seq Record | Stopped: arms (flashing), Play starts; playing: records at once; recording: stops recording, playback goes on | Recall (Capture): what every track played last into the clip it plays when empty, else its next empty clip, no page |
 | Stop | Stop (on Record, ends the take) | All notes off |
 | Play | Play from the start (on Song from the cursor); held while playing, Fill (FILL trig conditions play) | Continue from where it stopped or the wheel put it |
@@ -287,7 +293,7 @@ grammar (`shell/pad_light.h`):
 | Clips | As the Seq held pads: the selected track's clips of the bank in view as the cells show them |
 | Step Edit, STEPS mode | The bar's steps by velocity (accent Full, 90 and up Mid, softer Dim, empty Faint), past the clip's end Faint while a step there would make it longer (else dark), the playhead white (red while recording); on a kit the last pad's lane |
 | Step Edit, PLAY mode | The step's events by velocity, the chosen one white |
-| Roll | The note in focus white, the cursor's step Full, notes elsewhere Dim, none Faint |
+| Roll | The note in focus white, the cursor's step Full. A kit: its pads Dim in their own colours, an empty pad dark, a muted one red (issue 215). Else notes elsewhere Dim, none Faint |
 | Motion on a kit | Pads with recorded motion Full, other pads Dim, the lane in hand's pad white |
 | Chop | The slices, the one in hand Full, flaring as they play; Manual armed: pad 1 flashing red; cutting: the slices so far (the newest Full) and the next slice's pad flashing red, in its bank; + Erase the slices that would go Faint red |
 | Record, Resample | The take's pad red (flashing while it waits), cuts white; Resample's empty pads pulse |
@@ -302,6 +308,8 @@ grammar (`shell/pad_light.h`):
 | Name sheet | Keys white Dim, delete red, 123 full while on, the key just typed bright for 0.6 s; pads 4 and 8 dark |
 | A question, Exit | The pad the question is about flashing red, the rest dark; Exit all dark |
 
+Pad colours at Vivid (issue 145, `pad_light.h` `vivid`) takes the white out of the track, loop and
+submix colours; Grey and an MPC kit's own colours stay.
 The Pad lights setting (Colour, White, Off) comes last. `status` reports each
 lit pad's hue and rung (`melodee_pads=2:t4,9:r1`: pad 2 the track's colour
 Full, pad 9 red Faint; hues t track, l loop, w white, r red, o orange).
@@ -344,7 +352,7 @@ beat; the meters show the mix.
   Push is Back, −/+ the octave (a kit's bank; EDIT: the rows).
   - **A synth** (a PLUGIN track: Melodee Poly, PD and Chip are plug-ins,
     below, "Synths"): B1 **PRESETS → EDIT** (**PANEL → PRESETS → EDIT** for a plug-in that draws its own screen:
-    its page first, docs/PLUGIN_SCREENS.md), B2 **ARP → CHORD**, B3 **FX**. PRESETS: the plug-in's presets as a poster, the one
+    its page first, docs/PLUGIN_SCREENS.md), B2 **ARP → CHORD → MIDI FX**, B3 **FX**. PRESETS: the plug-in's presets as a poster, the one
     playing large with the plug-in and its format under it and the ones
     before and after small in the corners, the header n / count; the wheel
     walks them, the one turned to loading 250 ms after the last turn
@@ -374,11 +382,14 @@ beat; the meters show the mix.
     scale, K1 type (Triad, Dia 7, Sus2, Sus4, Power, Dia 9), K2 voicing
     (Close, Open, Drop 2, Spread), K3 inversion, Shift + K1 chords on or
     off, Shift + K3 hold; the chord the last pad played drawn with its notes
-    on two octaves of keys. FX: the slot of the track's chain the cards edit
+    on two octaves of keys. MIDI FX: a chain of up to four effects on the
+    track's notes (Strum, Echo, Scale, Random, or a CLAP or 64-bit VST2
+    plug-in), each with its own screen under the slots; clips are never
+    changed. FX: the slot of the track's chain the cards edit
     (Push the next one; with none yet, Push opens the effect picker; Shift +
     Knob FX adds effects), all six slots drawn with their family glyphs.
   - **A kit**: Akai's pages on the last pad hit, B1 **TRIM →
-    LAYERS → TUNE → AMP ENV** (LAYERS the pad's samples; on a pad holding an instrument **ZONES → TUNE → AMP ENV**), B2 **PLAY → COLOUR → FOLLOW → CLOUD**, B3 **MIX → SENDS → FX → FILTER →
+    LAYERS → TUNE → AMP ENV** (LAYERS the pad's samples; on a pad holding an instrument **ZONES → TUNE → AMP ENV**), B2 **PLAY → COLOUR → FOLLOW → CLOUD → MIDI FX** (the whole kit's chain, on pads A01 to F12; no SCALE, no PITCH on ECHO, no OCTAVE and RANGE on RANDOM; a plug-in's notes 36 to 127 are those pads), B3 **MIX → SENDS → FX → FILTER →
     FILT ENV** (F4-B, 2026-12-09; SENDS the last pad's own four, K1 its send, no Shift row (the kit's own sends are the mixer's); the pads light by
     their send into the bus shown; FX the last pad's own chain, the PadFx page's (`stage_fx_chain()`), Push on + opening
     its picker there; the sampler pages keep their groups, without SENDS and FX): the pad's
@@ -416,7 +427,7 @@ beat; the meters show the mix.
     it began to where it reads, at its window's strength, leaving a faint
     mark for 150 ms; the bars a grain covers lighten, and with Scan moving
     the cloud travels and GRAINS AROUND follows it (K1's line stays).
-  - **A MIDI track**: B1 **DEVICE → PROGRAM → CC**, B2 **ARP → CHORD**, B3 nothing (no audio). DEVICE
+  - **A MIDI track**: B1 **DEVICE → PROGRAM → CC**, B2 **ARP → CHORD → MIDI FX**, B3 nothing (no audio). DEVICE
     (and Edit's DEVICE alike): the route, alive. The track, its port (the
     MIDI Out jack, a computer over USB-C, every USB device; amber when
     nothing is there) and the instrument as glyphs on one line, notes
@@ -588,7 +599,8 @@ beat; the meters show the mix.
   B3 doubles, B2 CLICK the metronome Off / On / Rec (its LED green on,
   amber on Rec); the wheel by 0.1, −/+ by 1. A tempo change is one undo
   step: K1's or the wheel's turns until a press or two seconds still, each
-  press of B1, B3, −/+ or Tap Tempo, Push's BPM per clip. The picture is a ring that
+  press of B1, B3, −/+ or Tap Tempo, Push's BPM per clip. With BPM per clip a
+  tap says the clip and its BPM (issue 214). The picture is a ring that
   beats: sixteen marks for the sixteenths, the swung ones off their places,
   an arc sweeping the bar as it plays, the tempo in the middle.
 
@@ -676,14 +688,16 @@ the bar the take began in (Rebase). The take ends at the end of the bar
 playing; in the first eighth of a bar after the first, at that bar line,
 with what was played since moved to the top. With notes on another track in
 its scene, the take gets the longest of those lengths and counts with
-that track. Nothing taken: Free again. Not while the song plays; 128 bars
+that track; with Free picked by hand on it (K1 below 1 bar,
+`Pattern::free_alone`, issue 204) it grows as on its own, and a launch
+leaves it Free. Nothing taken: Free again. Not while the song plays; 128 bars
 at most. An audio track's take on an empty Free clip (D13-B) grows it the
 same way, counted from the clip's top where the take begins; Seq Record
 off or Stop closes it by the same rule, and the engine ends the take where
 the clip goes back to its top (a take closed in a bar's first eighth
 plays to that bar line; the rest stays in its file). A clip with a
 length set or a take records one pass. Files leave out an empty Free clip of a 4/4 bar, as before, and
-mark any other with FREE after its EVNT; an EVNT without FREE loads fixed.
+mark any other with FREE after its EVNT (and FALN, picked by hand); an EVNT without FREE loads fixed.
 
 A **ratchet** plays a note as 1–8 hits spread evenly over its length, each
 on its own frame and held as a note of that length would be; the chance is
@@ -807,8 +821,9 @@ hold to steer, Shift + Seq to zoom in**.
   on every used track in each scene with notes, a name, tempo or colour.
 - **Follow actions** (Clips' Shift + B2 FOLLOW cards): what the selected track's clip
   does once it has played a while, as melodee-ios's clips. K1 FOLLOW Next,
-  Previous (round the track's clips with notes), Any (another at
-  random), Again (from its top), Stop (the track silent until a launch or
+  Previous (round the track's clips with notes, and its empty clips that
+  have a follow action of their own: silent for their time), Any (another
+  of those at random), Again (from its top), Stop (the track silent until a launch or
   Play); K2 AFTER 1-64 bars or 1-64 plays of itself (at its track's
   speed); K3 CHANCE, the first action's odds; Shift + K1 OR, the second,
   on the odds the first leaves (with none, the clip plays on another
@@ -818,7 +833,8 @@ hold to steer, Shift + Seq to zoom in**.
   none come. A track playing a **clip chain** plays the chain: its
   clips' follow actions wait while it is chained (the chain is the
   order asked for). Push puts the follow action on every track's
-  clip with notes in its column (one undo); each turn is one undo of
+  clip with notes in its column, and on the empty ones the scene in hand
+  keeps (one undo); each turn is one undo of
   the clip. Files keep them in FOLW. `status`: `melodee_follows`,
   `melodee_stopped`.
 - **Seq Record**: arm and Play, or record at once; again stops recording.
@@ -1240,7 +1256,10 @@ hold to steer, Shift + Seq to zoom in**.
   **Push** pastes them at the cursor as an insert (what is there on moves
   on, a clip across the cursor cut there; again for the next copy), and
   **Erase** takes the range's bars out and closes the gap (with ALL the
-  markers and tempo points move too); each one undo. K2 CLIP steps
+  markers and tempo points move too); each one undo. **MOVE CLIP** (issue
+  121, the Menu on a clip) takes that clip in hand (`Copying::Bars` with
+  `moving`): Push or B3 places it on free bars of its lane
+  (`song_clip_fits`), one undo. K2 CLIP steps
   through the track's clips that hold notes and the next empty one,
   named A1-H16 as on the pads (clips too). A clip keeps a length past 128
   bars when the project is opened again.
@@ -1271,7 +1290,8 @@ hold to steer, Shift + Seq to zoom in**.
   and mute, each bus a track sends into, after its chain at its return,
   and each submix a track plays into (its name, else `Submix N`), after
   its chain, strip, level, pan and mute; and each kit pad the song's clips
-  hit (with the pads they link to; not a frozen kit's) as
+  hit, with a plug-in on in the kit's MIDI FX also pads A01 to F12, which it
+  may play by itself (with the pads either links to; not a frozen kit's) as
   `NN <kit> pads/A01 <sample>.wav`, taken from the pad's lane after its own
   chain and pan, at the kit's level, pan and mute (StemRing pad rows,
   engine/bounce.h), put late by the kit's chain and compensation, a silent
@@ -1320,12 +1340,15 @@ sends too, a stereo pair a bus after the print's own two channels (PRNT
 names the buses): a frozen kit plays them into its buses at its level, pan
 and mute, as its pads send live.
 
-**PRINT sheet.** Sample Record on a PLUGIN or MIDI track opens it. On a
-kit, Sample Record opens Record as before; B3 PRINT there opens the same
-sheet. The pads are the track's clips of the bank in view
+**PRINT sheet.** B3 PRINT on Record (Sample Record) opens it, on a kit, a
+PLUGIN and a KEYGROUP track. On a MIDI track B3 is blank: there is no sound
+to print. The pads are the track's clips of the bank in view
 (Minus / Plus: the bank): lit ones are printed (a snowflake in the
 corner, the one playing ringed), a tap leaves one out or takes it back,
-B2 ALL lights every clip with notes (again: none). On a PLUGIN track
+B2 ALL lights every clip with notes (again: none). With a plug-in on in
+the track's MIDI FX, which may play by itself, a clip without notes is
+printed too where the track plays it: the one it is on, its chain's, a
+scene's or the song's (`shell/chain_notes.h`). On a PLUGIN track
 whose plug-in hears the transport (TRANSPORT on) a clip without notes
 can be lit too: its print is one pass of what the plug-in plays from the
 clip's start (a longer or changing sequence repeats that pass), and
@@ -1371,11 +1394,14 @@ clips with a snowflake; with Seq held their pads light white.
 **Deep freeze.** Shift + B3 DEEP FREEZE on the PRINT sheet, or on a
 frozen track's Stage, freezes the whole track (every clip with notes,
 whatever is lit, and those without notes lit on the sheet; from Stage, or
-`melodee-freeze N deep` naming none, those frozen now, at Post FX) and then unloads the track's plug-in and the
-plug-ins on its chain, which saves their RAM as well as the CPU. They are
+`melodee-freeze N deep` naming none, those frozen now, at Post FX) and
+then unloads the track's plug-in and the plug-ins on its chain, which saves their RAM as well as the CPU. They are
 let go once the print plays and the engine has been quiet for a second
 (8 s at most). The pads play nothing and stay dark, MIDI keyboard notes
-and the arp too; a clip without a print is silent. The glyph is the
+and the arp too; a clip without a print is silent. One without notes that the
+track comes to play later, under a MIDI FX plug-in, is printed then. If that
+print fails, the clip stays silent and the others play on as before; it is
+tried again when the project is opened or the track frozen again. The glyph is the
 snowflake on a filled ice tile, on Stage, the MENU's header, the Seq sheet and
 the PRINT sheet; Stage shows DEEP FREEZE and PADS OFF. Seq held + Sample
 Record does not pick clips on a deep-frozen track. A plug-in a bus or
@@ -1985,8 +2011,8 @@ the file holds, to the bit.
   into the bank it was saved from; LOAD puts the banks picked in as Load Bank
   does, WHOLE KIT each into its own bank with the kit's other banks emptied
   (shell/project_kits.h `import_banks`), one undo; the pads play the bank loaded last.
-  On a kit with no pad filled neither sheet opens: the program or file loads as WHOLE KIT
-  (D10-B, `project_jobs.cpp` `kit_empty`).
+  On a kit with no pad filled the sheet opens on WHOLE KIT, and a program with one filled bank
+  loads without it (D10-B, issue 181; `project_jobs.cpp` `kit_empty`, `filled_banks`).
 - **A kit's send effects** (issue 109, `model/kit_effects.h`): Load Kit, LOAD KIT's banks and bank files
   bring the buses and submixes the loaded pads use (and the buses those submixes send to), without
   plug-ins. `kit_effects()` collects them, `place_kit_effects()` finds the same one in the project or a
@@ -2068,6 +2094,15 @@ the file holds, to the bit.
     with nothing there, just after the turn out of what follows the end;
     with neither (the whole file looping), a dip to nothing and back over
     that time. Off by default, so a loop already seamless stays as it was.
+    The Loop key goes Off, On, Ping-pong, Quantum (`LoopWay`). Ping-pong
+    (issue 167) is a loop twice as long whose second half is read back
+    (`Voice::fold`), each turn's frame once; on a long sample its stream
+    turns round at each end. Quantum holds the tail: the shell finds a loop
+    in the last sound before End on a library thread (`find_quantum`,
+    `pad_tails_tick`), and the engine plays those numbers live, its fade
+    made up and its seam crossfaded; the sample stays as it is. No tail, a
+    reversed pad and a cloud play once. Project files keep them in PPNG and
+    PQNT (kits BPNG, BQNT); older builds play a plain loop.
   - Filter (Off, Classic, LPF2/4, HPF2/4, BPF2/4) and Filt Env (up to seven
     octaves; Shift + K2 decay from).
   - Melodee's Follow (the kit keeps the project's tempo: Beats, Tones or
@@ -2234,9 +2269,11 @@ the file holds, to the bit.
   from C.
 - **Trim Sample** (Shift + Pad 13): the region as
   `Melodee/Samples/Edits/<NAME>-Trimmed.wav` in a new slot, the pad onto all of it;
-  one undo; then Stage's TRIM. **Save Sample** (Shift + Sample Select on a kit): at once,
-  `Melodee/Samples/<NAME>.wav` named after the pad's sample (a number added when taken),
-  as Trim Sample (D10-A; the stock profile keeps its Name sheet); the pad unchanged.
+  one undo; then Stage's TRIM. **Save Sample** (Shift + Sample Select on a kit; issue 203): the Name sheet, then
+  Flatten's render (velocity 127, the pad's settings and chain in it) into
+  `Melodee/Samples/<name>.wav` (a number added when taken); the pad and the project
+  unchanged, a frozen kit too. Over 2 minutes: the region copied as it is. The stock
+  profile's saves the region, on its own Name sheet.
 - **Input Config** (Shift + Sample; R8-A: on
   Record, below; the stock profile keeps the page, B2 on its Record): K1 source (Mic, Rear,
   Rear L, Rear R, Resample, USB, USB L, USB R, then **Track n** for each
@@ -2246,7 +2283,8 @@ the file holds, to the bit.
   **Post FX** (after its chain, level and pan, before mute: a muted track
   still records) or **Pre FX** (the engine alone). B1 monitor Off / Auto / On (its LED amber on Auto, green on On;
   the speaker goes quiet while the mic is monitored; a monitored track
-  leaves the mix and is heard through the input instead, so once), B2 Rec
+  leaves the mix and is heard through the input instead, so once; muted, or
+  with another track soloed, it is not heard there either), B2 Rec
   Input FX (Shift + B2 KNOB FX on Record, its LED lit while Knob FX is heard there; it turns Knob FX on; Record's
   B2 is FX, the input's effect chain, B1 RECORD back from it). The picture is the
   back panel: the sources as the sockets they are (mic, rear jacks, USB-C,
@@ -2284,6 +2322,51 @@ the file holds, to the bit.
   held. With a threshold, the first note starts the take. With rec length
   Free, the take ends on its own after a quiet stretch (Settings: Take auto
   end), cut 10 ms after the last sound; Push or Stop end it sooner.
+- **Record to notes** (Sample Record on a PLUGIN, KEYGROUP or MIDI track,
+  `note_take_track()`; not on Move or in the stock profile): Push arms a take
+  with Record's source, length and threshold, 60 s at most, kept in memory
+  (`TakeRecorder::note_slot`, read before the input's effects). A thread at
+  nice 19 (`shell/note_job.h`) finds its notes with `hear_notes()`
+  (`core/src/melodee/engine/audio_notes.h`: signal processing, no trained
+  model) and `lay_notes()` writes them into the clip in hand when it is empty,
+  else the next empty one: one undo, `Record notes`. Shift + B1 NOTES puts
+  SOUND, PLAY and BENDS on K1 to K3 (Shift + K3 the bend range); after a take
+  K1 is SENSITIVITY, and each turn writes the clip again from what it was
+  before the take, until the clip is edited, Record is left or another track
+  is selected. BENDS: Steps makes a note of each semitone held 80 ms; Bend
+  writes the clip's bend lane (`motion_bend`, on a MIDI track its own Bend),
+  a point every 10 ms at most, back at the centre before the next note. Audio
+  Recall on these tracks reads the last 60 s of the ring the same way.
+  With SOUND on Guitar or Piano the starts of the notes come from a trained
+  network (`shell/note_program.h`), `hear_notes()` giving them their ends,
+  velocity and bends. `melodee-notes` (`tools/notes/notes_engine.cpp`, ONNX
+  Runtime 1.20.1) and its library are copied from `autorun/melodee/notes/` to
+  `/run/melodee-notes` and run there under `SCHED_IDLE` on any core, with three
+  threads; `guitar.onnx` or `piano.onnx` is read from the card. It takes the
+  sound at 16 kHz in sections of 5 s that share a second with the next, and
+  prints `progress N`, `start SECONDS KEY STRENGTH` and `done`. On the MPC,
+  nothing playing: 28 s for a 30 s take, 52 s for 60 s (one core: 52 s for 30
+  s), 325 MB. It runs once for a take and network: PLAY (also turned while it
+  runs) and SENSITIVITY use its starts again, and so does Guitar or Piano after
+  another SOUND. A Piano has 88 keys (21 to 108; Guitar 28 to 96) and no bends.
+  Push calls it off. Without the program, with less than 350 MB free beyond
+  `memory_headroom`, or after an error or 60 s of silence from it,
+  `hear_notes()` finds the starts too and the notice says `basic` for `notes`.
+  `$MELODEE_NOTES_PROGRAM` and `$MELODEE_NOTES_WORK` name another program and
+  folder. Scores on GuitarSet's players 03 to 05 (a note right: its key, within
+  50 ms): chords F 0.89 (without the network 0.68), single lines in Mono 0.91
+  (0.84). Piano, 20 pieces of the Saarland Music Data in Poly: 0.96 (0.57 as
+  Other); its notes' ends are no better than without.
+- **LIVE** (Shift + B3 on Record, the same tracks; SOUND on Guitar or Bass):
+  the input plays the track one note at a time. The engine copies the input,
+  before its effects and in mono, to a ring (`EngineHost::live_tap`); a thread
+  (`shell/live_play.h`) finds the notes with `live::LiveNotes`
+  (`core/src/melodee/engine/live_notes.h`) and the MIDI thread plays them as
+  keys, so Seq Record, the arp and MIDI out work as for a pad. Leaving Record,
+  a take, Audio Recall, another track, a source that is a track or Resample, or
+  another SOUND ends it and its note. On recordings not used for tuning (a note
+  up to 150 ms late counts): guitar F 0.85, typically 28 ms after the marked
+  start; bass 0.86, 57 ms. Voice got 0.64 and is left out.
 - **Audio Recall** (Shift + Sample Record): the source always fills a
   ring of Settings' Recall length (25 s, 1, 2 or 4 min; a longer one is made
   by the service thread at the device's rate, `RecallRing::make()`, taken by
@@ -2659,6 +2742,17 @@ while following.
   name is asked next (`NameTarget::ProjectFolder`). It starts on the list's
   folder, or before the list was opened on the open project's. The list
   then shows the project saved.
+- **A taken name** (issue 183): SAVE AS asks (`Ask::ReplaceProject`,
+  `Context::save_named`). CANCEL goes back to the Name sheet, KEEP BOTH
+  numbers the name, REPLACE saves over the project. The save then copies every
+  sample whatever the time of the one there (`Request::replace`), so none of
+  the replaced project's plays in its place. A samples folder made by hand is
+  left alone, and the project names its samples where they are.
+- **STARRED and RECENT** (issue 182): rows at the top of the projects' own
+  folder and of the card's top (`ProjectEntry::list`), opened as the folders
+  `:starred` and `:recent`. Shift + B3 stars; a project joins RECENT in
+  `ProjectStore::remember`. The text files keep card paths from the card's
+  top (`shell/sample_lists.h`). Not with `stock_projects`.
 - **FIND** (issue 94; `shell/project_find.h`, `.cpp`): Shift + B2 on the list.
   The store reads the names and dates of every project on the drive in view
   (`ProjectStore::find_all`: five folders deep, 4000 at most, no file opened);
@@ -2724,9 +2818,10 @@ while following.
   opens, B1 back), each a short list (the wheel picks a row, K1 sets it
   through its values (its card), −/+ step it, B1 back to the doors; Sample
   rate, Audio buffer and Screen Mirror's rows wait until K1 has rested half a
-  second, shown in amber till then, so the device reopens once). **PADS**: pad response (soft,
-  medium, hard, full level), pad pressure on / off, Double Seq. **LIGHTS**:
-  Pad lights, Pad fade (60, 100, 150, 250 ms; 100 by default: how fast a
+  second, shown in amber till then, so the device reopens once). **PADS**: pad response (light,
+  soft, medium, hard, full level; light lifts gentle hits most, its
+  faintest tap at velocity 33), pad pressure on / off, Double Seq. **LIGHTS**:
+  Pad lights, Pad colours (Normal, Vivid), Pad fade (60, 100, 150, 250 ms; 100 by default: how fast a
   pad's flare fades after its sound stops or it is let go), Tap Tempo light
   (On, Off: its flash on the beat while playing).
   **KNOBS**: Knob / Knob FX / Fader takeover (Pickup, Scaled, Instant;
@@ -2806,8 +2901,12 @@ while following.
   guessed from the two before it (LetterWise; both tables in
   `shell/t9_data.h`, made by `tools/gen_t9.py`). Pads 3 and 1 walk the
   readings, next and before (in FIND, the projects found); a key held 0.5 s
-  is its digit, Delete held repeats, then takes whole words; pads 4 and 8
-  have no job. The open word, or the guessed letter, is underlined with its
+  is its digit, Delete held repeats, then takes whole words; pad 4
+  has no job. Pad 8 (T9) switches T9 off (`NameEntry::abc`; not in FIND): a
+  key tapped again within 0.8 s changes its character to the key's next one,
+  pad 3 ends that at once, else pads 1 and 3 move the cursor, and no word list
+  is read. The mode is kept for the next name, and in `name_abc=` once a name
+  is saved. The open word, or the guessed letter, is underlined with its
   place at the right. FIND matches by key (`find_in`), not by word. Its
   narrow keys show the letters alone; a
   thin gauge under the name shows how much of its room it takes; the wheel
@@ -3408,6 +3507,370 @@ it is moved, or from the old folder while it is still there (`card_plugin_path()
   plug-in on the MPC before loading it in Melodee (its README has
   measurements).
 
+## Schwung modules
+
+[Schwung](https://github.com/charlesvestal/schwung)'s sound generators,
+audio effects and MIDI effects, a device's own plug-in kind
+(`plugin/plugin_kinds.h`) beside VST3, LV2, CLAP and VST2. The module host
+(`schwung/`) is shared with melodee-move, which gives it the Move as its
+`schwung::Device`; `main()` gives it the MPC's (`schwung::use_mpc()`,
+`schwung/mpc_device.*`), in this repository's build alone. Design:
+[the spec](superpowers/specs/2026-12-16-schwung-modules-design.md). The
+user's side: [Schwung modules](guide/plug-ins.md#schwung-modules).
+
+- **In the pickers.** A `Schwung` folder at the top of `Melodee/Plugins`
+  while a module is installed, with `Synths`, `Audio FX` and `MIDI FX` for
+  each kind there is one of (`folders()` in `schwung/module_plugin.cpp`),
+  rows tagged SCHWUNG. Where Melodee installs modules itself
+  (`Device::on_card`: the MPC; its `PluginKind::more`) the folder is there
+  with none installed too, and ends with a Get more row (`PluginFile::more`,
+  the rack's `more_row()`), which opens GET MORE (below); with no card the
+  picker lists that row alone, saying "Needs a card". The Move has neither:
+  its own Schwung Manager installs. A MIDI effect is listed in the MIDI FX list by
+  itself and refused elsewhere (MIDI FX only, `insert_why()`). Synths and
+  audio effects open at 44.1 kHz, the rack converting as for Open MPC
+  (`fixed_rate`); MIDI effects at the device's rate (`midi_fx.*`:
+  `process_midi` a message, `tick` once a block). On the MPC sound
+  generators also get Melodee's Start, Stop and clock as MIDI
+  (`Device::sounds_clocked`; Breakbeat plays from it). A project keeps each
+  module's values, its preset, a synth's `state` and its pages' places.
+  Pages: above, "A plug-in's own screen", and `schwung/host.js`.
+- **The tab**, Get more on the page, with Schwung's side and Ellic Studio's
+  (below, "Ellic Studio's plug-in list") (`web/schwung_routes.*`,
+  `web/static/modules.*`): GET `/modules`, `/modules.js`, `/schwung/state`; POST `/schwung/refresh`,
+  `/schwung/install?id=`, `/schwung/remove?id=`, `/schwung/update-all`,
+  `/schwung/upload?name=` (the body a `.tar.gz` or `.tgz`, streamed onto
+  the card). A post answers 202 once queued, 400 an id or file name it
+  does not take, 409 the card away or the queue full, 413 an upload larger
+  than a module may be (1 GB), 507 no room on the card; each needs
+  X-Melodee. Without a manager (melodee-move) every one is 404 and no menu
+  has the tab (`bundled_reply()`).
+- **GET MORE** (`pages/modules_page.cpp`, `shell/module_jobs.cpp`,
+  `shell/module_list.*`, PageId::Modules): the manager on the MPC's own
+  screen, opened from the picker's Get more row for the picker's slot:
+  synths for an instrument, audio effects for an effect slot, MIDI effects
+  for a MIDI FX slot, in the catalog's order, installed ones included, then
+  those no slot here takes (Move only, kinds Melodee does not host). It
+  reads `Manager::state()`, a typed `ManagerState` (`schwung/manager_state.h`)
+  that `state_json()` is rendered from, so the screen and the page say the
+  same facts: every 250 ms on the MIDI thread while the page is open, a job
+  runs or a LOAD waits (`Context::modules_tick()`), the manager's lock held
+  only while it copies. Its words are the tab's (`module_list.cpp`: the
+  step and the bytes while downloading, "Installing" where the size is not
+  known; Queued, Removing next; Update, Install again, Installed, Move only,
+  Can't run here; the why lines, needs, Python and its sizes). B3 queues
+  `install()` (UPDATE, INSTALL AGAIN as the tab offers them) or, once
+  installed, LOAD: the rack lists the module's kind folder on its own
+  thread (`browse()`), and the row named by the module's folder is chosen
+  as Push in the picker would (`choose_plugin()`), into the slot the picker
+  was opened for. B2 asks (Ask::RemoveModule) and queues `remove()`;
+  refused, with a notice, while `needed_by` names an installed module. A
+  job's end is a notice, and the header's job pill says it on other pages.
+  Offline (`network` "offline" and no live catalog) the card's copy is
+  listed with its age; INSTALL shows the tab's steps to share the
+  computer's internet, TRY AGAIN refreshes; with no catalog the same steps
+  stand in for the list. Nothing there waits for the network or the card:
+  jobs are the manager's, listing the rack's.
+- **The manager** (`schwung/manager.*`), started where modules live on a
+  card (`Device::on_card`): its own thread, one job at a time; the page
+  and GET MORE only queue and read `state()` / `state_json()`. `module-catalog.json`
+  (raw.githubusercontent.com) and `release-metadata.json` (Schwung's
+  catalog site) are kept 5 minutes, the last good copy in
+  `Melodee/Schwung/manager-cache/` with its age; lists take 15 s and 8 MB
+  at the most, an archive ends after 30 s with nothing coming or 30
+  minutes in all. Install takes what `requires_modules` names first, the
+  module's `release.json` on its default branch, else
+  `releases/latest/download/<asset>`; stable releases only. `catalog.cpp`
+  decides what is offered: `sound_generator`, `audio_fx` and `midi_fx`;
+  `tool` and `overtake` are Move only; `min_host_version` is compared with
+  1.10.0, the Schwung whose code Melodee carries; `not_working` lists
+  modules found not to work on the MPC, with the reason the tab shows:
+  structor (it crashes Melodee), streamrtsp (its phone must be on the
+  device's own network) and airplay (it needs the Move's AirPlay helper and
+  Avahi, which the MPC lacks). `tools/schwung_check.py` runs the catalog's
+  modules in the build image. An upload goes to `manager-cache/upload-<n>.tar.gz` and installs
+  alone, without what it needs. A module's settings (its
+  `settings-schema.json`'s password items: keys, tokens) are typed on the
+  tab and written by a job of their own into its `secrets/<key>.txt` (mode
+  0600 where modes are kept), as Schwung Manager does; the state says
+  whether one is kept, never what. A module reads them as it starts, so a
+  key saved is used from its next load; its RAM copy's `secrets` is a link
+  to the card's folder, there or not.
+- **A Python of its own** (`schwung/python.*`). Webstream (`needs_python()`)
+  runs Python for every search and every play; the MPC has none. Its
+  install fetches python-build-standalone's cpython 3.13.18 (release
+  20261215, aarch64-unknown-linux-gnu, install_only_stripped, 27,388,148
+  bytes, SHA-256 pinned in `python.cpp`) from GitHub through the same
+  client and limits, no more than its pinned length, after the module, as
+  one job with one progress. It is copied into RAM through one open, its
+  length and sum checked on that copy, which is what is unpacked; a wrong
+  one is refused. Refused before that where 160 MB (`python_in_ram`) and
+  the 300 MB kept free are not there (`fits_in_memory()`, as for a
+  module's copy). An upload of the module fetches it too. The
+  installer's hook (`install_archive()`'s `add`) puts it into the
+  unpacked module before the swap, so module and Python come in together
+  or not at all, and go out together. In RAM (`$MELODEE_SCHWUNG_RUN`,
+  `python-<pid>-<n>`, removed after), the release is unpacked without
+  tests, tkinter, idlelib, turtledemo, ensurepip, pip, headers and
+  libpython, and its own python3.13 (posix_spawn, SCHED_IDLE, `-I -S -B`,
+  RLIMIT_AS 512 MB and RLIMIT_FSIZE 128 MB, PR_SET_PDEATHSIG; a
+  `python-*` left by a crash is cleared with `stage` at the next start)
+  precompiles the standard library into `lib/python313.zip` (unchecked
+  hash .pyc, stored) and the module's `bin/yt-dlp` zipapp (refused over
+  20,000 files or 64 MB, as its zip declares them, before any is read;
+  0.5.1's holds 11 MB) into a new one
+  whose start line is `#!/bin/sh` and `exec "${0%/*}/python3"` (0.5.1's
+  says `#!/usr/bin/env python3`, which would find the system's). A
+  `sitecustomize.py` in the zip spaces the lines the daemon writes to the
+  plug-in 4 ms apart (0.5.1's reader takes one line per read). On the card:
+  `bin/python3`, `lib/python313.zip`, `lib/python3.13/lib-dynload/` (60
+  shared objects) and `lib/python.melodee`, written last, which
+  `has_python()` reads; about 41 MB with yt-dlp's precompiled copy. The
+  card is noexec: `mpc_device.cpp` stages python3, the shared objects and
+  yt-dlp to RAM with the module's other programs, and the module's own
+  `PATH` (its `bin` first) finds that python3. In the build image the
+  whole Python step takes about 2 s; yt-dlp starts in 90 ms against 355 ms
+  as shipped. A Webstream without its Python (an earlier Melodee's) loads
+  as before and its row offers **Install again**. Fetched, not shipped:
+  nothing of it is in Melodee's build or packages (`THIRD_PARTY.md`).
+- **The installer** (`schwung/installer.*`, `archive.*`): a new version is
+  unpacked beside the old one (`modules/.installing`), checked and swapped
+  in whole, keeping `config.json`, `secrets/` and every file the new
+  version does not ship; markers and a carry list make each step one a
+  pulled card or a power cut can stop at, and what is in doubt is held in
+  `.installing/held/<id>`, never deleted. An archive with a path or a link
+  outside its folder, or a device file, is refused; links become copies
+  (exFAT holds none), and a name the card cannot hold refuses the install
+  with the name, the old version untouched.
+- **The view** (`schwung/private_view.*`). Modules name
+  `/data/UserData/schwung` and folders beside it in their code. Nothing of
+  `/data` is used for them: as a module's libraries, programs and scripts
+  are copied into RAM, and as its pages are read, each `/data/UserData` in
+  them is made `/run/melodee-d` (the same length, so nothing else moves;
+  `alias_user_data()`), a link to a folder in RAM
+  (`/run/melodee-schwung/view`). What still names `/data/UserData` (a path
+  put together as a module runs) is refused in Melodee's process with
+  EACCES and said in the log (`schwung/data_guard.*`: Melodee's own
+  `open`, `fopen`, `mkdir` ... exported before the C library's). A mount
+  namespace of Melodee's own, made in `main()`, serves the modules' name
+  servers alone. In the view `schwung/` (RAM) holds links:
+  `shared/`, `shadow/` and `host/` to Schwung's screen code (carried in the
+  binary, `tools/schwung_pack.py`, unpacked into
+  `/run/melodee-schwung/root` when first wanted); `modules`, `presets`, the
+  data folders and files modules write by name (`cache`, `config`,
+  `surge-config`, `forge_kits.dat` ...: `wanted[]`) and every other entry to
+  the card's `Melodee/Schwung`. Beside it `UserLibrary`, `pianoteq`,
+  `war_bells_presets` and every other entry of the card's
+  `Melodee/Schwung/UserData` are links there; `breakbeat-samples` is a
+  folder in RAM of links (Breakbeat makes links, exFAT holds none);
+  `move-anything` is a link to `schwung`. What a module makes under a new
+  name is in RAM, gone at the next start. The view holds
+  no reference to the card, so lending it lets go as before; the manager
+  lets go first (`release_card()`, up to 10 s).
+- **Running from RAM.** The card is `noexec`: as a module loads, its ELF
+  files and scripts are copied into `/run/melodee-schwung/stage/<n>` and
+  the rest linked to the card. Refused with "Not enough memory for it"
+  where MemAvailable is less than the copy and 300 MB
+  (`memory_reserve`), or `/run` less than the copy and 16 MB. Radio
+  Garden takes about 133 MB, Webstream about 390 MB. A module with
+  programs of its own, or libraries it opens itself, is told its RAM copy
+  as its folder. SIGPIPE is ignored from the first copy on, so a module
+  writing to a program that has gone gets EPIPE.
+- **The internet** (`net/usb_lease.*`). The MPC's `usb0` is
+  192.168.155.1/28 with a DHCP server and no router. A computer that
+  shares its internet answers DHCP in a range of its own (macOS
+  192.168.2.1, Windows 192.168.137.1, Linux 10.42.0.1). Every 30 s while
+  no one answers ARP in the MPC's own range, at once when the cable comes
+  up or the tab asks (`need()`, Try again), BusyBox `udhcpc` asks for a
+  lease: a second address on `usb0` (label `usb0:melodee`) and a default
+  route (metric 2048, protocol 77), for this run only, taken away when
+  the lease ends or Melodee stops; 192.168.155.1 and its DHCP server stay.
+  The lease's router is looked at every 10 s while it is held, and 5 s
+  after the start of a look it did not answer; three looks unanswered end
+  the lease, about 13 s after the first and 23 s after the computer went
+  at the most. melodee.local answers each computer with the address in
+  its own range (`web/mdns.cpp` `address_for()`).
+- **A USB Ethernet adapter** (`net/adapter.*`), while the port is a USB
+  host. The firmware's connman configures it; Melodee reads its state every
+  2 s (`find_adapter()`: an Ethernet interface under a USB device, never the
+  gadget's). Online, the manager fetches with no lease. SYSTEM's NETWORK row
+  and the NETWORK page (PageId::Network) show it.
+- **An iPhone's internet** (`net/iphone_tether.*`), while the port is a USB
+  host and an Apple phone (05ac:12xx) is on it. The kernel has no driver for
+  its tethering, so two programs do the work: `usbmuxd` (libimobiledevice's)
+  pairs with the phone, and `iphone-link` (`tools/iphone/iphone_link.cpp`)
+  joins its tethering interface to a TAP interface, `iphone0`, which connman
+  configures. From there it is an adapter like the other
+  (`find_adapter()`), with the same rules for the PIN, melodee.local and
+  Screen Mirror; with both as far, the Ethernet adapter comes first.
+  - The programs are in the card folder's `iphone/`
+    (`autorun/melodee/iphone/`), or beside the app in RAM after `device.py
+    start`, and are run from copies in `/run/melodee-iphone` (0700). Without
+    them an iPhone is ignored.
+  - `IphoneTether`'s own thread starts both when a phone comes, and ends them
+    when it leaves, the port turns back or Melodee ends (a crash too:
+    PR_SET_PDEATHSIG). One that fails is started again after 5 s, then 10,
+    up to a minute.
+  - `iphone-link` writes its state to a pipe, a word a line
+    (`net/phone_state.h`): starting, trust, hotspot-off, connecting, online.
+    Paired means that the phone sent something on the tethering interface
+    (what Linux's ipheth goes by), or that usbmuxd holds a pairing record for
+    it; a record with 5 s of silence counts as waiting for Trust.
+  - Pairing records hold keys. usbmuxd uses them in RAM
+    (`/run/melodee-iphone/lockdown`, 0700); Melodee reads them from
+    `Melodee/iPhone` on the card when a phone comes, and writes new or
+    changed ones back when the phone is paired and when it leaves. Nothing is
+    on internal storage: without a card's own mount nothing is written, and
+    the phone asks for Trust again. Versions 1.0.0 to 1.0.3 kept them in
+    `/data/melodee-iphone`, which this one neither reads nor removes.
+    usbmuxd's output goes to `/dev/null`, since it names the phone's serial;
+    Melodee's log has the state words only. Delete `Melodee/iPhone` to forget
+    every phone.
+  - A prototype of both programs was tried on firmware 1.3 with iOS 27.
+    Firmware 1.4 has not been tried.
+- **A computer left with no address** (`UsbLease::relink()`). A Mac that
+  stops sharing can keep no address on the cable: IPConfiguration still
+  holds the lease it had from the MPC's server before sharing began and
+  asks again only when the interface's link changes, as on a replug. So
+  the first look after a lease ended for its router (its silence, or the
+  look `need()` asked for), where no one answers ARP in 192.168.155.0/28
+  either, takes `usb0` down for 5 s and up again, once (never while a
+  lease is held or someone answers in the range, not again until another
+  lease has ended so, and never for a NAK, a lease udhcpc could not keep,
+  the cable or `stop()`). f_ncm tells the computer
+  "disconnected" and "connected" on that (`ncm_close()`/`ncm_open()`); the
+  USB audio, MIDI and card functions are untouched. systemd-networkd (255)
+  manages `usb0` with `ActivationPolicy=always-up`
+  (`/usr/lib/systemd/network/50-usb-gadget.network`) and raises a link
+  taken down at once, so it is told to leave the link alone first: the
+  .network its answer names (`networkctl --json=short status usb0`) gets a
+  drop-in of Melodee's,
+  `/run/systemd/network/<its name>.d/melodee-relink.conf` with
+  `[Link] ActivationPolicy=manual` (folder 0755, file 0644; a folder that
+  was there stays, others' drop-ins are not touched), `networkctl reload`,
+  and its answer is read until it says `manual`, 2 s at the most
+  (`LeaseSetup::policy_ms`); else that is logged once and the link left
+  alone. Once the link is up again the drop-in goes (its folder too where
+  made for it and empty) and networkd is reloaded; a refused reload is
+  tried again every 2 s. With no networkctl, no networkd answering, or a
+  policy of `manual` already, the link goes down and up with nothing
+  written. The kernel keeps 192.168.155.1/28 while the link is down;
+  networkd sees the carrier go and come as on a replug (its DHCP server
+  with it), ksmbd's socket on `usb0` goes and comes, and the mDNS responder
+  joins its group again. `/run/melodee-net/down` names the link and the
+  drop-in while they are to be undone: `stop()` undoes them first. Before
+  networkd is told, a guard starts, `/bin/sh` as `melodee-relink` in a
+  session of its own, with nothing of Melodee's open and no
+  PR_SET_PDEATHSIG: it sleeps 8 s (6 s with no networkd to tell), then
+  runs `ip link set usb0 up`, removes the drop-in and runs `networkctl
+  reload`, at once on SIGTERM (systemd stopping the unit when Melodee's
+  process ends), and Melodee kills it once all that is done. Both killed,
+  the next start does it. Logged as "the link goes down for 5 s and up
+  again" once the down took and held; a down that fails is logged as such,
+  and a link something else turns on again as that, with no pause. Within
+  about 34 s of sharing turned off, 26 s on average (half of the 10 s, 13 s
+  of looks, 1 s of ARP, networkd told, 5 s down, about 2 s of DHCP);
+  measured on the MPC with a Mac and the drop-in put there by hand: 26 s.
+  Unplugging the cable is the fallback.
+- **Who the page answers** (`WebApp::only_from()`, `UsbLease::may_ask()`):
+  loopback, the lease's router, and in 192.168.155.0/28 anyone while no
+  lease is held, only the router's hardware address while one is; others
+  get 403 ("Only the computer joined to the MPC by its cable"). File
+  sharing (SMB) and Screen Mirror's stream (port 8090) are the base's and
+  answer anyone on the network the computer shares to; a device that
+  forges the computer's addresses is not told apart. A Mac that shares has
+  no address in 192.168.155.0/28, so 192.168.155.1 does not answer it, and
+  firmware 1.3's SSH (listening there alone) cannot be reached:
+  `device.py` needs sharing off. Turned off, macOS can be left with no
+  working address on the cable (A computer left with no address, above).
+- **Names and HTTPS** (`net/https.*`). Fetches go through the MPC's own
+  `libcurl.so.4`, opened at run time (none: each fetch fails with
+  NoLibrary), https only, certificates always checked against the
+  system's CA bundle; a refusal before 2026 says the clock is wrong. The
+  MPC's `/etc/resolv.conf` names connman's resolver on localhost, which
+  knows nothing of `usb0`: libcurl is told the lease's name servers
+  (CURLOPT_DNS_SERVERS), and in Melodee's namespace alone a file naming
+  them (`/run/melodee-schwung/resolv.conf`) is shown in place of the one
+  `/etc/resolv.conf` leads to, for the programs modules start
+  (`give_name_servers()`).
+- **Tests' settings.** `$MELODEE_SCHWUNG_CATALOG`, `_METADATA`, `_RAW` and
+  `_GITHUB` name other sources, `$MELODEE_NET_PLAIN` the plain-http origins
+  allowed, `$MELODEE_NET_CA` a CA bundle, `$MELODEE_CURL` the library;
+  `$MELODEE_SCHWUNG_RUN` stands in for `/run/melodee-schwung`,
+  `$MELODEE_SCHWUNG_MEMINFO` for `/proc/meminfo`, and
+  `$MELODEE_SCHWUNG_CUT=<step>` ends an install at a step, as a pulled card
+  would.
+- **Not covered.** As for every plug-in, a module's values take no undo
+  and no Motion. Schwung's My Presets names a preset on Schwung's own
+  keyboard (encoder, push, B1 cancels), not Melodee's naming screen.
+  Webstream's own Python is not yet tried on the MPC (only in the build
+  image, through `tools/schwung_check.py`).
+- **On the MPC** (2026-12-17): a four-note chord takes about 80 % of the
+  audio time in Helm, 60 % in Vial, 37 % in Surge XT. A module removed
+  while a project uses it plays on until the project is closed; opened
+  again, its slot stays, silent (NOT INSTALLED), and comes back with its
+  state once the module is installed and the project opened again.
+  Installing, reinstalling and removing modules while the song plays does
+  not disturb it.
+
+## Ellic Studio's plug-in list
+
+Plug-ins for the MPC found, installed, updated and removed by Melodee itself
+(`store/`), beside Schwung's modules and on the same pages. Design:
+[the spec](superpowers/specs/2026-12-17-ellic-plugin-list-design.md). The
+user's side: [Get more plug-ins](guide/plug-ins.md#get-more-plug-ins).
+
+- **The list** (`store/list.*`):
+  `https://ellicstudio.com/releases/list/plugins.json`, its Ed25519 signature
+  beside it as `plugins.json.sig`, made with Melodee's release key. It is
+  used only where the signature verifies under the public key in the binary
+  (the MPC's `openssl`, as for a release) and its `serial` is not lower than
+  the held one's, so an old list cannot come back. An entry names a zip on
+  GitHub with its size and SHA-256, the plug-in's folder, its main library's
+  SHA-256 (how an installed copy is known to be that version), the folders an
+  update keeps, and its companion panel.
+- **The store** (`store/store.*`): its own thread, one job at a time,
+  started where plug-ins live on a card (`Device::on_card`: the MPC). Its
+  calls and its state's shape are `schwung::Manager`'s
+  (`schwung/manager_state.h`), so GET MORE and the page read both. The list
+  is kept 5 minutes, the last good copy on the card.
+- **On the card** (`store/plugin_installer.*`). The list and downloads are in
+  `Melodee/Cache/plugin-list/`. A plug-in is unpacked in
+  `Melodee/Plugins/.melodee-store/` and renamed into place; a change cut by a
+  pulled card is finished or undone when the card is back. `.melodee-files`
+  in the plug-in's folder names the files the install put there: an update
+  and a removal leave the others. Once an install has unpacked, the plug-in's
+  folder is looked at again with the folders' lock held: anything written,
+  added or gone there since is a refusal, nothing changed. A copy without
+  that record (copied by hand) is removed whole but for the list's `keep`
+  folders, and the question before it says so (`takes_all`). The yes carries what the question said: where that
+  was that added files stay, and the copy there has no record by then, the
+  store refuses. Update all leaves copies without a record out; each has its
+  own UPDATE. Panels go to `Melodee/Plugin Screens/`.
+- **On the MPC.** The Plugins list ends with a Get more row for an instrument
+  or an effect slot, none for MIDI FX; it opens GET MORE
+  (`pages/modules_page.cpp`) on this list (`UiState::modules_source`), the
+  GreasyCratez effects in a folder of their own.
+- **The page's routes** (`web/schwung_routes.*`, `store_request()`): GET
+  `/store/state`; POST `/store/refresh`, `/store/install?id=`,
+  `/store/remove?id=`, `/store/update-all`. A removal whose question said
+  that added files go too says `&takes_all=1`. They are answered by the code
+  that answers `/schwung/`, with the same codes, behind the same checks (who
+  may ask, the PIN, the host, X-Melodee on posts). There is no upload and no
+  setting. The state has two fields Schwung's has not, `takes_all` and
+  `size`, and no `host_version`; `subcategory` is the list's group. Without a
+  store every one is 404.
+- **Tests' settings.** `$MELODEE_STORE_LIST` names another list (its
+  signature at the same address with `.sig`), `$MELODEE_STORE_GITHUB` stands
+  in for `https://github.com`, `$MELODEE_OPENSSL` names the openssl, and
+  `$MELODEE_STORE_CUT=<step>` ends an install at a step, as a pulled card
+  would. `$MELODEE_NET_PLAIN`, `$MELODEE_NET_CA` and `$MELODEE_CURL` are as
+  for Schwung's manager.
+- **Check.** `melodee --melodee-store WORK LISTS SERVED KEY`
+  (`store_check.cpp`, run by `tests/test_store.py`) goes through GET MORE on
+  a real shell against stand-in servers: install, LOAD, update, a missing
+  panel, remove, the card pulled, offline.
+
 ## Files on the card
 
 - `Melodee/Projects/**.mldp`: tagged sections, so older files stay
@@ -3428,9 +3891,24 @@ it is moved, or from the old folder while it is still there (`card_plugin_path()
   and the rest of the project plays. Saving the project from that build
   writes it without those pads; to keep them, do not save it there.
 - `Melodee/Sounds/<name>.mlds`: a sound's values and mod routes.
-- `Melodee/Plugins/`: plug-ins, read only (above, "Plug-ins").
+- `Melodee/Plugins/`: plug-ins (above, "Plug-ins"). Written by the zips'
+  installer and the store alone: `.melodee-store/` there is the store's work
+  folder, `.melodee-files` in a plug-in's folder its record of the files it
+  put there (above, "Ellic Studio's plug-in list").
+- `Melodee/Cache/plugin-list/`: the last good plug-in list with its
+  signature (`plugins.json`, `plugins.json.sig`), a zip while it comes
+  (`download.zip`) and the companion panels' zip (`panels.zip`). May be
+  deleted.
 - `Melodee/Plugin Data/`: the plug-ins' home: their presets and settings
   (above, "Plug-ins").
+- `Melodee/Schwung/`: Schwung's folder as modules see it through the view
+  (above, "Schwung modules"): `modules/<sound_generators|audio_fx|midi_fx>/<id>/`
+  as Schwung lays them out, `presets/<id>/` (My Presets), the data folders
+  and files modules write by name (`config`, `cache`, `module_data` ...),
+  `UserData/` for what modules keep beside Schwung's folder
+  (`UserLibrary`, `pianoteq` ...), and `manager-cache/`: the last good
+  catalog and release metadata, and an archive while it comes. Made when
+  a module is first installed or loaded; never on internal storage.
 - `Melodee/settings`: Melodee's settings, MIDI Config, Input Config, the
   favourites, the project to open at start (`start=`) and the one last
   opened or saved (`last=`), opened at start when none is set. Written
@@ -3688,7 +4166,8 @@ Melodee stops the stock web server
 (`az0x-webserver`, Akai's updater) as the page starts and takes port 80; the
 base's `restore-stock.sh` starts it again whenever Melodee stops, a crash
 too. If port 80 is still held, the page is on port 8080.
-It has four tabs: **Device**, **Files**, **Quickstart** and **Manual**.
+It has five tabs: **Device**, **Files**, **Get more** (above, "Schwung
+modules" and "Ellic Studio's plug-in list"), **Quickstart** and **Manual**.
 **Files** (`web/card_files.*`) lists the card's folders (hidden files and
 System Volume Information left out), plays audio files in the browser,
 downloads any file, uploads files by button or drop into the folder open
@@ -3698,7 +4177,7 @@ folders and deletes files or folders after the browser asks. `autorun/` and
 (their real place, so a link or another case does not reach them either);
 the card's top and `Melodee/` cannot be deleted. Paths are checked to stay on the card (no `..`, no hidden parts,
 links followed). A change makes the sample browser and the project list look
-again. The last two
+again. **Quickstart** and **Manual**
 are this repository's `QUICKSTART.md`, `GUIDE.md` and `guide/*.md` with
 their images, turned into pages by `tools/web_bundle.py` at build time and
 carried in the binary (`web/web_bundle.*`, about 5 MB); they read the same
@@ -3721,6 +4200,16 @@ of zip:
   removes that entry from `Melodee/Plugins` (`POST /plugin/delete?file=`,
   one name straight in the folder), the header shows **Plug-in removed** and
   an open picker lists without it.
+
+While the port is a USB host or an adapter is online, every device but the
+MPC itself gives a PIN first (`net/page_access.*`, `web_app.h`
+`asker_for()`): six random digits, shown on the NETWORK page, in memory only
+and another at each start. `POST /pin` answers with a session cookie; five
+wrong ones close it for a minute; NEW PIN ends every session. Screen
+Mirror's stream asks the same rule (base `set_mirror_access()`), again each
+second while it is open. File sharing stays on the USB-C cable's
+network, and so does SSH on firmware 1.3 (not tried on 1.4, whose kernel
+leaves `usb0` there while the port is a host).
 
 Uploads need the card on the MPC (not mounted on a computer). The server
 (`web/web_server.*`) serves one request at a time and refuses a Host that is

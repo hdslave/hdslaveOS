@@ -31,7 +31,7 @@ def stage(output):
     (output / "stems").mkdir(parents=True)
     for name in ("melodee", "melodee.release", "stems/melodee-stems", "stems/spleeter-4stems.f16"):
         shutil.copy2(build / name, output / name)
-    for name in ("melodee-preview", "stems/licenses"):
+    for name in ("melodee-preview", "stems/licenses", "notes", "iphone"):
         shutil.copytree(build / name, output / name)
     for name, data in dependency_licenses().items():
         target = output / "release-licenses" / name
@@ -41,7 +41,9 @@ def stage(output):
 
 def publish(staged):
     build = ROOT / "build"
-    for name in ("melodee", "melodee.release", "stems/melodee-stems", "stems/spleeter-4stems.f16"):
+    for name in ("melodee", "melodee.release", "stems/melodee-stems", "stems/spleeter-4stems.f16",
+                 "notes/melodee-notes", "notes/libonnxruntime.so.1", "notes/guitar.onnx", "notes/piano.onnx",
+                 "iphone/usbmuxd", "iphone/iphone-link"):
         if not (staged / name).is_file():
             raise RuntimeError(f"Build export is missing {name}")
     # Publish complete files atomically and keep concurrent exports from interleaving.

@@ -85,6 +85,50 @@ build/gen/web_bundle.bin: $(WEB_INPUTS)
 	python3 tools/web_bundle.py $@
 build/obj/melodee/web/web_bundle.o: build/gen/web_bundle.bin
 
+# Schwung's modules (src/melodee/schwung/): QuickJS runs Schwung's own screen code for a module's pages, built as its
+# own Makefile builds it, with its std and os modules (build/deps/quickjs, src/melodee/dependencies.py). NDEBUG: a page
+# script's object left over when its runtime is freed is a leak, never an abort of the whole program. A module looks
+# for schwung_move_info in the process, so it is exported; base.mk's link takes no LDFLAGS, so the flag goes with the
+# libraries. The pages' seam (host.js) is carried in the binary (.incbin from the repository's root).
+QUICKJS := build/deps/quickjs
+QUICKJS_C := $(addprefix $(QUICKJS)/,quickjs.c dtoa.c libregexp.c libunicode.c cutils.c quickjs-libc.c)
+QUICKJS_CFLAGS := -O2 -funsigned-char -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION=\"2025-04-26\" -DNDEBUG -w
+QUICKJS_OBJECTS := $(patsubst $(QUICKJS)/%.c,build/obj/quickjs/%.o,$(QUICKJS_C))
+OBJECTS += $(QUICKJS_OBJECTS)
+$(TARGET): $(QUICKJS_OBJECTS)
+build/obj/quickjs/%.o: $(QUICKJS)/%.c
+	@mkdir -p $(@D)
+	$(CC) $(QUICKJS_CFLAGS) -MMD -MP -c $< -o $@
+-include $(QUICKJS_OBJECTS:.o=.d)
+build/obj/melodee/schwung/%.o: CPPFLAGS += -isystem $(QUICKJS)
+build/obj/melodee/schwung/schwung_pages.o: src/melodee/schwung/host.js
+LDLIBS += -Wl,--export-dynamic-symbol=schwung_move_info
+# A module's fork() (src/melodee/schwung/module_fork.h): Melodee's, which a module's library finds before the C
+# library's (shared until the child execs, for a library whose code was read; else the C library's); QuickJS's
+# os.exec() its own, its child's setuid() and setgid() the kernel's.
+LDLIBS += -Wl,--defsym=fork=melodee_module_fork -Wl,--export-dynamic-symbol=fork
+# The C library's calls that open, make, remove, rename or link by a path: Melodee's own (src/melodee/schwung/
+# data_guard.h), exported so a module's library finds them first; on the MPC they refuse /data/UserData.
+GUARDED_CALLS := open open64 __open_2 __open64_2 openat openat64 __openat_2 __openat64_2 creat creat64 fopen fopen64 \
+	freopen freopen64 opendir mkdir mkdirat rmdir unlink unlinkat rename renameat renameat2 symlink symlinkat link linkat \
+	truncate chdir
+LDLIBS += $(foreach guarded,$(GUARDED_CALLS),-Wl,--export-dynamic-symbol=$(guarded))
+build/obj/quickjs/quickjs-libc.o: QUICKJS_CFLAGS += -Dfork=melodee_page_fork -Dsetuid=melodee_child_setuid -Dsetgid=melodee_child_setgid
+build/obj/quickjs/quickjs-libc.o: Makefile
+# On the MPC that screen code (shared/, shadow/, host/) and its licence come in the binary, packed as the plug-in support
+# pack is (tools/schwung_pack.py) and unpacked into RAM when a module first wants it (src/melodee/schwung/mpc_device.cpp).
+# Melodee's own main() alone uses it: an app built here with APP_DIR, and melodee-move, leave it out (its symbols null).
+ifndef APP_DIR
+SCHWUNG_PACK_OBJECT := build/obj/schwung_pack.o
+OBJECTS += $(SCHWUNG_PACK_OBJECT)
+$(TARGET): $(SCHWUNG_PACK_OBJECT)
+endif
+build/schwung.pack: tools/schwung_pack.py build/deps/schwung/MELODEE_REVISION
+	python3 tools/schwung_pack.py build/deps/schwung $@
+build/obj/schwung_pack.o: src/melodee/schwung/schwung_pack.S build/schwung.pack
+	@mkdir -p build/obj
+	$(CC) -c $< -o $@
+
 # The MPC 3 export's template (the core's tools/mpc3_template.py), carried in the binary.
 build/obj/melodee/shell/mpc3_export.o: $(CORE_TEMPLATE)
 build/obj/melodee/shell/mpc3_export.o: CXXFLAGS += $(CORE_ASFLAGS)
@@ -156,3 +200,21 @@ build/test-transport-freeze: tests/transport_freeze.cpp $(OBJECTS)
 # Song audio completion and Pad Flatten through the whole shell.
 build/test-recording-jobs: tests/recording_jobs.cpp $(OBJECTS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wall -Wextra -Werror $< $(filter-out build/obj/main.o,$(OBJECTS)) $(LDLIBS) -o $@
+
+# Record to notes on GUITAR and PIANO (src/melodee/shell/note_program.h): the program that runs the note networks, its runtime
+# and the networks, files of their own in the release too (tools/notes/build.py).
+NOTES := build/notes/melodee-notes
+.PHONY: notes
+notes: $(NOTES)
+$(NOTES): tools/notes/build.py tools/notes/notes_engine.cpp $(CORE)/src/melodee/engine/note_sections.cpp $(CORE)/src/melodee/engine/note_sections.h \
+        $(CORE)/src/melodee/engine/audio_notes.h $(CORE)/src/melodee/engine/sound_rate.h $(CORE)/src/melodee/engine/fft.h build/deps/notes-model/guitar.onnx build/deps/notes-model/piano.onnx
+	python3 tools/notes/build.py build/notes
+
+# An iPhone's internet (src/melodee/net/iphone_tether.h): usbmuxd and the link program, files of their own in the release
+# too (tools/iphone/build.py), from build/deps/iphone.
+IPHONE := build/iphone/iphone-link
+.PHONY: iphone
+iphone: $(IPHONE)
+$(IPHONE): tools/iphone/build.py tools/iphone/iphone_link.cpp tools/iphone/libusb/config.h src/melodee/net/phone_frames.h \
+        src/melodee/net/phone_state.h src/melodee/dependencies.py
+	python3 tools/iphone/build.py build/iphone

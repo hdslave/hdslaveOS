@@ -19,11 +19,16 @@
 #include "melodee/shell/auto_sample.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/capture_ring.h"
+#include "melodee/shell/chain_notes.h"
 #include "melodee/shell/history.h"
+#include "melodee/shell/live_play.h"
+#include "melodee/shell/note_job.h"
+#include "melodee/shell/note_picture.h"
 #include "melodee/shell/note_preview.h"
 #include "melodee/shell/notice.h"
 #include "melodee/shell/page_stack.h"
 #include "melodee/shell/progression_tree.h"
+#include "melodee/shell/save_end.h"
 #include "melodee/shell/song_range.h"
 #include "melodee/shell/undo_scope.h"
 #include "melodee/shell/ui_state.h"
@@ -42,6 +47,13 @@
 // What a page's controls may do, on the MIDI thread: change the project and
 // the UI state, and send the matching Commands to the audio thread. Each
 // method keeps the model and the audio mirror in step.
+namespace schwung {
+class Manager;
+struct ManagerState;
+struct ModuleState;
+} // namespace schwung
+namespace store { class Store; }
+
 namespace melodee {
 
 class EngineHost;
@@ -60,6 +72,24 @@ struct CardLink;
 class UpdateLink;
 struct LoadedSample;
 class FindMoved;
+
+// A way out of the open project waiting for its save (task 8F, shell/ask.h leave_saved()): the question it asks where
+// leaving would lose the changes (its kind; None: nothing held), whether it asks it first, what it opens and the Set
+// Overview's way, or the lesson it starts.
+struct HeldLeave {
+    // A question's yes (the changes' fate said already); asked first where the changes would go (LOAD, the Set
+    // Overview's ways out); asked first whatever is so (NEW, whose question also says what happens to them).
+    enum class Asks : uint8_t { No, IfLost, Always };
+    UiState::Ask kind = UiState::Ask::None;
+    Asks asks = Asks::No;
+    bool kit = false;                  // NEW with KIT
+    uint8_t lesson = 0;                // a lesson's number + 1 (shell/lesson_jobs.h)
+    uint8_t again = 0;                 // saved again for a change made while its save was on its way
+    std::string path, name;            // LOAD's project (Context::load_asked, UiState::ask_name)
+    int8_t way = -1, track = -1;       // the Set Overview's (UiState::overview_way, overview_way_track)
+    int16_t pad = -1;                  // and its pad (UiState::overview_way_pad)
+    bool held() const { return kind != UiState::Ask::None || lesson; }
+};
 
 class Context {
 public:
@@ -170,12 +200,13 @@ public:
     // The Name sheet: what is named, its first text and how long it may be.
     void open_name(NameTarget target, const std::string& initial, unsigned limit, bool capitals);
     void finish_name();                                     // Done: the name goes where it was asked for
-    void cancel_name() { ui.name.target = NameTarget::None; }
+    void cancel_name();                                     // CANCEL: a plug-in's page that asked is told so
     void name_project(bool as_new);                         // Save (no file yet) or Save as new: a name first
     void rename_project(const std::string& path, const std::string& name); // Rename on the file sheet
+    void file_moved(const std::string& path); // its file is there now (ProjectStore::take_moves)
     void name_marker(unsigned bar);                         // Shift + Push on a marker
     void save_sound();                                      // Shift + Sample Select away from Sounds, synth tracks
-    void save_sample();                                     // Shift + Sample Select on a kit: Save Sample, named after the pad's sample
+    void save_sample();                                     // Shift + Sample Select on a kit: Save Sample, a name asked for, then flatten_pad(name)
     // Shift + Sample Select on Samples: the SAVE BANK sheet (which of the kit's filled banks go in one bank file), or
     // with one bank filled its Name sheet at once. save_bank_pick(): a bank's card, picked or not; save_bank_name():
     // SAVE (the banks picked) or WHOLE KIT (every filled bank), then the Name sheet.
@@ -190,7 +221,17 @@ public:
     std::string name_path;                                  // Rename: the file being renamed
     std::string name_project_text;                          // SAVE AS into a new folder: the project's name, while the folder's is typed
     SaveFolders save_folders;                               // what its K3 picks from (ui.name.folder)
-    void save_project_in(const std::string& folder, const std::string& name); // a typed name, in a folder of the projects' (issue 168)
+    // Issue 183: a project's typed name, in a folder of the projects' (issue 168; `in_folder`) or the one in view. One a
+    // project has already asks (UiState::Ask::ReplaceProject): CANCEL goes back to the Name sheet (`sheet`), KEEP BOTH
+    // puts a number after the name, REPLACE saves over that project.
+    struct NamedSave {
+        std::string folder, name;
+        bool in_folder = false;
+        NameTarget sheet = NameTarget::None;
+    };
+    NamedSave save_asked; // while it asks
+    enum class NameTaken : uint8_t { Ask, KeepBoth, Replace };
+    void save_named(const NamedSave& to, NameTaken taken = NameTaken::Ask);
     // FIND in the project list (shell/project_find.cpp).
     void open_find();
     void find_tick();          // the text changed, or the card's projects are read: what is found
@@ -265,6 +306,7 @@ public:
     void load_layer(const std::string& path, const std::string& name, uint32_t start = 0, uint32_t end = 0); // Push on Samples opened by layer_load()
     void toggle_warp_mode();  // Shift + Pad 15: Warp by Time stretch or Pitch (the kit's Follow how)
     void set_recording(bool on); // a take begins; when it ends it goes into the history
+    void start_armed();          // Play: an armed Seq Record's take begins; on a frozen track "Unfreeze track N?" instead
     void seq_record();           // Seq Record: stopped, arm (Play starts the take); playing, record at once; recording, stop recording
     void sync_punches();
     // Mix
@@ -333,7 +375,7 @@ public:
     // and pattern edits made through edit_pattern() go into the one history.
     History edits;
     Edit begin_edit(const char* what, unsigned t, int p, bool song); // what may change, as it is now
-    void commit_edit(Edit&& edit);                                    // as it is after; kept if anything changed
+    bool commit_edit(Edit&& edit);                                    // as it is after; kept if anything changed. False: refused (edit_gate())
     void apply_edit(const Edit& edit, bool after);
     void swap_plugin(Edit& edit, bool after); // a plug-in replaced, undone or done again (shell/plugin_jobs.cpp)
     // Plug-ins the newest edit let go of, their states kept in it before sync() lets them go (shell/plugin_jobs.cpp);
@@ -368,6 +410,7 @@ public:
     void restore_sound(unsigned track, const SoundState& value);
     void restore_master(const MasterState& value);
     void restore_chain(unsigned chain, const Chain& value);
+    void restore_note_fx(unsigned track, const NoteFxChain& value);
     void restore_chop(const ChopState& value);
     // A notice over the header for a moment (shell/notice.h, N9-A): a glyph and one to three words, a name in
     // notice_name() counted as one. `stock`: the stock app's words, put up in their place under the stock profile
@@ -405,12 +448,12 @@ public:
     void restore_pad(unsigned track, unsigned kit, const PadState& value);
     void send_trims(unsigned track, unsigned kit); // round 3 "instrument C": the pad's zone trims, afresh
     // Runs `change` on a pattern of a track (and its motion) and keeps it as one edit, if it changed anything.
-    // During a take on that same pattern it is part of the take instead: one undo for both.
-    template <class Change> void edit_pattern(unsigned t, unsigned p, const char* what, Change&& change) {
-        if (in_take(t, p)) { change(); return; }
+    // During a take on that same pattern it is part of the take instead: one undo for both. False: refused (edit_gate()).
+    template <class Change> bool edit_pattern(unsigned t, unsigned p, const char* what, Change&& change) {
+        if (in_take(t, p)) { change(); return true; }
         Edit edit = begin_edit(what, t, int(p), false);
         change();
-        commit_edit(std::move(edit));
+        return commit_edit(std::move(edit));
     }
     // Patterns (their cards: length, Q, swing; Shift: any bars, time signature, click)
     void launch(unsigned track, unsigned pattern, LaunchAt at); // starts on its bar while playing (a chain ends: one tapped)
@@ -471,6 +514,9 @@ public:
     void follow_tick();                               // MIDI thread, often: chains told, what came followed
     std::array<uint32_t, track_count> follows_seen {};
     std::array<bool, track_count> chained_sent {};
+    uint32_t scene_clips_at = 0; // ms: the engine's scene clips last told (follow_tick())
+    uint8_t name_scene_at = 0;
+    uint8_t name_track_at = 0;
     // Roadmap P5 (shell/scene_jobs.cpp): the song's tempo lane, a point at `bar` (0 tenths: none there), its shape.
     void set_song_tempo(unsigned bar, int tenths);
     void set_song_tempo_shape(unsigned bar, bool ramp);
@@ -488,12 +534,13 @@ public:
     // with the project and the panel of the plug-in in view refreshed (often, from the shell's tick).
     PluginRack* plugins = nullptr;
     void open_plugin_picker(UiState::PluginTarget target, unsigned chain = 0, unsigned slot = 0);
+    void aim_plugin(UiState::PluginTarget target, unsigned chain, unsigned slot); // where the next choose_plugin() goes
     void choose_plugin(const PluginFile& file);
+    void close_plugin_picker();               // PLUG-INS left with nothing picked: the page it came from
+    void see_plugin_rows(const std::vector<PluginFile>& files, bool note_fx);      // keeps the list's rows as seen
+    void plugin_list_asked();                 // another list in PLUG-INS: the cursor on its first row, none of the old ones left
+    int plugin_row_seen(const std::vector<PluginFile>& files, bool note_fx) const; // the row under the cursor (seen_row()), -1 none
     int plugin_asked_track = -1; // "Replace ...?" asked of an instrument: the track it was asked about (-1: a chain's slot)
-    PluginFile plugin_asked;     // and the plug-in it was asked about, found again by its path when REPLACE comes
-    // The picker's listing as the page draws it and its keys act on it: the rack's, taken in plugins_tick() with the
-    // cursor moved to match in the same step, so a row the rack's thread moved meanwhile is never the one pressed.
-    PluginListing plugin_view;
     void set_plugin_param(int32_t id, int value);
     unsigned name_preset_entry = no_plugin;
     uint32_t name_preset_generation = 0;
@@ -546,6 +593,10 @@ public:
     uint32_t stock_vst_synced = 0; // the plug-in's generation whose values were read
     int plugin_in_focus() const; // the entry the page in view shows, -1 none
     bool plugin_screen_input(ScreenKey key, int value); // an input handed to the plug-in screen in view (shell/screen_view.h); false: none
+    // The plug-in page in view as the rack is told of it (entry no_plugin: none): each tick, and before each input, so
+    // the input is the one in view's (PluginRack::screen_input()); then the input, false when the rack did not take it.
+    ScreenView plugin_screen_view();
+    bool send_screen_input(unsigned entry, const ScreenInput& input);
     bool plugin_screen_key(ScreenKey key); // MUTE or ERASE tapped: to the plug-in's own page when it takes the key; false: Melodee's job
     // A knob turned on a plug-in's own page that takes the knobs (screen_key_knobs): `index` the device's knob, 0-7
     // on the Move (0-2 K1-K3, 3-5 their Shift cards), handed to it. False: the page in view takes none (the cards' own job then).
@@ -561,7 +612,16 @@ public:
     // (screen_key_back), which goes up a level or, at its top, has the shell leave it (plugins_tick()); elsewhere the
     // page is left at once. False: no such page in view.
     bool plugin_screen_back();
+    // The MPC's B1 on a plug-in's own page below its top (screen_key_up, asked now): up a level of it. False at its
+    // top (or no such page): B1's own job.
+    bool plugin_screen_up();
+    // A pot over a page that takes its knobs a set at a time (plugin/plugin_screen.h ScreenKnobs): its knob `k` of the
+    // set in hand touched, and turned `detents` where it is no parameter. False: no such page in view.
+    bool plugin_screen_pot(unsigned k, int detents);
+    // The name a plug-in's page asked for (ScreenAction::Kind::Name), on the naming screen; its answer to that page.
+    uint8_t name_plugin_entry = no_plugin;
     void plugin_screen_leave(); // out of the plug-in's own page: Stage's EDIT (the Device View's sound), or the chain
+    void sync_plugins();         // the rack told what the project uses now (PluginRack::sync)
     void split_shared_plugins(); // a copy's second user of an entry gets one of its own
     // A track copied onto `track`: its own entries at once (shell/plugin_jobs.cpp); `pending` the copy's edit, not kept yet.
     void own_plugins(unsigned track, const Edit* pending = nullptr);
@@ -572,13 +632,53 @@ public:
     int fresh_entry(unsigned entry);  // that entry, emptied for a new plug-in
     uint32_t plugin_panel_at = 0;
     unsigned plugin_view_seen = ~0u;
+    std::vector<std::pair<std::string, int32_t>> plugin_rows_seen; // the list's rows as last seen: path and id
+    std::string plugin_asked; // the plug-in Ask::ReplacePlugin asks about: its path, and its id in a bundle of several
+    int32_t plugin_asked_id = 0;
     unsigned plugin_card_seen = 0; // the web page's changes to the card the picker has listed again for
-    // The listing asked for with a row to land on (going up, a web page change: PluginRack::browse()'s number), until it
-    // is in and the cursor is on that row; 0 none. A listing made before it (a status change shows it again) moves nothing.
-    uint32_t plugin_landing = 0;
-    std::string plugin_landing_row; // and the row it is to land on (the folder gone up from, the plug-in under the cursor)
-    int32_t plugin_landing_id = 0;
-    void take_plugin_view(); // the rack's listing into plugin_view, the cursor with it (shell/plugin_jobs.cpp)
+    bool plugin_came_back = true; // false after going up (or a web page change), until the cursor lands on the row asked for
+    // Where the plug-in list was left for each kind of slot (an instrument's, an effect's; a MIDI FX's has a list of its
+    // own): each opens in its own, never in another kind's folder, where nothing would fit it. "" the Plugins folder.
+    std::array<std::string, 2> plugin_folders {};
+    // GET MORE (shell/module_jobs.cpp, pages/modules_page.cpp): Schwung's modules from its catalog, installed, updated
+    // and removed by the app's manager (schwung/manager.h, set by the app where Melodee installs them itself: the MPC),
+    // as the web page's Get more tab does, for the slot the picker was opened for. Its state looked at a few times a
+    // second while the page is open or a job of it is under way, kept as `modules_view` for the screen; each result
+    // that came since said once (`modules_said`).
+    schwung::Manager* modules = nullptr;
+    std::shared_ptr<const schwung::ManagerState> modules_view;
+    uint32_t modules_looked = 0;
+    uint64_t modules_said = ~0ull;
+    // Ellic Studio's plug-in list (store/store.h, set by the app beside the manager), on the same page from the Get
+    // more row ending the main Plugins list; the page shows the one UiState::modules_source says. Each is looked at,
+    // and its results said, while the other works too: a result waits while the other's is still over the header.
+    store::Store* plugin_store = nullptr;
+    std::shared_ptr<const schwung::ManagerState> plugin_store_view;
+    uint32_t plugin_store_looked = 0;
+    uint64_t plugin_store_said = ~0ull;
+    uint8_t result_said_of = 0;   // whose result was said last, and when
+    uint32_t result_said_at = 0;
+    const std::shared_ptr<const schwung::ManagerState>& catalog_view() const { return ui.modules_source == UiState::modules_store ? plugin_store_view : modules_view; }
+    void open_modules(uint8_t source = UiState::modules_schwung); // the picker's Get more row: the catalog for its slot's kind
+    void open_module_group(unsigned group); // a group of the plug-in list (module_list.h); 0: the top again, on its folder's row
+    void open_folder_in_hand();             // Push or B3 OPEN on a group's folder row, if that is the one under the cursor
+    void close_modules();         // B1 BACK: the picker again, on that row
+    void modules_tick(uint32_t now);
+    void look_at_modules(uint8_t source); // its state now, the cursor kept on its module as the rows change
+    const schwung::ModuleState* module_in_hand() const; // the row under the cursor, null none (a group's folder)
+    void module_b3();             // INSTALL, UPDATE, INSTALL AGAIN or LOAD on the module in hand; OPEN a group; TRY AGAIN offline
+    void module_remove();         // REMOVE: asked first (Ask::RemoveModule), refused while another needs it
+    void module_remove_asked();   // its yes: "Card changed" where added files would go now and the question said they stay
+    void module_try_again();      // the catalog fetched again
+    std::string module_asked;     // the module REMOVE asks about, and whose it is
+    uint8_t module_asked_of = 0;
+    // LOAD: the module's folder listed by the rack (its thread reads the card), then picked as the picker picks it.
+    // A plain folder there (a plug-in's folder holding its .clap or .vst3) is listed in turn, for the plug-in in it.
+    std::string module_loading, module_loading_in; // its folder's name, and the folder listed for it
+    bool module_loading_inside = false;            // that plain folder is the one listed
+    unsigned module_loading_track = 0;             // the track in hand at the press: another by the time it is listed, none loads
+    uint32_t module_loading_at = 0;
+    uint32_t module_loading_list = 0;              // that listing's number (PluginRack::browse()): no older rows are picked from
     // Prints (freeze plan F2a, shell/print_jobs.cpp): the engine (set by the app), the project's prints (PRNT, saved
     // and loaded with it), patterns of one track to print (a bit each; none: the one it plays), and their results
     // taken in, often, from the shell's tick.
@@ -632,27 +732,32 @@ public:
         uint16_t bar = 0;             // where the clip starts
         unsigned last = ~0u;          // the last bar heard while the take ran (~0u: it has not run)
         bool ended = false;           // Seq Record ended: the take's file to come
-        uint32_t length = 0;         // finalized pattern length, or 0 if the take was cancelled
+        bool keep = false;            // its step kept: its clip has song_take_mark(), and the take goes in there
+        unsigned pushes = 0;          // History::pushes once its step was kept
+        uint32_t length = 0;          // the clip's then, ticks: no more of the take is played
         std::unique_ptr<Edit> edit;   // until Seq Record ends
     } song_take;
     unsigned song_started = 0; // where an armed take's clip starts: the bar the song last played from (Play, Shift +
                                // Play), or the next after a MIDI Continue inside a bar
     bool record_song_audio(unsigned track, unsigned bar);
+    // Seq Record writes into the song, or an audio take's file for it is still to come: no bars go in or out under it.
+    bool song_records() const;
     void song_take_tick();  // often: the clip grows while the take runs; the loop coming round ends it
     void end_song_take();   // Seq Record off: the clip ends with the last bar heard, and is kept
     void land_song_take(const AudioTakeDone& take);
+    unsigned fill_song_take(const AudioRegion& region, bool& kept); // the take in place of every mark: how many clips play it; `kept`: there was one
     void set_region_value(const Binding& b, int value); // Stage's CLIP and FADES cards on the pattern's take
     struct PrintAsk {
         uint8_t track = 0;
         std::array<uint64_t, (pattern_count + 63) / 64> patterns {};
-        bool all = false; // every pattern of the track with notes
+        bool all = false; // every pattern of the track that prints (shell/chain_notes.h)
         PrintTap tap = PrintTap::PostFx;
         PrintTail tail = PrintTail::Loop;
         enum Mode : uint8_t { Print, Freeze, Unfreeze, AutoSample } mode = Print; // freeze plan F2b: the same ask freezes the track
         AutoSampleSettings sampling; // AutoSample: `melodee-autosample`
         bool check = false;          // AutoSample: the check alone, its findings in `melodee-print status`
         bool probe_first = false;    // AutoSample: the check, then sampled as it heard (as the sheet does)
-        bool deep = false; // freeze plan F2d: a deep freeze (every pattern with notes and those picked, Post FX)
+        bool deep = false; // freeze plan F2d: a deep freeze (every pattern that prints, Post FX)
     };
     void print(const PrintAsk& ask);
     void print_tick();
@@ -672,12 +777,13 @@ public:
     // The stock app's Resample Pad and Normalize (app_profile stock_sample_mode): the file made in the temp project's
     // folder as "<name>-Flattened" (the pad's volume, pan and Knob FX in it, the tail asked) or "<name>-Normalized" (the
     // region up to 0 dB), and the pad on it, every pad of the kit on the sample for Normalize; one undo.
-    void flatten_pad();
+    void flatten_pad(const std::string& save_as = {}); // `save_as`: Save Sample, into Samples/<save_as>.wav, the pad as it is
+    void flatten_pad(const std::string& save_as, unsigned track, unsigned pad); // hdslaveOS: that pad, whichever is in hand now
     void stock_normalize();
     void flatten_tick();
     void flatten_landed();
     struct FlattenFrom { uint8_t track = 0, pad = 0; PadSound sound {}; Chain chain {}; unsigned tempo = 0; bool loop = false; uint32_t loop_start = 0;
-                         bool stock = false, normalize = false, extract = false; };
+                         bool stock = false, normalize = false, extract = false, saves = false; };
     FlattenFrom flatten_from;
     // A MIDI track's instrument outside (engine/external_notes.h): the job under way is one; the input whose sound
     // the input's ring and meter are given while the sheet is on a MIDI track or its job runs (-1: Input Config's own).
@@ -692,7 +798,7 @@ public:
     void auto_sheet_set(Binding::Kind kind, int value);
     AutoSampleSettings auto_last {}; // the settings sampled with last, for the next sheet
     // Freeze plan F2b (shell/print_jobs.cpp): a track frozen plays its prints instead of its engine and chain (the
-    // patterns asked; none: every pattern with notes). What is missing or changed is printed first; the track plays
+    // patterns asked; none: every pattern that prints). What is missing or changed is printed first; the track plays
     // live until every print is ready, then switches on a bar line. Unfreezing is at once and keeps the prints.
     // Each freeze asked has a serial: the prints of one a later ask replaced are dropped. `freeze_waiting`: a bit a
     // track whose prints wait for the print engine. refreeze(): the track's prints checked and played again (after
@@ -728,10 +834,11 @@ public:
             if (pattern_free(track, (from + n) % pattern_count)) return int((from + n) % pattern_count);
         return -1;
     }
-    // The patterns a freeze can take (a bit each): those with notes, and on a PLUGIN track whose plug-in hears the
+    // The patterns a freeze can take (a bit each): those that print by default (chain_notes.h clips_to_print(): with
+    // notes, or used under a MIDI FX plug-in that plays by itself), and on a PLUGIN track whose plug-in hears the
     // transport (TRANSPORT on, model/print.h's hears_transport()) every one, as such a plug-in may play with no note
-    // sent (a sequencer or an arpeggiator of its own). A pattern without notes is frozen only when it is picked: by
-    // default, and for ALL and `melodee-freeze` with none named, a freeze still takes the patterns with notes.
+    // sent (a sequencer or an arpeggiator of its own). One of the last is frozen only when it is picked: by default,
+    // and for ALL and `melodee-freeze` with none named, a freeze takes those that print by default.
     std::array<uint64_t, (pattern_count + 63) / 64> freezable(unsigned track) const;
     std::array<uint32_t, track_count> freeze_serial {};
     std::array<TrackFreeze, track_count> freeze_requested {}; // on the print worker or waiting for the audio queue
@@ -739,6 +846,9 @@ public:
     std::array<uint32_t, track_count> freeze_submitted_serial {};
     uint32_t freeze_waiting = 0, freeze_restoring = 0, unfreeze_waiting = 0;
     uint32_t last_print_underruns = 0, last_print_loss_at = 0;
+    // The clips without notes a deep freeze prints by itself once the track plays them (print_tick()), apart from its
+    // freeze until they are printed. Not saved; let go with a project load, a new freeze and a track put in its place (restore_track()).
+    std::array<AddedPrints, track_count> added_prints {};
     // Freeze plan F2d: a deep freeze also lets go of the track's plug-in and its chain's plug-ins (PluginRack::sync's
     // `asleep`): its pads play nothing and only its prints sound. `deep_hold`: deep-frozen tracks whose plug-ins stay
     // until their own pack is active and the engine sleeps. Unfreezing one thaws it:
@@ -779,6 +889,9 @@ public:
     bool edit_covers(const Edit& edit) const;
     unsigned edit_track(const Edit& edit) const; // the frozen track an edit_covers() edit touches (an undo or redo asks too)
     static bool edit_gate(void* context, Edit& edit);
+    // While Seq Record is on, a change of `scope` is the take's and keeps no step of its own; but what a frozen track
+    // holds is in no take: its change goes to edit_gate() as at any time.
+    bool take_keeps(const UndoScope& scope) const { return ui.recording && !print_covers(scope); }
     void ask_unfreeze(unsigned track);
     // Each track's choices at its last freeze (picks, tap, tail; kept through an unfreeze for the next PRINT sheet), and
     // its share of a block as it played live then (0: not known), for what freezing saved.
@@ -826,11 +939,16 @@ public:
     std::array<BrowserPlace, 2> project_places {};
     int files_row_wanted = -1;        // Samples: the row to land on once the folder asked for lists
     bool project_sheet_due = false;   // ... and its sheet opened there (FIND)
+    std::string project_list_from;    // Project: the folder STARRED or RECENT was opened from, which BACK goes to (issue 182)
     std::string project_row_path;     // Project: the entry to land on once the folder lists (the open project, at first)
     std::string delete_path;          // Erase in a browser (shell/delete_jobs.h): what the question on screen would delete
     unsigned removals_seen = 0;       // the library's deletions the plug-in picker has listed again for
     bool project_list_opened = false; // the list has been opened since start, or since a project was loaded (issue 178)
     bool dirty = false;               // changed since it was saved or loaded
+    // The last save (SAVE, autosave, the stock app's temp project): a plug-in's state not read whole in time (another
+    // thread held it: plugin/timed_state.h). Written all the same, its values as they are now; the project stays
+    // changed, so leaving it asks and the background save tries again (shell/lights.cpp).
+    bool plugins_late = false;
     uint32_t sent = 0;                // commands sent to the audio thread so far (the usage log: did a press do anything)
     // Moves whenever a kit (a track's pads, their chains, its zone trims) or a pattern may have changed: with every
     // control and MIDI message that reaches the shell (Shell::surface() and its like), and where a change is told to
@@ -840,15 +958,64 @@ public:
     // under the shell's lock.
     uint64_t heavy_serial = 1;
     bool import_unsaved = false;      // an MPC project just opened, with no file of its own: saved by hand (SAVE AS), never in the background
-    void save_project_to(const std::string& path);
+    // Returns the save's number (ProjectStore::save()), 0 when none was asked for.
+    uint32_t save_project_to(const std::string& path, bool replace = false); // `replace`: over another project there (issue 183)
     bool autosave(); // background save (shell/autosave.h): false with no card
-    void autosave_temp(); // stock_projects: the background save into the stock app's temp project (shell/project_store.h)
+    uint32_t autosave_temp(); // stock_projects: the background save into the stock app's temp project (shell/project_store.h); its number
+
+    // Task 8F: the open project counts as saved only once its file is written. Its saves on their way to the card, by
+    // their numbers (`temp`: the stock app's temp project; `other`: of a project no longer open), and what is surely on
+    // the card: the file, name and first-save facts as last written (`save_anchor`, taken as a save is asked for with
+    // none on its way, moved on as one is written). The latest save refused: back to the anchor, changed only if the
+    // project held changes that file lacks (a clean project stays clean, fix round 1), said why. save_ends() takes the
+    // store's news (Shell::lights, each tick) and returns them (SavesEnded).
+    struct SaveOut {
+        uint32_t number = 0;
+        std::string path, name, audio_sent; // the file it writes, the name and takes' place it gave the project
+        bool temp = false, other = false, gone = false; // gone: its file deleted since (DELETE of the open project)
+        bool changed = false;               // the project had changes as it was asked for (`dirty`)
+    };
+    struct SaveAnchor {
+        std::string path, name, audio_sent;
+        bool import_unsaved = false;
+        int16_t overview_new = -1;
+        bool changed = false; // the project holds changes this file lacks: a save since asked for with changes
+    };
+    std::vector<SaveOut> saves_out;
+    SaveAnchor save_anchor;
+    uint32_t last_save = 0, last_temp = 0; // the open project's latest save to its file, to the temp project
+    bool save_refused = false;             // and the latest of those to its file was refused (not saved since)
+    std::vector<SaveEnd> saves_ended;      // the last few ended, any project's: save_state()
+    enum SavesEnded : unsigned { FileRefused = 1, TempRefused = 2 };
+    unsigned save_ends();
+    enum class SaveState : uint8_t { Out, Written, Refused };
+    SaveState save_state(uint32_t number) const; // 0, or one ended long ago: Written
+    bool file_save_out() const;            // a save of the open project to its file on its way
+    uint32_t latest_save_out() const;      // the latest save of the open project on its way (its file or the temp project), 0 none
+    void say_refused(SaveRefusal why, bool unsaved); // the notice: "Unsaved · card full"; nothing unsaved: "Failed · card full"
+    void file_gone();                      // the open project's file deleted: it has none now
+    HeldLeave held_leave; // a way out of the open project waiting for its save (shell/ask.h leave_saved())
     uint32_t temp_serial = 0; // stock_projects: the store's opening this project came from (LoadedProject::serial); 0 none
     // stock_projects: the values the open project's empty pads hold (shell/project_store.h StockEmptyPads); a sample
     // loaded onto one starts from them, as in the stock app. Null: Melodee's new pad (PadSound {}).
     std::shared_ptr<const StockEmptyPads> stock_empty;
     PadSound empty_pad(unsigned track, unsigned pad) const;
     std::string load_asked;    // the project a question opens, reverts to or deletes (UiState::Ask::LoadProject, LoadLoses, RevertProject, DeleteProject)
+    // The store's loads (ProjectStore::load's numbers) as they end here (Shell::lights takes them): the latest one ended,
+    // and whether it opened (the project open now, a copy of an MPC project included). One held for its missing samples
+    // (`load_held`) ends when its question is answered: RESOLVE opens it later, ABORT gives it up at once.
+    uint32_t load_ended = 0, load_held = 0;
+    bool load_opened = false;
+    void load_ends(uint32_t load, bool opened) {
+        if (load == 0 || load < load_ended) return; // not a load(), or one ended already by a later one
+        load_ended = load;
+        load_opened = opened;
+    }
+    // The Set Overview's Play (shell/set_overview.h): the load it waits for (0 none), its file, and whether what it opens
+    // is still to be played (Play or Stop by hand on the open project meanwhile: not; the load still awaited).
+    uint32_t overview_load = 0;
+    std::string overview_load_path;
+    bool overview_play = false;
     bool save_internal = true; // stock_projects: the Save sheet's last place, Internal after a start, as the stock app's
     bool save_sample_internal = true; // stock_record: Save Sample's last place, Internal after a start
     bool mixdown_internal = true;     // stock_song: the song's mixdown's last place, Internal after a start
@@ -856,11 +1023,15 @@ public:
     // stock_browser: the preview's level for the stock app's Preview Vol (UiState::preview_volume) heard at full velocity
     // through the kit's volume, as the stock app plays a preview at the file's own level (40 log10 v + 6 dB).
     uint8_t stock_preview_level() const;
-    void save_project();              // to its file, or a new one
+    uint32_t save_project();          // to its file, or a new one; the save's number
+    void save_and_say();              // SAVE (pages/project_page.cpp): to its file now, the header saying so
     void new_project(bool kit = false); // every track empty (kit: track 1 an empty kit)
     // Parity phase 10 (shell/project_jobs.cpp): New project asks first (B3 / B1); Load Kit.
     void ask_new_project();                   // the question, with what happens to unsaved changes
-    void start_new_project(bool kit = false); // its B3: saved first if it has a file, then a new one with no tracks and the track types on track 1 (B2 KIT: the factory kit on track 1, Stage)
+    // Its B3: saved first if it has a file, then a new one with no tracks and the track types on track 1 (B2 KIT: the
+    // factory kit on track 1, Stage). `save` false: left as last saved (asked so). False: not started yet, held until
+    // that save is written (shell/ask.h leave_saved()), or asked first as with Autosave Off (a late save, one refused).
+    bool start_new_project(bool kit = false, bool save = true);
     std::string lesson_return;                // a lesson runs (shell/lesson_jobs.h): the file of the project open before it, "" none
     void load_kit_file(const std::string& path, const std::string& name, bool ask = false); // a project's kit onto the selected track, once loaded (ask: the LOAD KIT sheet first)
     // That kit onto the selected track, one undo; `effects`: with the buses and submixes its pads use (issue 109).
@@ -913,6 +1084,7 @@ public:
     // Issue 90: the files found on the card for samples the project opened without, named in their place and read;
     // marked to save, so the next save copies them in. `asked`: how many were looked for.
     void relink_samples(const std::vector<RelinkedSample>& found, unsigned asked);
+    void find_kit_samples(); // a kit or bank loaded with files not where it names them: looked for the same way
     std::vector<uint16_t> slots_waiting;     // slots sample_slot() named while the library's queue was full: asked for again each pass
     // Roadmap P4 (docs/MIDI_TRACKS.md M4-M5): SysEx files read for MIDI tracks, waiting for MidiIo to send them; the
     // input each MIDI track was last told it plays, and when (sent again a second on, a track reload forgets it).
@@ -980,6 +1152,46 @@ public:
     void record_pad(unsigned kit);                        // a pad on Record: record onto it; during a take, cut it there
     void record_press();                                  // Push on Record: arm onto the next empty pad, start now, stop
     void record_button();                                 // Sample Record on Record: a take ends; back to the pad's page
+    bool take_source_free(unsigned track);                // false, with a notice: the source cannot be recorded onto `track`
+    void send_take_source();                              // before RecordArm: when a Free take ends by itself, and the source
+    // Record to notes (shell/note_take.cpp): Sample Record on a plug-in, keygroup or MIDI track.
+    void note_take_press();                               // Push on Record there: arm, start now, stop
+    void note_recall();                                   // Audio Recall there: the ring's last phrase becomes notes
+    bool note_busy() const { return ui.note_state == 1 || ui.note_state == 2; } // the last take's notes still to come
+    void aim_notes(unsigned track, unsigned clip);        // where the next ones go: the target, whole bars from the first note
+    RecallOptions recall_options() const;                 // what the Settings page has it keep
+    void live_toggle();                                   // LIVE (Shift + B3 on Record): the input plays the track
+    void live_off();
+    void live_tick();
+    LivePlay live_play;
+    uint8_t live_track = 0;
+    NoteTake live_as;                                     // what it runs with
+    int live_threshold = 0;
+    std::function<void()> live_wake;
+    void note_take_tick();                                // often: a take that ended is heard, its notes become a clip
+    void note_take_drop();                                // the take and its sound let go
+    bool write_notes(const HeardNotes& heard);            // into the clip the take was made for; false: nothing written
+    bool rewrite_notes(std::shared_ptr<const HeardNotes> heard); // the take's clip again, as the settings are now; false: it stays
+    bool note_clip_ours() const;                          // the last step is the take's and its clip is as that step left it
+    void note_set(Binding::Kind kind, int value);         // a note setting turned; after a take the clip follows
+    void note_knobs_step();                               // Shift + B1: NOTES; after a take NOTES, the input's, SENSITIVITY
+    int note_clip(unsigned track) const;                  // the clip a take goes into: the one in hand if it holds nothing, the next; -1 none
+    struct NoteTarget {
+        bool on = false;
+        uint8_t track = 0, pattern = 0, plugin = 0;
+        EngineKind engine = EngineKind::None;             // the track's and its plug-in: another there since, and nothing is written
+        uint32_t length = 0;                              // ticks as played; 0: the whole bars that hold the notes
+        bool from_first = true;                           // tick 0 is the first note; false: where the loop came round
+        bool faint = false;                               // heard, but nothing strong enough to write yet
+        unsigned tempo = 1200;                            // as it was taken
+    };
+    NoteTarget note_target;
+    NoteJob note_job;
+    uint32_t note_finding_at = 0; // when the notes of the last take began to be looked for
+    std::shared_ptr<const HeardNotes> note_heard;         // what the clip was written from, until Record is left
+    std::shared_ptr<const NotePicture> note_picture;      // and as drawn, shared with the screen
+    bool lay_take(const HeardNotes& heard, Pattern& clip); // into `clip`, and the picture; false: no notes
+    bool draw_faint(const HeardNotes& heard); // the picture alone, all of them left out; false: none at all
     void audio_recall();                                  // Shift + Sample Record: the ring's last stretch (Recall length) onto the next empty pad
     void record_tick(uint32_t at);                        // often (ms): monitor and route wishes, settings kept, renders followed
     bool input_free(InputSource source);                  // false, with a notice, while a loop or MIDI track has its ADC side
@@ -1029,7 +1241,7 @@ public:
     void trim_sample();                                  // Shift + Pad 13: the last pad's region as a file of its own, one undo
     void extract_slice();                                // Chop, Shift + B1: the slice as a file, onto the next empty pad
     void stock_extract();                                // the stock app's (stock_sample_mode; shell/flatten_jobs.cpp)
-    void save_sample_as(const std::string& name, unsigned track, unsigned pad); // Save Sample's Name sheet, Done: that pad's region as Samples/<name>.wav
+    void save_sample_as(const std::string& name, unsigned track, unsigned pad); // Save Sample's Name sheet, Done: the region of the pad it was opened for as Samples/<name>.wav
     // The browser's Push, Shift + pad; `start`, `end` (frames, end 0 the file's end): the trim sheet's, onto the pad.
     void load_file(const std::string& path, const std::string& name, bool next_empty, uint32_t start = 0, uint32_t end = 0);
     void files_landed();                                 // the library changed: made files onto their pads
@@ -1037,6 +1249,9 @@ public:
     // hand, and those 16 Levels and the KEYGROUP tracks play by.
     void part_notes_tick(uint32_t now);
     struct PartWanted { uint16_t slot = no_sample; uint32_t start = 0, end = 0, since = 0; bool asked = false; } part_wanted;
+    void pad_tails_tick(uint32_t now); // the tails Quantum pads hold (shell/pad_tails.cpp)
+    PartWanted tail_wanted;
+    uint32_t tails_looked = 0;
     int next_empty_pad(unsigned after) const;            // the kit's next pad without a sample after `after`, -1 none
     // The browser (Samples): the file under the cursor heard when B3 is on;
     // a new listing puts the cursor on the folder it came out of; a preview
@@ -1126,6 +1341,18 @@ public:
     void toggle_bypass(unsigned chain, unsigned slot);
     void move_effect(unsigned chain, unsigned slot, int way);
     void copy_effect(unsigned chain, unsigned slot); // again in the slot after it (Shift + Erase)
+    // MIDI FX of the track in hand (shell/note_fx_edits.cpp), each one undo step; the cursor is ui.note_fx_cursor.
+    bool add_note_fx(NoteFxKind kind);                          // at the cursor; false and "MIDI FX full" at four
+    bool replace_note_fx(unsigned slot, NoteFxKind kind);       // another effect in that slot (CHANGE), with its own first values
+    void remove_note_fx(unsigned slot);                         // the rest close up
+    void copy_note_fx(unsigned slot);                           // after itself
+    void move_note_fx(unsigned slot, int way);
+    void toggle_note_fx(unsigned slot);                         // bypassed or not
+    void set_note_fx(unsigned slot, unsigned param, int value); // one undo step a gesture, as pots
+    void change_note_fx(const NoteFxChain& next, const std::string& what);
+    bool frozen_key_edit(bool key, int value); // a new key or scale that a frozen track's print does not have: asked first
+    void note_key_tick();                  // the project's key and the Drums layouts to the audio thread, when they changed
+    std::optional<Command> note_key_sent;  // as it was last told; none: what a load brought it, told again
     void sync_chain(unsigned chain); // after moving or removing: the whole chain again
     void send_fx(Command::Type type, unsigned chain, unsigned slot, unsigned param, int16_t value);
     void clear_fx_motion(unsigned chain);
@@ -1226,10 +1453,14 @@ public:
     void set_usb_card(unsigned at);
     const std::vector<std::string>& usb_card_list() const { return usb_card_names; }
     unsigned usb_card_in_use() const { return usb_card_wanted.load(std::memory_order_relaxed); }
+    // The NETWORK page's NEW PIN: another PIN for the web page, made on the service thread (net/page_access.h takes a lock).
+    void new_network_pin() { network_pin_asked.store(true, std::memory_order_relaxed); }
+    bool take_new_network_pin() { return network_pin_asked.exchange(false, std::memory_order_relaxed); } // service thread
     // Returns the product names for connected non-host, non-hub devices
     std::vector<std::string> usb_connected_devices() { return usb_host.connected_devices(); }
 private:
     UsbHost usb_host;
+    std::atomic<bool> network_pin_asked {false};
     std::vector<std::string> usb_card_names;
     std::atomic<uint8_t> usb_card_wanted {0};
     void double_notes();

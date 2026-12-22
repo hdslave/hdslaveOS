@@ -3,6 +3,7 @@
 #pragma once
 #include "melodee/model/input_config.h"
 #include "melodee/model/project.h"
+#include "melodee/shell/app_profile.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -21,6 +22,17 @@ inline unsigned input_code(const InputConfig& in) {
 }
 inline bool sounding_track(const Track& t) { return t.engine != EngineKind::None && t.engine != EngineKind::Midi; }
 
+// Sample Record there makes a clip of the notes heard (shell/note_take.cpp), not a sample.
+inline bool note_take_track(const Track& t) {
+    return app_profile().record_notes && !stock_record()
+        && (t.engine == EngineKind::Plugin || t.engine == EngineKind::Keygroup || t.engine == EngineKind::Midi);
+}
+
+// How far its notes bend, in semitones: the setting, to match the synth's own; a keygroup's is always 2.
+inline unsigned note_bend_range(const Track& t, const NoteTake& take) {
+    return t.engine == EngineKind::Keygroup ? 2 : note_ranges[take.range % note_ranges.size()];
+}
+
 // Record's KNOB FX (Shift + B2) lit: Knob FX is put on the input and Knob FX itself is on, so it is heard there.
 inline bool rec_fx_heard(const InputConfig& in, const KnobFx& k) { return in.fx && k.active(); }
 
@@ -34,15 +46,16 @@ struct InputChoices {
     unsigned code_at(int index) const { return codes[unsigned(std::clamp(index, 0, int(count) - 1))]; }
 };
 
-// `selected`: the track in view (a kit there is the take's, so not a source). The code in use stays
+// `selected`: the track in view (where a take goes onto it, it is not a source). The code in use stays
 // listed even when its track no longer sounds, so the knob shows where it is.
 inline InputChoices input_choices(const Project& project, unsigned selected, const InputConfig& in) {
     InputChoices out;
     for (unsigned s = 0; s < input_track_code; ++s) out.codes[out.count++] = uint8_t(s);
     unsigned now = input_code(in);
-    bool kit = project.tracks[selected % track_count].engine == EngineKind::Sampler;
+    const auto& own = project.tracks[selected % track_count];
+    const bool takes = own.engine == EngineKind::Sampler || note_take_track(own);
     for (unsigned t = 0; t < track_count; ++t) {
-        bool usable = sounding_track(project.tracks[t]) && !(kit && t == selected % track_count);
+        bool usable = sounding_track(project.tracks[t]) && !(takes && t == selected % track_count);
         if (usable || input_track_code + t == now) out.codes[out.count++] = uint8_t(input_track_code + t);
     }
     return out;

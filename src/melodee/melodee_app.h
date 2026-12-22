@@ -11,7 +11,12 @@
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/card_warm.h"
 #include "melodee/shell/sample_library.h"
+#include "melodee/store/store.h"
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/net/iphone_tether.h"
+#include "melodee/net/page_access.h"
+#include "melodee/net/usb_lease.h"
+#include "melodee/schwung/manager.h"
 #include "melodee/shell/print_engine.h"
 #include "melodee/shell/looper_jobs.h"
 #include "melodee/shell/shell.h"
@@ -38,6 +43,7 @@
 class MelodeeApp : public App {
 public:
     MelodeeApp();
+    ~MelodeeApp();
     void render(const AudioBlock& input, AudioBlock& output) override; // audio thread
     AudioFormat audio_format() const override { return {shell.audio_rate(), shell.audio_periods()}; } // any thread: Settings'
     void audio_opened(const AudioFormat& format) override;              // audio thread
@@ -113,6 +119,8 @@ private:
         std::atomic<bool> card {false};
         std::atomic<uint64_t> card_free {0}, card_total {0};
         std::atomic<unsigned> usb_devices {0};
+        std::atomic<bool> network_online {false};    // a USB Ethernet adapter or an iPhone is online (net/adapter.h): the page asks for the PIN
+        std::string network, network_pin;            // its words and the PIN (under usb_lock)
         std::mutex usb_lock; std::string usb_device; // the first device's name; the lock is never the audio thread's
         std::vector<std::string> usb_cards;          // the USB audio devices' names (under usb_lock)
         std::atomic<unsigned> usb_cards_serial {0};  // counts changes to usb_cards
@@ -120,8 +128,9 @@ private:
         std::atomic<bool> usb_card_in {false}, usb_card_out {false};
     } machine;
     std::vector<CpuTimes> cpu_before; // service thread: the last reading of each core
-    uint32_t machine_at = 0, card_at = 0, usb_at = 0; // service thread: when they were read
+    uint32_t machine_at = 0, card_at = 0, usb_at = 0, network_at = 0; // service thread: when they were read
     void read_machine(Hardware& hardware); // service thread
+    melodee::net::PhoneState follow_iphone(Hardware& hardware, bool host); // service thread
     // Roadmap P2: whether the render threads keep to cores 1-3 and the rest to core 0 unless $MELODEE_RENDER_THREADS
     // says otherwise (measured on the MPC, docs/ROADMAP.md); and the service thread's sweep that keeps the rest there.
     static constexpr bool render_pinned_default = false;
@@ -200,6 +209,24 @@ private:
     bool screen_dimmed = false;  // service thread: the backlight at its lowest for Dim after (hdslaveOS)
     bool screen_saved = false;   // and down for the screensaver
     long screen_lit = -1;        // the backlight step when it went down, for Settings that leave it as the MPC had it
+    // Schwung's modules fetched and installed on the card (schwung/manager.h), on the manager's own thread, where the
+    // device keeps them there (the MPC). Service thread: started once, given the card each pass.
+    void modules_service(Hardware& hardware);
+    bool modules_let_go(); // before the card is lent: true once nothing of the manager's or the plug-in store's is on it
+    bool modules_tried = false;
+    // The web page's PIN and sessions, for a device on a USB Ethernet adapter's network: before the page and the lease.
+    melodee::net::PageAccess page_access;
+    // The computer's internet (Device::shared_internet), asked by the manager and the page: before both, so it outlives
+    // their threads. usb_lease(): made and started once, the page told who may ask first; null where there is none.
+    melodee::net::UsbLease* usb_lease();
+    std::unique_ptr<melodee::net::UsbLease> lease;
+    // The iPhone's internet while the port is a USB host (net/iphone_tether.h); made with the first switch to it.
+    std::unique_ptr<melodee::net::IphoneTether> iphone;
+    melodee::net::PhoneState iphone_seen = melodee::net::PhoneState::None; // service thread: as last shown
+    schwung::Manager modules; // before web: the page may use it until its own thread has stopped
+    // Ellic Studio's plug-ins fetched and installed on the card (store/store.h), started, given the card and let go of
+    // beside `modules`, and on the same lease.
+    store::Store plugin_store;
     // The web page (web/web_app.h), on its own thread; the service thread tells it about the card and updates.
     void web_service(Hardware& hardware);
     std::string web_card;                      // service thread: the card's top folder while home

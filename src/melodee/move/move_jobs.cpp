@@ -5,12 +5,14 @@
 // the page reads them (the page and its undo see the press they know); else the shell's jobs, under its lock.
 // A job that returns false is not done yet (the plan's phase 2): the layer counts it (jobs_missing()).
 #include "melodee/move/move_layer.h"
+#include "melodee/pages/common.h"
 #include "melodee/pages/page.h"
 #include "melodee/pages/pages.h"
 #include "melodee/model/sampler.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/erase_copy.h"
+#include "melodee/shell/options_sheet.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/device_view.h"
 #include "melodee/shell/set_overview.h"
@@ -56,7 +58,7 @@ int empty_pattern(const Context& c, unsigned t) {
 // Session's grid, Patterns or Sequences (Scenes): Note/Session leaves it, a track button goes to Play from it.
 bool session_page(PageId page) { return page == PageId::Patterns || page == PageId::Scenes; }
 
-// Where the Mixer's round (the Mixer, Knob FX, Pad FX, Flex Beat) ends: the page it was opened from, Play when none.
+// Where the Mixer's pages (the Mixer, Knob FX, Pad FX, Flex Beat) are left for: the page it was opened from, Play when none.
 PageId mixer_round_out(const UiState& ui) {
     auto round = [](PageId p) {
         return p == PageId::Mixer || p == PageId::Rack || p == PageId::Bus || p == PageId::Master || p == PageId::KnobFx
@@ -205,6 +207,7 @@ bool MoveLayer::step_job(Job job, const Use& u, const Where& w, uint32_t now) {
         });
         return true;
     case J::PickTrack:
+        if (track_picked(step, now)) return true;
         look(now, [&](Context& c) {
             if (w.screen == Screen::Mixer) { // the Mixer's steps: the half in view's channels, an empty track selected only
                 // (a track button held: the sixteen tracks, whichever half is in view)
@@ -273,15 +276,11 @@ bool MoveLayer::door_job(Job job, const Use& u, const Where& w, uint32_t now) {
         look(now, [](Context& c) { if (c.ui.page == PageId::Workflow) c.back(); else c.open(PageId::Workflow); });
         return true;
     case J::Setup: look(now, [](Context& c) { shift_pad(c, 7); }); return true;      // Shift + Pad 8
-    case J::Mixer: // the Mixer, then Knob FX, Pad FX, Flex Beat and the Mixer again
+    case J::Mixer: // the Mixer; on it, Knob FX, Pad FX and Flex Beat by name; on that list, out, where it was opened
         look(now, [](Context& c) {
-            switch (c.ui.page) {
-            case PageId::Mixer: c.knob_fx_button(); break;
-            case PageId::KnobFx: c.open(PageId::Punch); break;
-            case PageId::Punch: c.open(PageId::FlexBeat); break;
-            case PageId::FlexBeat: c.open(mixer_round_out(c.ui)); break; // the round ends outside, where it was opened
-            default: c.open(PageId::Mixer); break;
-            }
+            if (c.ui.options == UiState::Options::MixPages) { c.ui.options = UiState::Options::None; c.open(mixer_round_out(c.ui)); }
+            else if (c.ui.page == PageId::Mixer) options_open(c, UiState::Options::MixPages);
+            else { c.ui.options = UiState::Options::None; c.open(PageId::Mixer); }
         });
         return true;
     case J::Tempo: case J::Groove: // Tempo with the tempo (Step 5) or the swing (Step 7) on the wheel; the same step closes it
@@ -329,8 +328,12 @@ bool MoveLayer::track_job(Job job, const Use& u, const Where& w, uint32_t now) {
     const unsigned t = bank_track(track_bank, u.index);
     switch (job) {
     case J::SelectTrack:
+        if (track_picked(t, now)) return true;
         look(now, [&](Context& c) {
-            if (c.ui.page == PageId::Overview) overview_enter(c); // the project picked opened, as Back does
+            if (c.ui.page == PageId::Overview) { // the project picked opened, as Back does; its question open: answered first
+                if (c.ui.ask == UiState::Ask::None) overview_enter(c, int(t));
+                return;
+            }
             if (c.ui.page == PageId::Patterns || c.ui.page == PageId::Scenes || c.ui.page == PageId::Project) c.open(PageId::Stage);
             c.select_track(t);
             if (!c.track().used()) offer_new_track(c);
@@ -340,7 +343,7 @@ bool MoveLayer::track_job(Job job, const Use& u, const Where& w, uint32_t now) {
     case J::SoloTrack:
         edit(now, [&](Context& c) { if (c.project.tracks[t].used()) c.set_solo(t, !c.project.tracks[t].mix.solo); });
         return true;
-    case J::TrackOptions: look(now, [&](Context& c) { track_colour_open(c, t); }); return true; // the track selected stays so
+    case J::TrackOptions: look(now, [&](Context& c) { options_open_track(c, t); }); return true; // the track selected stays so
     case J::CopyTrackButton: // Copy held: the first track button the source, the next the copy (one undo step, nothing asked)
         if (copy_track_from < 0) {
             copy_track_from = int(t);
@@ -377,6 +380,7 @@ bool MoveLayer::knob_job(Job job, const Use& u, const Where& w, uint32_t now) {
             look(now, [&](Context& c) { handed = c.plugin_screen_knob(unsigned(n), u.delta); });
             if (handed) return true;
         }
+        if (deliver && shell.console_knob_turn(unsigned(n), u.delta, fine, now)) return true; // a kit pad's PLAY page: all eight
         if (n < 3) pot(unsigned(n), false, u.delta, fine, now);
         else if (n < 6) pot(unsigned(n - 3), true, u.delta, fine, now);
         else if (n == 6) { // the fader's job, as the MPC's absolute fader
@@ -387,16 +391,16 @@ bool MoveLayer::knob_job(Job job, const Use& u, const Where& w, uint32_t now) {
             event.input.value = uint8_t(fader_position);
             send(event, now);
         }
-        return true; // knob 8: none (Kerem, 2026-11-30)
+        return true; // knob 8: none on a page of cards (Kerem, 2026-11-30)
     }
     case J::ShowKnob: look(now, [](Context& c) { c.ui.card_fine = -1; }); return true; // drawn by the Move's pages (phase 3)
     case J::ShowMeter: look(now, [](Context& c) { c.ui.volume_touched = true; }); return true; // let go: input()
     case J::DeleteMotion: {
-        if (u.index >= 6) return true;
-        const unsigned card = unsigned(u.index % 3);
-        const bool shifted = u.index >= 3;
         if (!deliver) return true;
-        const melodee::Binding b = shell.console_card(card, shifted);
+        bool own = false; // a knob with its own value (a kit pad's PLAY page)
+        melodee::Binding b = shell.console_knob(unsigned(u.index), own);
+        if (!own && u.index >= 6) return true;
+        if (!own) b = shell.console_card(unsigned(u.index % 3), u.index >= 3);
         edit(now, [&](Context& c) {
             const int lane = binding_lane(c.track(), b);
             if (lane >= 0) c.clear_lane(lane);
@@ -421,6 +425,28 @@ bool MoveLayer::knob_job(Job job, const Use& u, const Where& w, uint32_t now) {
 }
 
 // ---------------------------------------------------------------- the wheel
+
+// An empty track's Stage is its new-track sheet (shell/new_track.h): its wheel, push and Back are the sheet's, Shift
+// held or locked or not, in place of Play's (the Device View's items, the browser, the page before): the wheel turns
+// its cards, the push picks (a type's sources, then the source made), Back goes a step back (the types again, then
+// the track and page it was picked from; every track empty, Back as from any page). A used track's: as they are.
+bool MoveLayer::new_track_job(Job job, const Use& u, const Where& w, uint32_t now) {
+    if (!deliver || w.screen != Screen::Play) return false;
+    const bool turn = job == J::Focus || job == J::Page;
+    const bool push = job == J::OpenBrowser || job == J::DeviceOptions || job == J::SampleOptions;
+    if (!turn && !push && job != J::Back) return false;
+    bool sheet = false;
+    shell.view([&](const Context& c) {
+        sheet = c.ui.page == PageId::Stage && !c.project.tracks[c.ui.track % track_count].used()
+             && (job != J::Back || c.ui.new_sources || nearest_used_track(c) >= 0);
+        return 0;
+    });
+    if (!sheet) return false;
+    if (turn) look(now, [&](Context& c) { new_pick_turn(c.ui, u.delta, c.now); });
+    else if (push) edit(now, [](Context& c) { new_track_push(c); }); // one step: the track made (or its sources opened)
+    else look(now, [](Context& c) { if (c.ui.new_sources) new_track_types(c); else cancel_new_track(c); });
+    return true;
+}
 
 bool MoveLayer::wheel_job(Job job, const Use& u, const Where& w, uint32_t now) {
     if (job == J::ListTurn || job == J::ListTurnFine) { // Tempo opened by Shift + Step 7: the wheel turns the swing
@@ -455,21 +481,18 @@ bool MoveLayer::wheel_job(Job job, const Use& u, const Where& w, uint32_t now) {
         wheel(u.delta, now);
         if (!shift_down) button(int(B::Shift), false, now);
         return true;
-    case J::BrowsePush: case J::ListPush: case J::ToPadsPlace: case J::KnobFxLoad: case J::LaunchScene: case J::SongPush:
+    case J::ListPush:
+        if (shift_down && shell.console(now, [](Context& c) { return c.ui.page == PageId::Project && c.ui.project_list && !c.ui.sheet_open && !c.ui.move_open; })) {
+            tap(int(B::TopRight), now); // the project list: STAR (issue 182), the MPC's Shift + B3
+            return true;
+        }
         tap_unshifted(int(B::WheelPush), now);
         return true;
-    case J::StarFile: // the MPC's Shift + B3 on Samples
-        if (!shift_down) button(int(B::Shift), true, now);
-        tap(int(B::TopRight), now);
-        if (!shift_down) button(int(B::Shift), false, now);
+    case J::BrowsePush: case J::ToPadsPlace: case J::KnobFxLoad: case J::LaunchScene: case J::SongPush:
+        tap_unshifted(int(B::WheelPush), now);
         return true;
     case J::ChopAmount: pot(2, true, u.delta, false, now); return true;
     case J::ToPads: look(now, [](Context& c) { chop_to_pads_sheet(c); }); return true; // TO PADS' sheet (B3 tapped lays them at once)
-    case J::KnobFxAll:
-        if (!shift_down) button(int(B::Shift), true, now);
-        tap(int(B::TopMiddle), now);
-        if (!shift_down) button(int(B::Shift), false, now);
-        return true;
     case J::BypassEffect:
         if (w.screen == Screen::KnobFx) { look(now, [](Context& c) { c.knob_fx_bypass(); }); return true; }
         edit(now, [](Context& c) { device_bypass(c); }); // the Device View's item in focus (a kit's pad: muted)
@@ -493,6 +516,18 @@ bool MoveLayer::wheel_job(Job job, const Use& u, const Where& w, uint32_t now) {
 }
 
 // ---------------------------------------------------------------- the transport and the other keys
+
+// Whether a browser's B1 has somewhere to take Back: up a folder or a list, its sheet down, or CANCEL at the top. Else
+// (the whole sound list; nothing to browse) Back leaves the page itself.
+static bool browser_takes_back(const Context& c) {
+    switch (c.ui.page) {
+    case PageId::Samples: return c.library || c.ui.sheet_open;
+    case PageId::Sounds: return c.ui.sounds_filter != 0;
+    case PageId::Plugins: return c.plugins != nullptr;
+    case PageId::PluginPresets: return true;
+    default: return false;
+    }
+}
 
 bool MoveLayer::key_job(Job job, const Use& u, const Where& w, uint32_t now) {
     switch (job) {
@@ -522,25 +557,24 @@ bool MoveLayer::key_job(Job job, const Use& u, const Where& w, uint32_t now) {
         tap(int(B::SampleRecord), now);
         if (!shift_down) button(int(B::Shift), false, now);
         return true;
-    case J::SeqPages: { // again on a SEQ editor (or Scenes, Session's sequences): back to where it was
-        bool leave = false;
+    case J::ClipOptions: // the selected track's clip; Shift + Loop again, or on one of its editors: back out
         look(now, [&](Context& c) {
-            const PageId page = c.ui.page;
-            // Patterns is Session's grid, not a SEQ editor here: Shift + Loop on it opens them
-            leave = (seq_editor(page) && page != PageId::Patterns) || page == PageId::StepEdit || page == PageId::ModPage;
-            if (leave) c.back();
+            auto& ui = c.ui;
+            if (u.control == Control::Loop && ui.options == UiState::Options::Clip) { ui.options = UiState::Options::None; return; }
+            const bool editor = (seq_editor(ui.page) && ui.page != PageId::Patterns) || ui.page == PageId::StepEdit || ui.page == PageId::ModPage;
+            if (u.control == Control::Loop && editor) { ui.options = UiState::Options::None; c.back(); return; } // Patterns is Session's grid, no editor
+            options_open(c, UiState::Options::Clip);
         });
-        if (!leave) tap_unshifted(int(B::Seq), now);
         return true;
+    case J::Fill: { // Capture held: only while playing; stopped, a slow press still keeps what was played
+        bool playing = false;
+        look(now, [&](Context& c) { playing = c.host.playing(); if (playing) { c.fill(true); filling = true; } });
+        return playing || key_job(J::Recall, u, w, now);
     }
-    case J::Fill: // only while playing, on Play and in Loop Mode
-        if (w.screen != Screen::Play && w.screen != Screen::Loop) return true;
-        look(now, [&](Context& c) { if (c.host.playing()) { c.fill(true); filling = true; } });
-        return true;
     case J::MuteSelected: edit(now, [](Context& c) { c.set_mute(c.ui.track, !c.track_muted(c.ui.track)); }); return true;
     case J::UnmuteAll: edit(now, [&](Context& c) { if (!solos_off(c, soloed_pad)) unmute_all(c); }); return true; // the solos first
-    case J::Undo: look(now, [](Context& c) { c.undo(); }); return true;
-    case J::Redo: look(now, [](Context& c) { c.redo(); }); return true;
+    case J::Undo: look(now, [](Context& c) { c.undo(); c.ui.options_by = 0; }); return true; // TRANSPOSE's count starts again
+    case J::Redo: look(now, [](Context& c) { c.redo(); c.ui.options_by = 0; }); return true;
     case J::UndoList: look(now, [](Context& c) { history_open(c); }); return true;
     case J::DeleteCurrentPattern:
         edit(now, [](Context& c) {
@@ -553,8 +587,7 @@ bool MoveLayer::key_job(Job job, const Use& u, const Where& w, uint32_t now) {
             const unsigned t = c.ui.track, from = c.track().pattern;
             const int to = empty_pattern(c, t);
             if (to < 0) { c.notice(ui::Icon::Ban, "No empty clip"); return; }
-            c.edit_pattern(t, unsigned(to), "Copy clip", [&] { c.copy_pattern(t, from, unsigned(to)); });
-            c.pick(t, unsigned(to));
+            if (c.edit_pattern(t, unsigned(to), "Copy clip", [&] { c.copy_pattern(t, from, unsigned(to)); })) c.pick(t, unsigned(to));
         });
         return true;
     case J::ToggleSession:
@@ -564,16 +597,22 @@ bool MoveLayer::key_job(Job job, const Use& u, const Where& w, uint32_t now) {
         peeking = true;
         look(now, [](Context& c) { c.open(session_page(c.ui.page) ? PageId::Stage : PageId::Patterns); });
         return true;
-    case J::Back: case J::LeaveChop:
+    case J::Back: case J::LeaveChop: {
+        bool browser_up = false;
         look(now, [&](Context& c) {
             if (c.ui.tracks_shown != UiState::TracksShown::None) { c.ui.tracks_shown = UiState::TracksShown::None; return; } // the tracks first
-            if (c.ui.page == PageId::Overview) { overview_enter(c); return; } // the project picked opened
             if (c.ui.ask != UiState::Ask::None || c.ui.menu || c.ui.name.open() || c.ui.history || c.ui.colour_sheet
                 || c.ui.options != UiState::Options::None || c.ui.exit_open) return; // a sheet: its B1 below (the Exit sheet's: stay)
-            c.back();
+            if (c.ui.page == PageId::Overview) { // Delete's question: no (BACK NO); else the project picked opened
+                if (c.ui.overview_asks >= 0) c.ui.overview_asks = -1; else overview_enter(c);
+                return;
+            }
+            browser_up = w.screen == Screen::Browser && browser_takes_back(c);
+            if (!browser_up) c.back();
         });
-        if (w.screen == Screen::List || w.screen == Screen::Typing) tap_unshifted(int(B::TopLeft), now); // a sheet's B1: back, cancel
+        if (browser_up || w.screen == Screen::List || w.screen == Screen::Typing) tap_unshifted(int(B::TopLeft), now); // a sheet's B1: back, cancel
         return true;
+    }
     case J::BackToPlay: look(now, [](Context& c) { c.open(PageId::Stage); }); return true;
     case J::TypeBackspace: look(now, [](Context& c) { c.ui.name.erase(); }); return true;
     case J::TypeCancel: look(now, [](Context& c) { c.cancel_name(); }); return true;
@@ -583,7 +622,13 @@ bool MoveLayer::key_job(Job job, const Use& u, const Where& w, uint32_t now) {
         tap_unshifted(int(B::WheelPush), now);
         return true;
     case J::ShiftSteps: case J::ShiftLock: case J::Uppercase: return true; // Shift as it is
-    case J::Octave: case J::PadBank: case J::SliceStep:
+    case J::Octave: // on Stage the octave whatever its page: the MPC's − / + step a plug-in's or an effect's there
+        if (shell.view([](const Context& c) { return c.ui.page == PageId::Stage; })) {
+            look(now, [&](Context& c) { octave(c, u.control == Control::Minus ? -1 : 1); });
+            return true;
+        }
+        [[fallthrough]];
+    case J::PadBank: case J::SliceStep:
         tap_unshifted(int(u.control == Control::Minus || u.control == Control::Left ? B::Minus : B::Plus), now);
         return true;
     case J::PitchesOctave:

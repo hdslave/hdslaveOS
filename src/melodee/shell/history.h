@@ -224,6 +224,7 @@ struct Edit {
     // (`track`), the master's effects, Chop's slices.
     int16_t chain = -1;
     std::unique_ptr<Chain> chain_before, chain_after;
+    std::unique_ptr<NoteFxChain> note_fx_before, note_fx_after; // a track's MIDI FX (`track`)
     std::unique_ptr<MixState> mix_before, mix_after;
     std::unique_ptr<MixEffects> effects_before, effects_after; // a kit loaded with its send effects (issue 109)
     std::unique_ptr<SoundState> sound_before, sound_after;
@@ -239,6 +240,14 @@ struct Edit {
     std::unique_ptr<ForgetSamples> forget;                 // hdslaveOS: find moved files, FORGET
     size_t bytes = 0;                                      // what it holds, as History counted it when kept (edit_bytes)
 };
+
+// Every clip as an edit keeps it.
+template <class F> void edit_patterns(Edit& e, F&& f) {
+    for (auto* p : {e.pattern_before.get(), e.pattern_after.get()}) if (p) f(*p);
+    for (auto* t : {e.track_before.get(), e.track_after.get()}) if (t) for (auto& p : t->patterns) f(p);
+    for (auto* list : {&e.column_before, &e.column_after}) for (auto& one : *list) f(one.second);
+    for (auto* list : {&e.patterns_before, &e.patterns_after}) for (auto& one : *list) f(one.value);
+}
 
 // A preset loaded into a plug-in (shell/plugin_jobs.cpp): one undo step, kept as a plug-in replace keeps one, with the
 // same plug-in on both sides: the entry with the preset's name before and after, and the plug-in's state before the
@@ -278,6 +287,7 @@ inline size_t edit_bytes(const Edit& e) {
        + (e.mix_after ? sizeof(MixState) : 0) + (e.sound_before ? sizeof(SoundState) : 0) + (e.sound_after ? sizeof(SoundState) : 0)
        + (e.master_before ? sizeof(MasterState) : 0) + (e.master_after ? sizeof(MasterState) : 0)
        + (e.chop_before ? sizeof(ChopState) : 0) + (e.chop_after ? sizeof(ChopState) : 0);
+    n += (e.note_fx_before ? sizeof(NoteFxChain) : 0) + (e.note_fx_after ? sizeof(NoteFxChain) : 0);
     n += (e.effects_before ? sizeof(MixEffects) : 0) + (e.effects_after ? sizeof(MixEffects) : 0);
     if (e.plugin) n += sizeof(PluginSwap) + e.plugin->state_before.size() + e.plugin->state_after.size();
     for (const auto& k : e.kept_plugins) n += sizeof(KeptPlugin) + k.state.size();
@@ -298,9 +308,10 @@ public:
     // Freeze plan F2c: asked before an edit is kept; false: it is not (the owner put back what it changed).
     bool (*gate)(void* owner, Edit& edit) = nullptr;
     void* gate_owner = nullptr;
-    void push(Edit&& edit) {
+    // False: the gate refused it, and what it changed is as it was.
+    bool push(Edit&& edit) {
         ++pushes;
-        if (gate && !gate(gate_owner, edit)) return;
+        if (gate && !gate(gate_owner, edit)) return false;
         edit.at = clock ? *clock : 0;
         edit.bytes = edit_bytes(edit);
         for (const auto& e : redo_) bytes_ -= e.bytes;
@@ -308,6 +319,7 @@ public:
         bytes_ += edit.bytes;
         undo_.push_back(std::move(edit));
         while (undo_.size() > depth || (bytes_ > budget && undo_.size() > 1)) { bytes_ -= undo_.front().bytes; undo_.pop_front(); }
+        return true;
     }
     // The edit to take back (or do again), moved to the other list; nullptr when there is none.
     Edit* undo() { return step(undo_, redo_); }
@@ -339,6 +351,7 @@ public:
     // Every edit kept, to undo and to redo (roadmap P3: which sample slots they could bring back).
     template <typename F> void each(F&& f) const { for (const auto& e : undo_) f(e); for (const auto& e : redo_) f(e); }
     template <typename F> void each(F&& f) { for (auto& e : undo_) f(e); for (auto& e : redo_) f(e); }
+    template <typename F> void change(F&& f) { for (auto& e : undo_) f(e); for (auto& e : redo_) f(e); } // a take's file that came in later (shell/song_take.h)
     unsigned pushes = 0; // edits kept so far: a press that kept its own edit is not kept twice (shell/undo_scope.h)
     const uint32_t* clock = nullptr; // the shell's clock (ms, Context::now): each edit's `at`
     // The undo list (shell/history_list.h): the steps undone, the next redo last, and the steps done, the newest last.

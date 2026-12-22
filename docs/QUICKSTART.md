@@ -152,7 +152,8 @@ pad you hit.
 
 - **B1** cycles **TRIM**, **LAYERS**, **TUNE** and **AMP ENV** (on a sampled
   instrument: **ZONES**, **TUNE** and **AMP ENV**).
-- **B2** cycles **PLAY**, **COLOUR**, **FOLLOW** and **CLOUD**.
+- **B2** cycles **PLAY**, **COLOUR**, **FOLLOW**, **CLOUD** and **MIDI FX**
+  (the whole kit's).
 - **B3** cycles **MIX**, **SENDS**, **FX** (the pad's own effects),
   **FILTER** and **FILT ENV**. On **FILTER**, hold **SHIFT** for the kit
   filter.
@@ -161,9 +162,10 @@ Press the key with the bar again to go to its next page. The dots under a
 key are its pages; the long dot is the one that is open. See
 [The screen](guide/basics.md#the-screen) for the other marks on the keys.
 
-In Basic, a kit pad has the stock app's seven pages: **TRIM**, **TUNE** and
-**AMP ENV** on **B1**, **PLAY** on **B2**, and **MIX**, **FILTER** and
-**FILT ENV** on **B3**. Full adds the other pages.
+In Basic, a kit has the stock app's seven pages, **FX** and **MIDI FX**:
+**TRIM**, **TUNE** and **AMP ENV** on **B1**, **PLAY** and **MIDI FX** on
+**B2**, and **MIX**, **FX**, **FILTER** and **FILT ENV** on **B3**. Full adds
+the other pages.
 
 On **TRIM**, use **K1** to set the start point, **K2** the end point and
 **K3** the loop point. Hold **SHIFT** and turn a knob to zoom in at that
@@ -312,6 +314,8 @@ When Melodee starts again, it opens the project you had open.
 - [Audio tracks](guide/audio-tracks.md): record the input into a clip.
 - [Chord progressions](guide/instrument-and-midi-tracks.md#chord-progressions):
   hold **16 LEVELS** and press **B2** (**CHORDS**).
+- [MIDI FX](guide/instrument-and-midi-tracks.md#midi-fx): strum, repeat or
+  randomise a track's notes, or play them in another scale.
 - [Looper](guide/looper.md): press **LOOP** and **16 LEVELS** together (in
   Full).
 - [Effects](guide/mixer-and-effects.md): effect chains, Knob FX and Pad FX.

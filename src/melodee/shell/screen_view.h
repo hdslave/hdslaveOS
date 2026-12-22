@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // Which plug-in's own screen (plugin/plugin_screen.h, docs/PLUGIN_SCREENS_PLAN.md) the page in view shows, and as
 // what: its page under B1-B3 (Stage's PANEL on its PLUGIN track; an effect slot's full page, Push on it), or an
-// effect's strip under its chain's slots. Settings > SCREEN > Plug-in
+// effect's strip under its chain's slots; a MIDI FX's on Stage's MIDI FX page the same (shell/note_fx_view.h). Settings > SCREEN > Plug-in
 // screens off: none. Pure, for the shell (what the rack is told) and the pages (what is drawn), so both agree. PANEL
 // is a PLUGIN track's first page on B1 (core engine_info.cpp), and a plug-in picked from Stage moves to it once it is
 // open (plugin_screen_first()).
@@ -13,6 +13,7 @@
 #include "melodee/model/print.h"
 #include "melodee/shell/bindings.h"
 #include "melodee/shell/features.h"
+#include "melodee/shell/note_fx_view.h"
 #include "melodee/shell/stage_map.h"
 #include "melodee/shell/ui_state.h"
 
@@ -30,6 +31,10 @@ inline ScreenPlace plugin_screen_place(const Project& project, const UiState& ui
     if (!ui.settings.plugin_skins || !panel.has_screen || panel.status != PluginStatus::Ready) return {};
     const auto& t = project.tracks[ui.track % track_count];
     const bool own = t.engine == EngineKind::Plugin && t.plugin == panel.entry;
+    if (const int entry = note_fx_entry(project, ui); entry >= 0) { // a MIDI FX's, on Stage
+        const bool bypass = t.note_fx.slots[note_fx_at(project, ui)].bypass;
+        return unsigned(entry) == panel.entry && !ui.sheet_open && !bypass ? ScreenPlace {entry, uint8_t(ui.note_fx_panel ? 0 : 1)} : ScreenPlace {};
+    }
     if (ui.page == PageId::Stage)
         return own && !freeze[ui.track % track_count].frozen() && stage_page_now(ui, t, stage_skip(project, ui, t)).kind == StageKind::PluginScreen
              ? ScreenPlace {t.plugin, 0} : ScreenPlace {};
@@ -41,6 +46,20 @@ inline ScreenPlace plugin_screen_place(const Project& project, const UiState& ui
             return {int(panel.entry), uint8_t(ui.fx_panel ? 0 : 1)};
     }
     return {};
+}
+
+// Checks without the prints at hand (the tools'): as with no track frozen (hdslaveOS). The shell and the pages pass theirs.
+inline ScreenPlace plugin_screen_place(const Project& project, const UiState& ui) { return plugin_screen_place(project, ui, {}); }
+
+// A page that takes its knobs three at a time in view (screen_key_sets: a Schwung module's on the MPC), under B1-B3:
+// Shift with the encoder's push and the pots reaches it too. `up`: below its top too (screen_key_up, as last read),
+// B1 BACK there.
+inline bool plugin_screen_sets(const Project& project, const UiState& ui, const std::array<TrackFreeze, track_count>& freeze) {
+    const auto at = plugin_screen_place(project, ui, freeze);
+    return at.entry >= 0 && at.area == 0 && ui.plugin_panel.screen && (ui.plugin_panel.screen_keys & screen_key_sets);
+}
+inline bool plugin_screen_below(const Project& project, const UiState& ui, const std::array<TrackFreeze, track_count>& freeze) {
+    return plugin_screen_sets(project, ui, freeze) && (ui.plugin_panel.screen_keys & screen_key_up);
 }
 
 // A plug-in just picked onto the track from Stage (Context::choose_plugin sets ui.plugin_screen_due) opens on EDIT;

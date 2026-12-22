@@ -17,6 +17,7 @@ void song_copy(Context& c); // Shift + Erase: the clip after itself, as DUPLICAT
 // In hand on Song, for Push or B3 PLACE to place at the cursor, again and again, until B1 CANCEL, Erase or another page:
 void song_copy_bars(Context& c);                   // Shift + Erase with a loop range: its bars (issue 60)
 void song_insert_sequence(Context& c, unsigned n); // the Menu on Sequences: sequence n, Song opened at its end (issue 129)
+void song_move_clip(Context& c);                   // the Menu on Song: the clip at the cursor in hand, to move (issue 121)
 void song_copy_part(Context& c);                   // the Menu on Song: the part at the cursor, on every track (issue 129)
 // The clip on lane `from_track` at bar `from_bar` copied onto lane `to_track` at `to_bar` (a device's Copy held + two
 // pads); onto another track's lane its pattern goes too, into that track's first empty one. False when none moved.
@@ -26,6 +27,8 @@ void song_view_all(Context& c);  // PAD BANK tap on Song: every lane at once, or
 // after itself; the project under Project's cursor deleted (asked first) or duplicated. False with nothing there.
 bool chain_erase(Context& c);
 bool chain_copy(Context& c);
+bool note_fx_erase(Context& c); // the same on Stage's MIDI FX (pages/note_fx_page.cpp)
+bool note_fx_copy(Context& c);
 bool project_erase(Context& c);
 bool project_copy(Context& c);
 // B3 on the Project list's questions (UiState::Ask::DeleteProject, RevertProject, LoadLoses): the job asked about.
@@ -47,7 +50,7 @@ extern const PageSpec stage_page, keys_page, sounds_page, edit_page, roll_page, 
     pad_mix_page, pad_filter_page, filter_env_page, knob_fx_page, compressor_page, flex_beat_page,
     fader_page, midi_config_page, card_access_page, looper_page, plugins_page,
     plugin_presets_page, print_page, auto_sample_page, stems_page,
-    mixer_page, overview_page, workflow_page, usb_device_page;
+    mixer_page, overview_page, workflow_page, usb_device_page, modules_page, network_page;
 // A step button of the bar in view (step 0-15), as Step Edit's STEPS pads: a note put on its press, cleared by
 // its tap (a device with step buttons of its own: Ableton Move, melodee/move/); and a step held turned by the wheel.
 void step_button(Context& c, unsigned step, uint8_t velocity, bool down);

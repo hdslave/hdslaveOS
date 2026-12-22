@@ -89,9 +89,11 @@ void Context::launch_scene(unsigned scene, bool quiet) {
         if (target == scene_plays_on) continue; // it keeps nothing for the track: it plays on
         if (target == scene_stops) { track_off(t, at); continue; }
         auto& pattern = patterns.at[t][unsigned(target)];
-        // Silent, as long as the sequence; one frozen without notes keeps the length its print was made at.
-        if (pattern.empty() && !pattern_frozen(t, unsigned(target)) && length && (pattern.length != length || pattern.free != free_now)) {
-            pattern.length = length; pattern.free = free_now;
+        // Silent, as long as the sequence; one frozen without notes keeps the length its print was made at, and one with
+        // Free picked by hand keeps it.
+        if (pattern.empty() && !pattern_frozen(t, unsigned(target)) && !pattern.grows_alone() && length
+            && (pattern.length != length || pattern.free != free_now)) {
+            pattern.length = length; pattern.free = free_now; pattern.free_alone = false;
             sync_pattern(t, unsigned(target));
         }
         launch(t, unsigned(target), at);
@@ -222,7 +224,7 @@ void Context::copy_scene(unsigned from, unsigned to) {
     }
     for (const auto& p : edit.patterns_after) restore_pattern(p.track, p.pattern, p.value);
     edit.scene_after = std::make_unique<SceneState>(scene_state(project, to));
-    edits.push(std::move(edit));
+    if (!edits.push(std::move(edit))) return;
     dirty = true;
     // "To SEQ 3"; tracks with no free pattern share theirs between the two: "2 patterns shared" (N9-A).
     if (shared) notice(ui::Icon::Warn, std::to_string(shared) + (shared == 1 ? " clip shared" : " clips shared"));
@@ -244,8 +246,8 @@ void Context::set_follow(Binding::Kind kind, int value) {
     if (f != was) sync_pattern(ui.track, track().pattern);
 }
 
-// B3 ALL on SCENES: the pattern in hand's follow action onto the pattern every other used track is on (with
-// notes, not off); one undo.
+// B3 ALL on SCENES: the pattern in hand's follow action onto the pattern every other used track is on (follow_lands());
+// one undo.
 void Context::follow_to_column() {
     PatternFollow f = pattern().follow;
     Edit edit;
@@ -255,7 +257,7 @@ void Context::follow_to_column() {
         const auto& tr = project.tracks[t];
         const unsigned at = tr.pattern % pattern_count;
         const auto& p = patterns.at[t][at];
-        if (t == ui.track % track_count || !tr.used() || tr.off || p.empty() || p.follow == f) continue;
+        if (t == ui.track % track_count || !follow_lands(project, patterns, t, sequences_on(ui)) || p.follow == f) continue;
         Pattern after = p;
         after.follow = f;
         edit.patterns_before.push_back({uint8_t(t), uint8_t(at), p});
@@ -338,9 +340,14 @@ void Context::follow_tick() {
             moved = true;
         }
     }
+    if (now - scene_clips_at >= 50) { // what NEXT and PREV stop at without notes (issue 212): scenes' edits heard soon enough
+        scene_clips_at = now;
+        const auto clips = scene_clips(project, patterns, sequences_on(ui));
+        for (unsigned t = 0; t < track_count; ++t) host.set_scene_clips(t, clips[t]);
+    }
     // The tracks followed into another sequence: it is the one in hand, and its pad lights (issue 132).
     if (moved && sequences_on(ui))
-        if (const int now = sequence_playing(project, host.stopped_tracks()); now >= 0) project.scene = uint8_t(now);
+        if (const int now = sequence_playing(project, patterns, host.stopped_tracks()); now >= 0) project.scene = uint8_t(now);
     // The bank in view follows the selected track's pattern (playing, else the one that will) when that changes.
     unsigned shown = host.playing() ? unsigned(host.pattern_of(ui.track % track_count)) % pattern_count : track().pattern % pattern_count;
     if (int(shown) != ui.bank_seen) { ui.bank_seen = int16_t(shown); ui.pattern_bank = uint8_t(shown / pattern_pads); }

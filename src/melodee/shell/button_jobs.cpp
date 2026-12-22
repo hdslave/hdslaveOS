@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/button_jobs.h"
+#include "melodee/shell/input_choices.h"
 #include "melodee/shell/app_profile.h"
 #include "melodee/shell/features.h"
 #include "melodee/shell/erase_copy.h"
@@ -34,7 +35,7 @@ bool button_has_job(const Project& project, const UiState& ui, SurfaceButton but
     switch (button) {
     case B::Chop: return kit && track.pads[track.last_pad % sampler_pads].used(); // the last pad's sample
     case B::Loop: return true;         // the last pad's loop (a kit); held, the loop grid; with 16 Levels, the Looper
-    case B::SampleRecord: return kit;  // Record; elsewhere it only says it wants a kit
+    case B::SampleRecord: return kit || note_take_track(track); // Record
     case B::Erase: // pads or keys that clear, patterns with Seq held, a pot with a parameter, the fader's lane, the thing
                    // in focus (shell/erase_copy.h), or Copy
         return kit_pads || key_pads || erase_pots || ui.seq_held || ui.pad_bank || erase_tap_page(ui) || ui.page == PageId::Motion
@@ -66,7 +67,7 @@ bool button_has_shift_job(const Project& project, const UiState& ui, SurfaceButt
     case B::SixteenLevels: return project.tracks[ui.track % track_count].used(); // the 16 Levels type
     case B::TopLeft: case B::TopMiddle: { // Loop Lock, Normalize on a kit's Stage TRIM; Extract, Split on Chop; LOAD, CLEAR on LAYERS; Patterns', Step Edit's; Record's
         if (ui.page == PageId::Patterns || ui.page == PageId::StepEdit) return true; // SCENE, FOLLOW; PADS, TIE
-        if (ui.page == PageId::Record) return button == B::TopMiddle && !stock_record(); // KNOB FX on the input
+        if (ui.page == PageId::Record) return !stock_record() && (button == B::TopMiddle || note_take_track(project.tracks[ui.track % track_count])); // NOTES; KNOB FX on the input
         if (!kit) return false;
         if (ui.page == PageId::Chop || ui.page == PageId::LayersPage) return true;
         const auto& tr = project.tracks[ui.track % track_count];
@@ -82,7 +83,7 @@ bool button_has_shift_job(const Project& project, const UiState& ui, SurfaceButt
                 && tr.pads[tr.last_pad % sampler_pads].used()) return true;
         }
         return (ui.page == PageId::Chop && kit) || ui.page == PageId::Punch || ui.page == PageId::Patterns || ui.page == PageId::Scenes || ui.page == PageId::StepEdit || ui.page == PageId::ModPage || ui.page == PageId::Motion; // Merge; QUANTIZE on Pad FX; VARY on Patterns; ALL on Scenes; INSERT on Step Edit; ADD on MOD and MACRO; DRAW on Motion
-    case B::SampleRecord: return kit;                                            // Audio Recall
+    case B::SampleRecord: return kit || note_take_track(project.tracks[ui.track % track_count]); // Audio Recall
     case B::Erase: // Copy: what the page holds (shell/erase_copy.h), or off
         return ui.copying != UiState::Copying::Off || copy_here(project, ui, kit_pads, key_pads) != CopyHere::None;
     case B::KnobFx: case B::PadFx: return true;                                  // FX SELECT: Melodee's chains; Flex Beat

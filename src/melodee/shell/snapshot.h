@@ -3,6 +3,7 @@
 #pragma once
 #include "melodee/engine/looper.h"
 #include "melodee/model/project.h"
+#include "melodee/shell/note_picture.h"
 #include "melodee/shell/comp_trail.h"
 #include "melodee/shell/spectrum_view.h"
 #include "melodee/shell/context.h"
@@ -12,6 +13,7 @@
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/sample_library.h"
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/schwung/manager_state.h"
 #include "melodee/shell/ui_state.h"
 #include <array>
 #include <cstdint>
@@ -41,6 +43,7 @@ struct Snapshot {
     uint32_t sent_seen = 0, whole_at = 0;
     bool whole = true;
     std::shared_ptr<const TakePeaks> audio_peaks; // freeze plan F3: the takes' overviews (Context::audio_peaks)
+    std::shared_ptr<const NotePicture> note_picture; // Record to notes: the take's clip, on Record after one
     std::shared_ptr<const JamList> jams;         // jam capture: the jams kept (Context::jam_view), for JAMS
     UiState ui;
     std::vector<FindRow> find_rows; // FIND's rows in view (Context::find_rows), while it is open
@@ -61,6 +64,7 @@ struct Snapshot {
     bool following = false;                  // MIDI clock in leads the transport (parity phase 9)
     bool following_mtc = false;              // and MTC in (parity phase 9b)
     std::array<uint8_t, track_count> playing_patterns {};
+    uint32_t launches_waiting = 0; // EngineHost::launches_waiting()
     uint32_t ticks = 0;                      // ticks_per_quarter a quarter since Play
     bool song_playing = false;
     unsigned song_bar = 0;
@@ -118,6 +122,7 @@ struct Snapshot {
     std::string files_folder;          // the folder listed (empty: the internal drive's categories)
     bool files_top = true;             // nothing above it (B1 has no job)
     PluginRack::View plugins;          // the PLUG-INS picker: the folder listed
+    std::shared_ptr<const schwung::ManagerState> modules; // GET MORE: the catalog it shows (Context::catalog_view()), null none
     PluginPrograms presets;            // PRESETS: the plug-in's programs
     std::vector<std::string> own_sounds; // SOUNDS: the names of the track's engine's sounds of one's own (sound_name())
     std::shared_ptr<const PluginSkin> plugin_skin; // the plug-in in the panel's skin (plugin/plugin_skin.h), null none
@@ -164,6 +169,9 @@ struct Snapshot {
         std::vector<std::string> usb_cards;  // the USB DEVICE page: the USB audio devices' names
         unsigned usb_card_rate = 0;          // the one in use: its stream's rate (0 not streaming)
         bool usb_card_in = false, usb_card_out = false; // it records, it plays
+        std::string network;                 // SYSTEM, NETWORK: how the USB Ethernet adapter or the iPhone is doing (net/adapter.h network_words())
+        bool network_online = false;         // it is online: `network` is its address
+        std::string network_pin;             // what the web page asks a device on that network for (net/page_access.h)
         float usb_in_peak = 0, usb_out_peak = 0; // since the last frame: what it sent (after IN GAIN), what it was sent
         uint16_t plugin_keys = 0;            // PLUGIN tracks whose plug-in has a side-chain key port, a bit each (melodee-hdslave)
     } machine;

@@ -3,7 +3,7 @@
 > **Work in progress.**
 
 <p align="center"><strong>A techno OS for the Akai MPC Sample</strong><br>
-Drum machines, acid bass and kick synths with their own screens, on a 16-track groovebox OS built on <a href="https://github.com/keremimo/melodee-sample">Melodee</a> by Kerem Kiliç (Ellic Studio). Currently on Melodee v0.16.0.</p>
+Drum machines, acid bass and kick synths with their own screens, on a 16-track groovebox OS built on <a href="https://github.com/keremimo/melodee-sample">Melodee</a> by Kerem Kiliç (Ellic Studio). Currently on Melodee v1.0.4.</p>
 
 <p align="center">
   <a href="https://github.com/hdslave/hdslaveOS/releases/latest"><b>Download</b></a> ·
@@ -202,6 +202,11 @@ page and control, read the [user guide](docs/GUIDE.md).
 - **Melodee synths**: three Open MPC instruments of its own, Melodee Poly
   (analog-style polysynth), Melodee PD (phase distortion) and Melodee Chip
   (chip voice), each with factory presets.
+- **Schwung modules**: synths and effects made for Ableton Move's
+  [Schwung](https://github.com/charlesvestal/schwung).
+- **Get more**: install plug-ins from Ellic Studio and Schwung modules on the MPC
+  itself or from the web page, through a computer's internet, a USB Ethernet
+  adapter or an iPhone.
 - **Kits** of 128 pads in 8 banks, with the stock Sample mode pages (Trim,
   Mix, Amp Env, Tune, Play, Filter, Filt Env) plus Layers, Follow (tempo
   follow), Cloud (granular) and a kit filter (Shift on Filter). Each pad has
@@ -222,10 +227,15 @@ page and control, read the [user guide](docs/GUIDE.md).
   MIDI track, into an MPC keygroup program on a new keygroup track.
 - **Audio tracks**: record the input into a clip, as on the MPC 3. Each
   take has its level, start and end, fades, reverse and warp.
+- **Record to notes**: play an instrument or sing, and the notes go into a clip
+  of a plug-in, keygroup or MIDI track.
 - **MIDI tracks** for external synths and drum machines over USB-C or the
   MIDI jacks, with program changes, CC knobs and SysEx.
 - **Chords**: MPC 3 chord progressions on the pads, on any track, and a
   chord builder for your own.
+- **MIDI FX**: up to four effects that change a track's notes as they play:
+  Strum, Echo, Scale, Random, and CLAP or VST2 plug-ins. On kits (without
+  Scale) and on plug-in, keygroup and MIDI tracks.
 - **Sequencing**: 128 clips per track in 8 banks, up to 128 bars each. Step
   sequencer, piano roll, step entry, parameter locks, ratchets and trig
   conditions. Scenes (the stock app's sequences) keep their own track mutes.

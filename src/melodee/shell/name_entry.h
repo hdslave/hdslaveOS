@@ -13,14 +13,17 @@
 // The pads are a phone's keypad, 1 2 3 along the top (pads 13-15), 0 under
 // the 8 (pad 2); 1 has the signs, 0 the space. One tap is one character:
 // shell/t9.h reads the taps as words. Pads 1 and 3 the reading before and
-// the next one, pad 16 deletes, pad 12 switches to digits alone.
+// the next one, pad 16 deletes, pad 12 switches to digits alone. Pad 8
+// switches T9 off: ABC, where a key tapped again goes through its letters.
 // Only characters a card takes in a file name are offered.
 namespace melodee {
 
 enum class NameTarget : uint8_t { None, ProjectSave, ProjectSaveAs, ProjectRename, Marker, Sound, Sample, Mixdown, Bank, Scene, Track, Kit,
                                   ProjectFolder,  // issue 168: the new folder SAVE AS makes, named after the project
                                   ProjectFind,    // issue 94: FIND in the project list (shell/project_find.h)
-                                  PluginPreset }; // hdslaveOS: a user synth preset
+                                  PluginPreset,   // hdslaveOS: a user synth preset
+                                  Plugin,         // a name a plug-in's own page asks for (a search, a preset's name): answered to it
+                                  SampleAs };     // issue 203: Save Sample, a kit pad with its settings as a new file
 
 // A typed name as a folder's: no spaces at its ends, no dot at either (hidden, or the folder above). "" when nothing is left.
 inline std::string folder_name(std::string text) {
@@ -37,7 +40,11 @@ struct NameEntry {
     static constexpr unsigned capacity = 32;
     static constexpr uint32_t lit_ms = 600; // the key just tapped stays lit
     static constexpr const char* charset = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.()&'";
-    static constexpr unsigned before_pad = 0, next_pad = 2, digits_pad = 11, delete_pad = 15;
+    // NameTarget::Plugin's: every printable ASCII character, so that a page's text (a search, a value) is never changed
+    // by opening and confirming it (plugin/plugin_screen.h screen_name_most).
+    static constexpr const char* plugin_charset =
+        " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.()&'/,:;!?\"#$%*+<=>@[\\]^`{|}~";
+    static constexpr unsigned before_pad = 0, next_pad = 2, mode_pad = 7, digits_pad = 11, delete_pad = 15;
     static constexpr uint8_t by_pad = 0x1f, by_picked = 0x40; // in `by`
     // What each pad types, its digit last; "" for a pad that types nothing.
     static constexpr const char* keys[16] {"", " 0", "", "", "PQRS7", "TUV8", "WXYZ9", "", "GHI4", "JKL5", "MNO6", "", "-_.&'()1", "ABC2", "DEF3", ""};
@@ -56,6 +63,9 @@ struct NameEntry {
     bool held_typed = false;
     uint32_t held_at = 0, held_next = 0;
     bool digits = false;     // pad 12: the digits alone
+    bool abc = false;        // pad 8: T9 off, a key tapped again changes its character to the key's next one
+    int8_t tapping = -1;     // ABC: the pad whose next tap changes the character before the cursor
+    uint32_t tapped_at = 0;
     int8_t last_pad = -1;    // the pad just tapped
     uint32_t last_at = 0;
     uint8_t suggestion = 0;  // K1's place in the ready names
@@ -73,6 +83,7 @@ struct NameEntry {
     // stock_projects, saving a project: the sheet has a place (K3), the internal drive's projects or the card's, as the
     // stock app's Save sheet has (set after start()).
     bool place = false, internal = false;
+    char title[capacity] {}; // NameTarget::Plugin: what its page asks for, as it says it (set after start())
 
     // Issue 168: where SAVE AS puts the project (K3): a place in SaveFolders, the one past its last a new folder. Only
     // numbers here: the interface's state is copied as bytes (Shell::usage_mark).
@@ -100,12 +111,15 @@ struct NameEntry {
     void set(const char* value) {
         std::memset(text, 0, sizeof(text));
         length = 0;
-        for (const char* c = value; *c && length < limit; ++c) if (allowed(*c)) text[length++] = caps_only ? upper(*c) : *c;
+        for (const char* c = value; *c && length < limit; ++c) if (allows(*c)) text[length++] = caps_only ? upper(*c) : *c;
         std::memset(by, 0, sizeof(by));
         cursor = length; last_pad = -1; shut();
     }
-    void shut() { readings = words = choices = reading = 0; word = picked = false; } // the word at the cursor, changed another way
+    void shut() { readings = words = choices = reading = 0; word = picked = false; tapping = -1; } // the word at the cursor, changed another way
     static bool allowed(char c) { return c && std::strchr(charset, c) != nullptr; }
+    const char* chars() const { return target == NameTarget::Plugin ? plugin_charset : charset; } // what this name may hold
+    unsigned chars_size() const { return unsigned(std::strlen(chars())); }
+    bool allows(char c) const { return c && std::strchr(chars(), c) != nullptr; }
     static char upper(char c) { return c >= 'a' && c <= 'z' ? char(c - 32) : c; }
     static char lower_of(char c) { return c >= 'A' && c <= 'Z' ? char(c + 32) : c; }
 
@@ -121,7 +135,7 @@ struct NameEntry {
     }
 
     bool insert(char c) {
-        if (length >= limit || !allowed(c)) return false;
+        if (length >= limit || !allows(c)) return false;
         std::memmove(text + cursor + 1, text + cursor, length - cursor);
         std::memmove(by + cursor + 1, by + cursor, length - cursor);
         by[cursor] = 0; shut();
@@ -143,7 +157,9 @@ struct NameEntry {
         for (unsigned pad = 0; pad < 16; ++pad) if (*keys[pad] && std::strchr(keys[pad], upper(c))) return pad;
         return 16;
     }
-    static bool pad_used(unsigned pad) { return pad < 16 && (*keys[pad] || pad == before_pad || pad == next_pad || pad == digits_pad || pad == delete_pad); }
+    static bool pad_used(unsigned pad) { return pad < 16 && (*keys[pad] || pad == before_pad || pad == next_pad || pad == mode_pad || pad == digits_pad || pad == delete_pad); }
+    bool multitap() const { return abc && target != NameTarget::ProjectFind; } // FIND matches by key: one tap a letter
+    bool pad_on(unsigned pad) const { return pad_used(pad) && (pad != mode_pad || target != NameTarget::ProjectFind); }
     // Where the open word starts: the letters typed by keys up to the cursor, or a sign or space alone. The cursor: none.
     unsigned open_from() const {
         unsigned from = cursor;
@@ -156,12 +172,12 @@ struct NameEntry {
     unsigned char_at() const {
         unsigned at = cursor < length ? cursor : (cursor ? cursor - 1u : 0u);
         if (!length) return 0;
-        const char* p = std::strchr(charset, text[at]);
-        return p ? unsigned(p - charset) : 0;
+        const char* p = std::strchr(chars(), text[at]);
+        return p ? unsigned(p - chars()) : 0;
     }
     static unsigned charset_size() { return unsigned(std::strlen(charset)); }
     void set_char(unsigned index) {
-        char c = charset[index % charset_size()];
+        char c = chars()[index % chars_size()];
         if (caps_only) c = upper(c);
         if (!length) { insert(c); return; }
         unsigned at = cursor < length ? cursor : cursor - 1u;
@@ -184,7 +200,7 @@ struct NameEntry {
         return true;
     }
     void step_char(int way) {
-        unsigned n = charset_size();
+        unsigned n = chars_size();
         set_char((char_at() + n + unsigned(way % int(n) + int(n))) % n);
     }
     // The stock app's Save Sample (app_profile stock_record): the cursor is on a character, or on the free place after

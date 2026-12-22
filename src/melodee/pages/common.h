@@ -3,9 +3,13 @@
 #pragma once
 #include "melodee/engine/effect_info.h"
 #include "melodee/pages/page.h"
+#include "melodee/shell/device_jobs.h"
 #include "melodee/ui/chrome.h"
 #include "melodee/ui/knobs.h"
+#include "melodee/ui/widgets.h"
 #include <array>
+#include <functional>
+#include <vector>
 
 // Pieces most pages share: the standard header, the track tag, the knob
 // cards built from the page's Bindings, the Play group's soft keys, and the
@@ -100,9 +104,34 @@ juce::String cell_name(const juce::String& name, bool capitals);
 // the effect in hand under it, its name and family and what it does to sound drawn from its own values: a tail
 // for space, taps for time, a wave for motion, a curve for dirt, a response for tone, the gain curve for dynamics.
 ui::Icon family_icon(Family f);
+// Their parts, Stage's MIDI FX's too (pages/note_fx_page.cpp): a row of slots, `sign` drawing one's glyph round its
+// middle; Push and a plus for an open slot; a name with its family beside it.
+struct SlotCell { juce::String name; bool bypass = false; std::function<void(float x, float y, juce::Colour ink)> sign; };
+void slot_row(ui::Paint& p, const std::vector<SlotCell>& used, unsigned size, unsigned cursor, juce::Colour c, float y);
+void slot_hint(ui::Paint& p, float y, float bottom);
+void slot_title(ui::Paint& p, const juce::String& name, const juce::String& family, bool bypass, float y);
+// And the picker's (pages/chain_page.cpp): its panel, a family in the left column, an effect in the two on the right,
+// or the card's Plugins folder there, one Push away.
+void picker_panel(ui::Paint& p);
+void picker_family(ui::Paint& p, unsigned row, ui::Icon glyph, const juce::String& name, const juce::String& count, bool on, bool focus, juce::Colour c);
+void picker_effect(ui::Paint& p, unsigned n, const juce::String& name, bool built, bool on, juce::Colour c);
+void picker_plugins(ui::Paint& p, bool on, juce::Colour c);
+// A card of an effect's sheet (shell/device_jobs.h): `at` its slot of `count` in use.
+ui::CardItem device_card(const Snapshot& s, DeviceJob job, int entry, bool bypass, unsigned at, unsigned count);
 void fx_strip(ui::Paint& p, const Chain& chain, unsigned cursor, juce::Colour c, float y);
 void fx_in_hand(ui::Paint& p, const Snapshot& s, const Chain& chain, unsigned cursor, juce::Colour c, float y, float bottom);
+// A plug-in in hand, a chain's or a MIDI FX's: its own strip or its skin's down to the bottom, else its name, then its
+// state or its page; `sound`: its sound as it plays too (a MIDI FX has none).
+void plugin_in_hand(ui::Paint& p, const Snapshot& s, unsigned entry, bool bypass, bool sound, juce::Colour c, float y, float bottom);
+// Why a plug-in does not play, in a word or two: NOT INSTALLED (its file not on the card: removed), STOPPED, else on its
+// page (`page`, PANEL) MISSING LIBRARY or WON'T OPEN, in a slot's line WON'T OPEN. "": it plays, or is opening.
+juce::String plugin_trouble(const PluginPanel& panel, bool page);
 void effect_drawing(ui::Paint& p, const EffectSlot& slot, float x, float y, float w, float h, juce::Colour c);
+
+// The plug-in picker's slot (pages/plugins_page.cpp), GET MORE's too: what it loads into, for the header
+// ("INSTRUMENT", "TRACK FX 2", "MIDI FX 1"), and the plug-in the slot holds now (null none).
+juce::String plugin_target_text(const Snapshot& s);
+const PluginRef* plugin_target_ref(const Snapshot& s);
 
 // Draws soft keys, header and knob strip; the page draws the picture.
 void frame(ui::Paint& p, const Snapshot& s, const ui::SoftKeys& keys, const ui::Header& header);
@@ -123,7 +152,16 @@ void draw_plugin_page(ui::Paint& p, const Snapshot& s, unsigned entry, const ui:
 // draws nothing over but its MENU, notices and questions.
 bool plugin_screen_shown(const Snapshot& s, uint8_t area = 0); // area 1: an effect's strip under its chain's slots
 void draw_screen_picture(ui::Paint& p, const ScreenPicture& picture, float x, float y);
+// A plug-in's own page under B1-B3 (plugin_screen_shown()): its picture; one drawn for a smaller screen shown twice as
+// large at the top, and under it, where it takes its knobs three at a time, which three are in hand and their cards.
+void draw_plugin_screen(ui::Paint& p, const Snapshot& s);
+// B1 on such a page while it is below its top (shell/screen_view.h plugin_screen_below()): BACK, up a level of it.
+void plugin_up_key(ui::SoftKeys& keys, const Snapshot& s);
 int screen_picture_scale(const ScreenPicture& picture); // 2 for one drawn for a smaller screen than the MPC's
+// Where an effect's strip under its chain's slots (a MIDI FX's under its slots too) shows the plug-in's own picture.
+juce::Rectangle<float> screen_strip_box(const ScreenPicture& picture);
+// The picture drawn into `box` (its pixels kept square).
+void draw_screen_picture_in(ui::Paint& p, const ScreenPicture& picture, juce::Rectangle<float> box);
 // An effect plug-in in a chain (pages/fx_drawing.cpp): its page line and its sound as it plays, from x, y over w x h.
 void draw_plugin_sound(ui::Paint& p, const Snapshot& s, float x, float y, float w, float h);
 // An effect's skin strip (docs/PLUGIN_PAGES.md, Skins) under the chain row, at x, y (320 x 92), where it has one and
@@ -131,6 +169,9 @@ void draw_plugin_sound(ui::Paint& p, const Snapshot& s, float x, float y, float 
 bool plugin_strip_shown(const Snapshot& s, unsigned entry);
 void draw_plugin_strip(ui::Paint& p, const Snapshot& s, float x, float y);
 juce::String plugin_name(const Snapshot& s, unsigned entry); // its own name once open, else its file's
+// The rows of three of the plug-in in view: `way` rows on, held at both ends; to the first of the page after or before.
+void step_plugin_rows(Context& c, unsigned entry, int way);
+void step_plugin_page(Context& c, unsigned entry, int way);
 
 // Defaults: pads play the selected track, Minus / Plus move its octave.
 void play_pad(Context& c, unsigned pad, uint8_t velocity, bool down);

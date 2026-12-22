@@ -33,7 +33,7 @@ namespace move {
 // under its lock (Shell::console()), each an undo step where it edits.
 //
 // The knobs (Kerem, 2026-11-30): knobs 1-3 are the page's K1-K3, 4-6 their Shift cards, 7 the fader's job;
-// knob 8 has none.
+// knob 8 has none. A kit pad's PLAY page has a value on each of the eight (Kerem, 2026-12-17, pad_play_knobs()).
 //
 // input() and tick() run on the MIDI thread.
 class MoveLayer {
@@ -80,6 +80,7 @@ private:
     void pot(unsigned card, bool shift, int delta, bool fine, uint32_t now);
 
     // Jobs by area (move_jobs.cpp).
+    bool new_track_job(bindings::Job job, const bindings::Use& u, const bindings::Where& w, uint32_t now); // before the rest
     bool pad_job(bindings::Job job, const bindings::Use& u, const bindings::Where& w, uint32_t now);
     bool step_job(bindings::Job job, const bindings::Use& u, const bindings::Where& w, uint32_t now);
     bool door_job(bindings::Job job, const bindings::Use& u, const bindings::Where& w, uint32_t now);
@@ -89,11 +90,13 @@ private:
     bool key_job(bindings::Job job, const bindings::Use& u, const bindings::Where& w, uint32_t now);
     bool more_job(bindings::Job job, const bindings::Use& u, const bindings::Where& w, uint32_t now); // move_jobs_more.cpp
     bool rest_job(bindings::Job job, const bindings::Use& u, const bindings::Where& w, uint32_t now); // move_jobs_rest.cpp
+    bool track_picked(unsigned to, uint32_t now); // the track options' COPY or MOVE waiting for its track: done; false when none waits
     bool chop_pad(const bindings::Use& u, uint8_t velocity, uint32_t now); // a Chop pad: its slice of the 32 in view
     // A shell job under its lock as one undo step (Shell::console(), shell/undo_scope.h's PageEdit).
     // What each pad plays straight away (direct_pads.cpp), worked out on the MIDI thread under the shell's lock after
     // every input and every pass of the lights.
     void publish_direct(const Context& c, const bindings::Where& w);
+    void end_handed(uint32_t value, uint32_t now); // a handed press a module's page took: its note ends
     void edit(uint32_t now, const std::function<void(Context&)>& job);
     void look(uint32_t now, const std::function<void(Context&)>& job); // the same, nothing kept for undo
     // The same as one undo step of the selected track's pattern (shell/undo_scope.h pattern_scope()), whatever page is
@@ -114,12 +117,13 @@ private:
     int copy_track_from = -1;  // Copy held: the track (0-15) a track button or a step picked to copy or move, until the next
     unsigned song_page = 0;    // Song: the eight bars on the pads
     unsigned print_choice = 0; // PRINT's wheel: FREEZE, DEEP FREEZE, ALL, NONE, UNFREEZE
-    bool filling = false;      // Loop held while playing: Fill until it is let go
+    bool filling = false;      // Capture held while playing: Fill until it is let go
     int fader_position = 64;   // knob 7 as the MPC's absolute fader, 0-127
     std::array<int16_t, 16> soloed_pad {}; // by track: the kit pad Shift + Mute + a pad soloed + 1, 0 none (solos_off())
     std::array<int8_t, move_surface::pads> sounding {}; // the shell pad (0-31) a Move pad holds down + 1, 0 none
     uint32_t page_pads = 0;    // the Move pads (a bit each) whose press went to a module's page alone (its keyboard)
     std::array<std::atomic<uint32_t>, move_surface::pads> direct {}; // valid | track << 16 | key, 0 none (direct_pads.cpp)
+    std::array<std::atomic<uint32_t>, move_surface::pads> handed {}; // what hand() played for a pad's press, until input() has it
     std::atomic<uint8_t> direct_response {1};
     std::atomic<uint64_t> processed_ns {0}; // the last control's stamp the MIDI thread has taken
     uint64_t other_ns = 0;                   // audio thread: the last control's stamp other than a pad

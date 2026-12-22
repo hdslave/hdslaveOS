@@ -96,6 +96,8 @@ def dependency_licenses():
         "JUCE-LICENSE.md": deps / "JUCE/LICENSE.md",
         "VST3-SDK-LICENSE.txt": hosting / "VST3_SDK/LICENSE.txt",
         "CLAP-LICENSE.txt": deps / "clap/LICENSE",
+        "Schwung-LICENSE.txt": deps / "schwung/LICENSE",
+        "QuickJS-LICENSE.txt": deps / "quickjs/LICENSE",
     }
     for lib in ("lilv", "lv2", "serd", "sord", "sratom"):
         paths[f"LV2-{lib}-COPYING.txt"] = hosting / "LV2_SDK" / lib / "COPYING"
@@ -112,14 +114,26 @@ def dependency_licenses():
     return {name: path.read_bytes() for name, path in paths.items()}
 
 
-def collect(binary, version, commit, stems=ROOT / "build/stems"):
-    """Every file of the zip, as {path in zip: bytes}. `stems`: the stem separator as tools/stems/build.py leaves it."""
+NOTES_FILES = ("melodee-notes", "libonnxruntime.so.1", "guitar.onnx", "piano.onnx")
+IPHONE_FILES = ("usbmuxd", "iphone-link")
+
+
+def collect(binary, version, commit, stems=ROOT / "build/stems", notes=ROOT / "build/notes",
+            iphone=ROOT / "build/iphone"):
+    """Every file of the zip, as {path in zip: bytes}. `stems`: the stem separator as tools/stems/build.py leaves it;
+    `notes`: the note program as tools/notes/build.py does; `iphone`: the iPhone's programs as tools/iphone/build.py does."""
     device = base_device()
     if not binary.is_file():
         raise RuntimeError(f"Missing {binary}; run ./release.sh")
     for name in ("melodee-stems", "spleeter-4stems.f16"):
         if not (stems / name).is_file():
             raise RuntimeError(f"Missing {stems / name}; run ./release.sh")
+    for name in NOTES_FILES:
+        if not (notes / name).is_file():
+            raise RuntimeError(f"Missing {notes / name}; run ./release.sh")
+    for name in IPHONE_FILES:
+        if not (iphone / name).is_file():
+            raise RuntimeError(f"Missing {iphone / name}; run ./release.sh")
     files = {f"{PACKAGE}/sample-base": binary.read_bytes()}
     for name in device.SD_FILES[1:]:
         files[f"{PACKAGE}/{name}"] = (BASE / "install" / name).read_bytes()
@@ -139,8 +153,11 @@ def collect(binary, version, commit, stems=ROOT / "build/stems"):
     files[f"{licenses}/ellic-core-LICENSE.txt"] = (ROOT / "core/LICENSE").read_bytes() # the core/ submodule, MIT
     # The plug-in SDK's host library (sdk/sample-plugin-sdk/host/src) is built into the binary: its MIT notice too.
     files[f"{licenses}/sample-plugin-sdk-LICENSE.txt"] = (ROOT / "sdk/sample-plugin-sdk/LICENSE").read_bytes()
+    # The build dependencies' licences (fonts, JUCE, VST3 SDK, CLAP, LV2, armhf runtime), as the build exported them.
     for name, data in dependency_licenses().items():
         files[f"{licenses}/{name}"] = data
+    # Schwung's 5x7 font, adapted from oled-font-5x7 (MIT, Suz Hinton): its licence kept in release/licenses/.
+    files[f"{licenses}/oled-font-5x7-LICENSE.txt"] = (ROOT / "release/licenses/oled-font-5x7-LICENSE.txt").read_bytes()
     # Stems (src/melodee/shell/stems.h): the separating program and its model stay on the card, in a folder of
     # their own; Melodee copies the program into RAM for a job. SpleeterRT, Deezer's Spleeter model and OpenBLAS:
     # their licences beside the others.
@@ -148,6 +165,16 @@ def collect(binary, version, commit, stems=ROOT / "build/stems"):
     files[f"{PACKAGE}/stems/spleeter-4stems.f16"] = (stems / "spleeter-4stems.f16").read_bytes()
     for path in sorted((stems / "licenses").glob("*")):
         files[f"{licenses}/stems/{path.name}"] = path.read_bytes()
+    # Record to notes on GUITAR and PIANO (src/melodee/shell/note_program.h): the same way.
+    for name in NOTES_FILES:
+        files[f"{PACKAGE}/notes/{name}"] = (notes / name).read_bytes()
+    for path in sorted((notes / "licenses").glob("*")):
+        files[f"{licenses}/notes/{path.name}"] = path.read_bytes()
+    # An iPhone's internet (src/melodee/net/iphone_tether.h): the same way.
+    for name in IPHONE_FILES:
+        files[f"{PACKAGE}/iphone/{name}"] = (iphone / name).read_bytes()
+    for path in sorted((iphone / "licenses").glob("*")):
+        files[f"{licenses}/iphone/{path.name}"] = path.read_bytes()
     files[TOP] = (BASE / "install/top-autorun.sh").read_bytes()
     assert all(name.startswith("autorun/") or name == TOP for name in files), "the zip is the autorun folder and its top autorun.sh"
     return files

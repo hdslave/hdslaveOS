@@ -3,10 +3,11 @@
 # Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 # Build Melodee for the MPC Sample (linux/arm64) in its build image (the base's
 # plus tools/plugin_support/Dockerfile),
-# and the stem separator beside it (make stems, tools/stems/build.py),
-# then run the tests, the sound self-test, the monkey test (random hands on every
-# control, src/melodee/monkey.cpp), the page previews, the MPC's and Ableton Move's
-# (build/melodee-move-preview) (and that the HDSLAVE flare decodes), the boot film
+# and the stem separator, the note program and the iPhone's programs beside it (make stems, tools/stems/build.py; make
+# notes, tools/notes/build.py; make iphone, tools/iphone/build.py),
+# then run the tests (tools/run_tests.py), the sound self-test, the monkey test (random hands on every
+# control, src/melodee/monkey.cpp), the Move jobs and the note-program check, the page previews, the MPC's and Ableton
+# Move's (build/melodee-move-preview) (and that the HDSLAVE flare decodes), the boot film
 # (it fails when its frames do not decode) and the screensaver (it fails when the
 # hdslaveOS name does not draw).
 set -euo pipefail
@@ -15,9 +16,18 @@ cd "$(dirname "$0")"
 # The version the Credits page shows: ./release.sh names it, else git describe.
 MELODEE_VERSION=$(printf %s "${MELODEE_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}" | tr -cd 'A-Za-z0-9._+-')
 export MELODEE_VERSION
-docker build --platform linux/arm64 -t sample-base-builder base/tools
+sha() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-64; }
+# An image is built again only when its Dockerfile (or the base's, under Melodee's) changed: the hash is the image's
+# label. (Built every time, the base image got a new digest each run and Melodee's apt-get ran again, a minute.)
+image() {
+    if [ "$(docker image inspect -f '{{index .Config.Labels "melodee.dockerfile"}}' "$1" 2>/dev/null)" != "$2" ]; then
+        docker build --platform linux/arm64 --label "melodee.dockerfile=$2" -t "$1" "$3"
+    fi
+}
+BASE_IMAGE=$(sha < base/tools/Dockerfile)
+image sample-base-builder "$BASE_IMAGE" base/tools
 # Melodee's own image on top: the plug-in support pack's cross compiler and GUI libraries.
-docker build --platform linux/arm64 -t melodee-builder tools/plugin_support
+image melodee-builder "$(cat base/tools/Dockerfile tools/plugin_support/Dockerfile | sha)" tools/plugin_support
 
 container=
 stage=
@@ -33,13 +43,15 @@ trap 'exit 143' TERM
 container=$(docker create --platform linux/arm64 --ulimit stack=268435456:268435456 \
     -e MELODEE_VERSION melodee-builder sh -ec '
     python3 tools/dependencies.py
-    make -j4
+    make -j$(nproc)
     make stems
-    python3 -m unittest discover -s tests -v
-    python3 -m unittest discover -s core/tests -v
+    make notes
+    make iphone
+    python3 tools/run_tests.py
     build/melodee --self-test build/test.wav
     build/melodee --melodee-monkey
     build/melodee --melodee-move-jobs
+    build/melodee --melodee-record-notes
     mkdir -p build/melodee-preview build/melodee-move-preview build/boot build/saver
     build/melodee --melodee-preview build/melodee-preview
     build/melodee --melodee-move-preview build/melodee-move-preview

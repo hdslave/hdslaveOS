@@ -34,9 +34,11 @@ uint32_t word(const unsigned char*& at) {
     return v;
 }
 
+} // namespace
+
 // "MPS1", a count, then each file: its name's length and name (relative), its mode, its size and bytes.
-bool unpack(const unsigned char* at, const unsigned char* end, const fs::path& into) {
-    if (end - at < 8 || std::memcmp(at, "MPS1", 4) != 0) return false;
+bool unpack_files(const unsigned char* at, const unsigned char* end, const std::string& into) {
+    if (!at || !end || end - at < 8 || std::memcmp(at, "MPS1", 4) != 0) return false;
     at += 4;
     uint32_t count = word(at);
     std::error_code error;
@@ -48,7 +50,7 @@ bool unpack(const unsigned char* at, const unsigned char* end, const fs::path& i
         at += name_length;
         uint32_t mode = word(at), size = word(at);
         if (uint32_t(end - at) < size || name.find("..") != std::string::npos) return false;
-        fs::path file = into / name;
+        fs::path file = fs::path(into) / name;
         fs::create_directories(file.parent_path(), error);
         std::ofstream out(file, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(at), size);
@@ -64,6 +66,8 @@ bool unpack(const unsigned char* at, const unsigned char* end, const fs::path& i
 // process given a plug-in stage of its own (MELODEE_PLUGIN_STAGE: a test run, the screen tool beside the live app)
 // unpacks beside that stage: one process never removes or rewrites the libraries another has loaded (which killed
 // test runs side by side with SIGBUS, or left their plug-ins unable to open).
+namespace {
+
 fs::path support_root() {
     if (const char* own = std::getenv("MELODEE_PLUGIN_STAGE"); own && *own) { // absolute (the bridge's juce::File
         std::error_code e;                                                        // needs it), or with none to be had a
@@ -109,7 +113,7 @@ bool ensure_plugin_support() {
     fs::path into = support_root();
     std::error_code error;
     fs::remove_all(into, error);
-    if (!unpack(melodee_plugin_support, melodee_plugin_support_end, into)) return false;
+    if (!unpack_files(melodee_plugin_support, melodee_plugin_support_end, into.string())) return false;
     unpacked = into.string();
     load_stubs(into);
     return true;

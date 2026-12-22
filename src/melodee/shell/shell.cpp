@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/app_profile.h"
+#include "melodee/shell/input_choices.h"
 #include "melodee/shell/shell.h"
 #include "melodee/shell/files_view.h"
 #include "melodee/shell/fader_job.h"
@@ -32,6 +33,8 @@
 #include <chrono>
 #include "melodee/shell/takeover.h"
 #include "melodee/shell/mute_mode.h"
+#include "melodee/shell/note_fx_jobs.h"
+#include "melodee/shell/note_fx_view.h"
 #include "melodee/shell/note_repeat.h"
 #include "melodee/shell/pad_light.h"
 #include <cstdio>
@@ -96,6 +99,7 @@ Shell::Shell(EngineHost& host)
 
 void Shell::load_engine() {
     host.load(*project_, *patterns_);
+    context_.note_key_sent.reset();
 }
 
 void Shell::start_settings(const std::string& text) {
@@ -178,6 +182,7 @@ void Shell::midi_output(MidiOutput& out, MidiIo::Clock::time_point at, uint32_t 
     fader_rest(context_); // a pitch bend the fader left, back to the middle once nothing holds it there
     context_.flush_motion(); // recorded Motion the audio thread has not had yet (roadmap P1)
     context_.take_arp_notes(); // and Note Repeat's notes under Seq Record
+    context_.live_tick(); // a note LIVE found, woken for
     midi_io.pump(context_, out, at);
 }
 
@@ -335,6 +340,31 @@ Binding Shell::console_card(unsigned n, bool shift) {
     if (n == 3) return fader_job(*project_, ui_).binding; // the fader, after the cards
     if (n > 2) return {};
     return page_bindings(*project_, ui_, context_.pattern(), shift)[n];
+}
+
+Binding Shell::console_knob(unsigned n, bool& on) {
+    std::lock_guard<std::mutex> guard(lock);
+    const auto play = pad_play_knobs(*project_, ui_);
+    on = play.on;
+    return on && n < play.knobs.size() ? play.knobs[n] : Binding {};
+}
+
+bool Shell::console_knob_turn(unsigned n, int steps, bool fine, uint32_t now) {
+    std::lock_guard<std::mutex> guard(lock);
+    const auto play = pad_play_knobs(*project_, ui_);
+    if (!play.on || n >= play.knobs.size()) return false;
+    ++context_.heavy_serial;
+    context_.now = now;
+    last_input_ = now;
+    if (!steps || ui_.loading || ui_.update.phase != 0 || card_owns_controls(ui_)) return true;
+    if (ui_.menu || ui_.history || ui_.options != UiState::Options::None || ui_.ask != UiState::Ask::None) return true; // a sheet over it
+    const auto& b = play.knobs[n];
+    if (!b.bound()) return true;
+    if (ui_.shift) ui_.shift_used = true;
+    ui_.knob_turned = int8_t(n); ui_.knob_turned_at = now; ui_.turning = -1;
+    if (fine) context_.fine_edit(b, steps);
+    else context_.apply(b, std::clamp(b.value + steps, b.min, b.max));
+    return true;
 }
 
 // As pot() turns a card, the pot's position left out: the console turns it by steps (melodee/console/).
@@ -599,19 +629,26 @@ void Shell::press(Button b, bool pressed) {
         // Only the soft keys answer: B1 stays (even while a save to leave after is on its way), B2 turns
         // the MPC off, B3 leaves for the stock app. Push presses the key the wheel highlights.
         if (b == Button::WheelPush && !ui.exit_off) b = ui.exit_pick == 2 ? Button::TopRight : ui.exit_pick == 1 ? Button::TopMiddle : Button::TopLeft;
-        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_saved = ui.exit_asked = false; leave_after_save = -1; off_after_save = false; }
+        if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_saved = ui.exit_asked = ui.exit_unsaved = false; leave_after_save = -1; off_after_save = false; }
         if ((b == Button::TopMiddle || b == Button::TopRight) && leave_after_save < 0) {
             off_after_save = ui.exit_off = b == Button::TopMiddle;
             context_.send({Command::Type::Stop});
             context_.send({Command::Type::AllNotesOff, 255});
-            // The project goes to the card first (a new file if it has none); then away. Autosave Off (issue 18):
-            // never saved here, it stays as it was last saved.
+            context_.held_leave = {}; // a way out of the project waiting for its save: leaving Melodee instead
+            // The project goes to the card first (a new file if it has none); then away, once its file is written
+            // (Shell::lights; refused: Melodee stays, exit_unsaved, task 8F). Autosave Off (issue 18): never saved
+            // here, it stays as it was last saved; a save already on its way (SAVE) is waited for all the same.
             ProjectStore::View v;
             if (store_) store_->view(v);
-            if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) { leave_after_save = int(store_->saves()) + 1; context_.save_project(); }
-            else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) { leave_after_save = int(store_->saves()) + 1; context_.autosave_temp(); } // the stock app's temp project, as it leaves it
-            else if (off_after_save) { ui.exit_saved = true; off_saved_at = context_.now; } // nothing to save: the second, then off
-            else leave.store(true);
+            if (!ui.exit_unsaved) { // its save refused (said so): now leaves without it
+                if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) leave_after_save = int(context_.save_project());
+                else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) leave_after_save = int(context_.autosave_temp()); // the stock app's temp project, as it leaves it
+                else if (const uint32_t out = context_.latest_save_out()) leave_after_save = int(out);
+            }
+            if (leave_after_save < 0) {
+                if (off_after_save) { ui.exit_saved = true; off_saved_at = context_.now; } // nothing to save: the second, then off
+                else leave.store(true);
+            }
         }
         return;
     }
@@ -668,7 +705,7 @@ void Shell::press(Button b, bool pressed) {
             if (ui.page != PageId::Stage) context_.open(PageId::Stage);
             break;
         }
-        if (context_.track().engine != EngineKind::Sampler) { context_.open_print_sheet(); break; } // freeze plan F2c: PRINT
+        if (context_.track().engine != EngineKind::Sampler && !note_take_track(context_.track())) { context_.open_print_sheet(); break; } // freeze plan F2c: PRINT
         if (ui.page != PageId::Record) context_.open(PageId::Record);
         else context_.record_button();
         break;
@@ -748,6 +785,8 @@ void Shell::press(Button b, bool pressed) {
         }
         else if (ui.shift && ui.page == PageId::Mixer && ui.mixer_bank == 0 && context_.track().used()) page.push(context_); // the Name sheet (pages/mixer_page.cpp)
         else if (ui.shift && stock_controls() && ui.page == PageId::Stage) page.push(context_); // the stock app: the card before
+        else if (ui.shift && note_fx_hand(*project_, ui) >= 0 && !ui.sheet_open) page.push(context_); // a MIDI FX's sheet (pages/note_fx_page.cpp)
+        else if (ui.shift && plugin_screen_sets(*project_, ui, context_.prints.freeze)) page.push(context_); // a module's own page: its push, Shift and all
         else if (ui.shift) context_.back();
         else encoder_press(enc, context_.now); // its job waits for the release: held, it opens the MENU (shell/menu.h)
         break;
@@ -805,6 +844,17 @@ void Shell::pot(unsigned n, int position, bool syncing) {
     if (!b.bound()) { // the usage log: a knob with no card here
         static const char* const knobs[] {"K1", "K2", "K3"};
         context_.usage.nojob(context_.now, knobs[n % 3], ui_.page);
+        release(pot); // it moved and its value did not (a MIDI FX under Shift or its sheet): it picks it up again
+        return;
+    }
+    if (b.kind == Binding::Kind::PluginTurn) { // a knob of a plug-in's own page that is no value: turned by the pot's
+        pot.bound = b.key(ui_.track);         // movement, a detent each three steps of it; nothing to pick up
+        pot.engaged = true;
+        ui_.turning = int8_t(n); ui_.turned_at = context_.now; ui_.last_pot = int8_t(n); ui_.last_pot_shift = ui_.shift;
+        ui_.last_pot_page = ui_.page;
+        if (ui_.shift) ui_.shift_used = true;
+        if (ui_.ask != UiState::Ask::None) return;
+        if (const int detents = before < 0 ? 0 : position / 3 - before / 3) context_.plugin_screen_pot(n, detents);
         return;
     }
     check_pickup(n, b, before);
@@ -846,6 +896,11 @@ void Shell::pot(unsigned n, int position, bool syncing) {
         release(pot);
         return;
     }
+    if (ui_.erase && b.kind == Binding::Kind::NoteFxValue) { // a MIDI FX's: as it was added
+        context_.apply(b, start_note_fx(note_fx_binding_kind(b.id), *project_, ui_.track).params[note_fx_binding_param(b.id)]);
+        release(pot);
+        return;
+    }
     if (ui_.erase && b.kind == Binding::Kind::PluginParam) { // a plug-in's: back to its default
         if (const auto* card = plugin_card(ui_.plugin_panel, b.id)) context_.apply(b, card->initial);
         release(pot);
@@ -868,7 +923,12 @@ void Shell::pot(unsigned n, int position, bool syncing) {
     }
     learn_fader(context_, b, n); // fader C: the fader follows the pot turned last, unless PIN holds it
     int value = 0;
-    if (takeover_move(pot_takeover(b), pot, before, position, b, value)) context_.apply(b, value);
+    if (takeover_move(pot_takeover(b), pot, before, position, b, value)) {
+        context_.apply(b, value);
+        // A value of a module's page taken a set at a time: its knob touched too, as Schwung shows one being turned.
+        if (b.kind == Binding::Kind::PluginParam && plugin_binding_shown(b.id) >= plugin_screen_slot && plugin_screen_sets(*project_, ui_, context_.prints.freeze))
+            context_.plugin_screen_pot(n, 0);
+    }
 }
 
 void Shell::wheel(int delta) {
@@ -1168,6 +1228,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         copy_light(out.project, *project_);
     }
     out.audio_peaks = context_.audio_peaks; // freeze plan F3
+    out.note_picture = context_.note_picture;
     out.jams = context_.jam_view;           // jam capture: JAMS on Song
     out.pattern = context_.pattern();
     for (unsigned t = 0; t < track_count; ++t)
@@ -1182,6 +1243,7 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         out.positions[t] = host.position_of(t);
         out.playing_patterns[t] = uint8_t(host.pattern_of(t));
     }
+    out.launches_waiting = host.launches_waiting();
     out.position = unsigned(std::max(out.positions[ui_.track], 0));
     out.pass = host.pass_of(ui_.track);
     out.ticks = host.ticks();
@@ -1205,7 +1267,8 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
     for (unsigned n = 0; n < 16; ++n) out.held_keys[n] = context_.pad_keys[n][0];
     out.project_path = context_.project_path; out.project_folder = context_.project_folder; out.dirty = context_.dirty;
     if (store_ && (ui_.page == PageId::Project || ui_.exit_open)) store_->view(out.projects);
-    if (context_.plugins && ui_.page == PageId::Plugins) out.plugins = context_.plugin_view; // as the keys act on it
+    if (context_.plugins && ui_.page == PageId::Plugins) out.plugins = context_.plugins->view();
+    out.modules = context_.catalog_view(); // GET MORE: the state of the catalog it shows, as last looked at
     if (context_.plugins && ui_.page == PageId::PluginPresets) out.presets = context_.plugins->programs(ui_.presets_entry);
     out.own_sounds.clear();
     if (ui_.page == PageId::Sounds) { // in Context::user_sound()'s order, as sound_list() numbers them
@@ -1533,7 +1596,7 @@ std::string Shell::padfx_summary() const {
 std::string Shell::input_summary() const {
     uint32_t r = record_bits.load(std::memory_order_relaxed);
     static const char* const renders[] {"idle", "cued", "running", "tail", "done", "cancelled", "failed"};
-    return " melodee_take=" + std::to_string(unsigned(host.recorder().state())) + " melodee_take_frames=" + std::to_string(host.recorder().frames())
+    return context_.live_play.summary() + " melodee_take=" + std::to_string(unsigned(host.recorder().state())) + " melodee_take_frames=" + std::to_string(host.recorder().frames())
          + " melodee_rec_pad=" + std::to_string((r >> 8) & 0xff) + " melodee_rec_cuts=" + std::to_string((r >> 16) & 0x1f)
          + " melodee_input=" + std::to_string(r & 0xf) + " melodee_input_engine=" + std::to_string(host.record_source())
          + " melodee_monitor=" + std::to_string((r >> 4) & 3) + " melodee_monitoring=" + std::to_string(int(host.monitoring()))
@@ -1577,7 +1640,7 @@ std::string Shell::p3_summary() const {
     uint64_t mask = voice_slots.load(std::memory_order_relaxed);
     for (unsigned n = 0; n < 64; ++n) if ((mask >> n) & 1) slots += (slots.empty() ? "" : ",") + std::to_string(n);
     return " melodee_pad_layers=" + std::to_string(p & 15) + " melodee_layer_play=" + plays[((p >> 4) & 15) % 3] +
-           " melodee_pad_xfade=" + std::to_string((p >> 8) & 0xff) + " melodee_voices=" + std::to_string(voices_now.load(std::memory_order_relaxed)) +
+           " melodee_pad_xfade=" + std::to_string((p >> 8) & 0xff) + " melodee_pad_pong=" + std::to_string((p >> 18) & 1) + " melodee_pad_quantum=" + ((p >> 17) & 1 ? "held" : (p >> 16) & 1 ? "on" : "off") + " melodee_voices=" + std::to_string(voices_now.load(std::memory_order_relaxed)) +
            " melodee_voice_slots=" + (slots.empty() ? "-" : slots);
 }
 

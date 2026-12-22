@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <cstring>
 #include <vector>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -61,6 +64,41 @@ int main() {
     check(!host_allowed("") && !host_allowed("evil.example") && !host_allowed("evil.example:8080")
           && !host_allowed("192.168.155.1.evil.example") && !host_allowed("melodee.local.evil.example")
           && !host_allowed(".local"), "host_allowed refuses names");
+    check(origin_allowed("", "melodee.local") && origin_allowed("http://melodee.local", "melodee.local")
+          && origin_allowed("http://MELODEE.local:8080", "melodee.local:8080") && origin_allowed("https://192.168.155.1", "192.168.155.1"),
+          "origin_allowed takes no Origin and the page's own");
+    check(!origin_allowed("null", "melodee.local") && !origin_allowed("http://evil.example", "melodee.local")
+          && !origin_allowed("http://melodee.local", "melodee.local:8080") && !origin_allowed("http://melodee.local.evil.example", "melodee.local")
+          && !origin_allowed("http://melodee.local", ""), "origin_allowed refuses other sites and null");
+    // A computer sharing its internet reaches the MPC at the address it leased there (net/usb_lease.h), by number or
+    // by melodee.local, which answers it with that address.
+    check(host_allowed("192.168.2.5") && host_allowed("192.168.2.5:80") && host_allowed("10.42.0.17:8080")
+          && host_allowed("192.168.137.40") && host_allowed("melodee.local:80"), "host_allowed takes a leased address");
+
+    // melodee.local's address for the computer asking: the MPC's own in its range, the lease's in the sharing
+    // computer's, the MPC's own (the first) for anyone else.
+    const auto ipv4 = [](const char* text) { in_addr a {}; inet_pton(AF_INET, text, &a); return uint32_t(a.s_addr); };
+    const std::vector<OwnAddress> both = {{ipv4("192.168.155.1"), ipv4("255.255.255.240")}, {ipv4("192.168.2.5"), ipv4("255.255.255.0")}};
+    check(address_for(ipv4("192.168.2.1"), both) == ipv4("192.168.2.5"), "address_for: the lease's for the sharing computer");
+    check(address_for(ipv4("192.168.155.3"), both) == ipv4("192.168.155.1"), "address_for: the MPC's own for a computer in its range");
+    check(address_for(ipv4("10.42.0.1"), both) == ipv4("192.168.155.1") && address_for(0, both) == ipv4("192.168.155.1"),
+          "address_for: the first for an unknown range");
+    check(address_for(ipv4("192.168.155.17"), both) == ipv4("192.168.155.1"), "address_for: just past the /28 is not in it");
+    check(address_for(ipv4("192.168.2.1"), {}) == 0, "address_for: none without an address");
+    const std::vector<OwnAddress> nested = {{ipv4("10.0.0.1"), ipv4("255.0.0.0")}, {ipv4("10.42.0.9"), ipv4("255.255.255.0")}};
+    check(address_for(ipv4("10.42.0.1"), nested) == ipv4("10.42.0.9") && address_for(ipv4("10.1.0.1"), nested) == ipv4("10.0.0.1"),
+          "address_for: the narrowest range that holds the asker");
+
+    // The interface melodee.local is answered on: one with a cable first; among equals an interface's own address before
+    // a labelled one, then as the kernel lists them.
+    check(first_interface({}) == 0 && first_interface({{2, true, false}}) == 0, "first_interface: the only one");
+    check(first_interface({{2, false, false}, {3, true, false}}) == 1, "first_interface: the one with a cable");
+    check(first_interface({{2, true, false}, {3, true, false}}) == 0 && first_interface({{2, false, false}, {3, false, false}}) == 0,
+          "first_interface: the first among equals");
+    check(first_interface({{2, true, true}, {2, true, false}}) == 1, "first_interface: its own address before the lease's");
+    check(first_interface({{2, false, false}, {3, true, true}}) == 1, "first_interface: a cable before a name");
+    check(first_interface({{2, true, false, true}, {3, true, false}}) == 1 && first_interface({{2, false, false}, {3, true, false, true}}) == 1,
+          "first_interface: an iPhone after an adapter with a cable, before one without");
 
     // melodee.local's answers: an A question gets the address, anything else nothing.
     const uint32_t address = htonl(0xC0A89B01); // 192.168.155.1
@@ -165,6 +203,12 @@ int main() {
     std::string error;
     bool started = server.start(0, [](const Request& request, const Body& body) {
         if (request.path == "/early") return Reply {409, "text/plain", "early"}; // the body left unread
+        if (request.path == "/cookie" || request.path == "/split" || request.path == "/who" || request.path == "/wait") {
+            Reply reply {request.path == "/who" ? 401 : request.path == "/wait" ? 429 : 200, "text/plain", "x"};
+            if (request.path == "/cookie") reply.cookie = "a=b; Path=/";
+            if (request.path == "/split") reply.cookie = "a=b\r\nX-Evil: 1";
+            return reply;
+        }
         if (request.path == "/sample") return Reply {200, "audio/wav", {}, request.query.at("file"), "kick \"1\".wav"};
         uint64_t got = 0;
         bool all_x = true;
@@ -191,6 +235,12 @@ int main() {
     check(status_is(r, 405), "OPTIONS is refused");
     r = ask(port, "POST /plugin?name=a.zip HTTP/1.1\r\n" + host + "Content-Length: 10\r\n\r\n", 10);
     check(status_is(r, 403), "POST without X-Melodee is refused");
+    r = ask(port, "POST /plugin?name=a.zip HTTP/1.1\r\n" + host + "X-Melodee: 1\r\nOrigin: http://evil.example\r\nContent-Length: 10\r\n\r\n", 10);
+    check(status_is(r, 403), "POST from another site's page is refused");
+    r = ask(port, "POST /plugin?name=a.zip HTTP/1.1\r\n" + host + "X-Melodee: 1\r\nOrigin: null\r\nContent-Length: 10\r\n\r\n", 10);
+    check(status_is(r, 403), "POST from a null Origin is refused");
+    r = ask(port, "POST /status HTTP/1.1\r\n" + host + "X-Melodee: 1\r\nOrigin: http://192.168.155.1:8080\r\nContent-Length: 0\r\n\r\n");
+    check(status_is(r, 200), "POST from the page's own Origin is answered");
     r = ask(port, "POST /plugin?name=a.zip HTTP/1.1\r\n" + host + "X-Melodee: 1\r\nTransfer-Encoding: chunked\r\n\r\n");
     check(status_is(r, 411), "chunked is refused");
     r = ask(port, "POST /plugin?name=a.zip HTTP/1.1\r\n" + host + "X-Melodee: 1\r\n\r\n");
@@ -211,6 +261,33 @@ int main() {
           "a file sent from disk, named for a save");
     r = ask(port, "GET /sample?file=" + (card / "Samples").string() + " HTTP/1.1\r\n" + host + "\r\n");
     check(status_is(r, 404), "a folder is not sent as a file");
+    r = ask(port, "GET /cookie HTTP/1.1\r\n" + host + "\r\n");
+    check(status_is(r, 200) && r.find("\r\nSet-Cookie: a=b; Path=/\r\n") != std::string::npos, "a reply sets a cookie");
+    r = ask(port, "GET /split HTTP/1.1\r\n" + host + "\r\n");
+    check(status_is(r, 200) && r.find("Set-Cookie") == std::string::npos && r.find("X-Evil") == std::string::npos, "a cookie of two lines is not sent");
+    r = ask(port, "GET /status HTTP/1.1\r\n" + host + "\r\n");
+    check(r.find("Set-Cookie") == std::string::npos, "no cookie without one");
+    check(ask(port, "GET /who HTTP/1.1\r\n" + host + "\r\n").rfind("HTTP/1.1 401 Unauthorized\r\n", 0) == 0
+          && ask(port, "GET /wait HTTP/1.1\r\n" + host + "\r\n").rfind("HTTP/1.1 429 Too Many Requests\r\n", 0) == 0, "401 and 429 by name");
+
+    // One that sends its head a byte a second holds the page from the others for 15 seconds, and no longer after it.
+    const auto began = std::chrono::steady_clock::now();
+    const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); };
+    std::atomic<bool> over {false};
+    std::thread slow([&] {
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in to {};
+        to.sin_family = AF_INET; to.sin_port = htons(port); to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0)
+            while (!over.load() && seconds() < 60 && ::send(fd, "G", 1, MSG_NOSIGNAL) == 1) std::this_thread::sleep_for(std::chrono::seconds(1));
+        ::close(fd);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // the slow one is in first
+    r = ask(port, "GET /status HTTP/1.1\r\n" + host + "\r\n");
+    const double waited = seconds();
+    over.store(true);
+    slow.join();
+    check(status_is(r, 200) && waited > 10 && waited < 18, "a slow head lets the next one in");
     server.stop();
     fs::remove_all(card, e);
     fs::remove_all(card.string() + "-outside", e);

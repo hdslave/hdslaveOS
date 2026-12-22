@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <utility>
 
 namespace melodee {
 using namespace juce;
@@ -35,9 +36,12 @@ struct AudioScope
     const bool was;
 };
 
+// The plug-in whose processBlock() this thread is in: what another thread sends is not taken.
+thread_local const ClapInstance* playing = nullptr;
+
 constexpr char stateTag[4] = { 'M', 'C', 'L', 'P' };
 constexpr char parameterTag[4] = { 'M', 'C', 'P', '1' };
-constexpr uint32_t maxEvents = 1024;
+constexpr uint32_t maxEvents = 2048;
 
 String text (const char* s) { return s != nullptr ? String::fromUTF8 (s).trim() : String(); }
 
@@ -346,7 +350,7 @@ std::vector<ClapInstance::Info> ClapInstance::list (const File& file, String& er
         for (uint32_t i = 0, n = factory->get_plugin_count (factory); i < n; ++i)
             if (auto* d = factory->get_plugin_descriptor (factory, i); d != nullptr && d->id != nullptr)
                 out.push_back ({ d->id, text (d->name).toStdString(), text (d->vendor).toStdString(),
-                                 hasFeature (*d, CLAP_PLUGIN_FEATURE_INSTRUMENT) });
+                                 hasFeature (*d, CLAP_PLUGIN_FEATURE_INSTRUMENT), hasFeature (*d, CLAP_PLUGIN_FEATURE_NOTE_EFFECT) });
     }
     if (out.empty()) error = "No plug-in in the library";
     Library::release (library);
@@ -378,7 +382,7 @@ std::unique_ptr<ClapInstance> ClapInstance::load (const File& file, int32_t id, 
     if (! plugin->init (plugin)) return fail ("The plug-in would not start", plugin);
 
     Info info { chosen->id, text (chosen->name).toStdString(), text (chosen->vendor).toStdString(),
-                hasFeature (*chosen, CLAP_PLUGIN_FEATURE_INSTRUMENT) };
+                hasFeature (*chosen, CLAP_PLUGIN_FEATURE_INSTRUMENT), hasFeature (*chosen, CLAP_PLUGIN_FEATURE_NOTE_EFFECT) };
 
     // Audio ports: the main one each way is the bus the rack plays through; the others get buffers of their own.
     std::vector<Port> inputs, outputs;
@@ -443,6 +447,8 @@ ClapInstance::ClapInstance (std::unique_ptr<Host> h, Library* l, const clap_plug
         auto* legacy = static_cast<const sample_screen*> (plugin->get_extension (plugin, legacy_screen::clap));
         screen = sample_host::screen_complete (legacy) ? legacy : nullptr;
     }
+    if (auto* ports = static_cast<const clap_plugin_note_ports*> (plugin->get_extension (plugin, CLAP_EXT_NOTE_PORTS)))
+        notesOut = ports->count (plugin, false) > 0;
     events.resize (maxEvents);
     std::lock_guard<std::recursive_mutex> held (mainLock);
     readParameters();
@@ -598,7 +604,7 @@ bool ClapInstance::screenControls (std::array<int, 3>& indices)
 }
 
 bool ClapInstance::takeRedraw() { return host->redraw.exchange (false, std::memory_order_acq_rel); }
-uint32_t ClapInstance::screenKeys() const { return host->keys.load (std::memory_order_acquire); }
+uint32_t ClapInstance::screenKeys() const { return sdk_screen_keys (host->keys.load (std::memory_order_acquire)); } // its SDK's keys alone
 bool ClapInstance::screenPads (std::array<uint32_t, 16>& out) const { return host->pads.get (out); }
 
 bool ClapInstance::wantsProcess() const
@@ -670,7 +676,8 @@ void ClapInstance::releaseResources()
 bool ClapInstance::pushOut (const clap_output_events* list, const clap_event_header* e)
 {
     auto* self = static_cast<ClapInstance*> (list->ctx);
-    if (e->space_id != CLAP_CORE_EVENT_SPACE_ID || e->type != CLAP_EVENT_PARAM_VALUE) return true;
+    if (e->space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
+    if (e->type != CLAP_EVENT_PARAM_VALUE) { if (playing == self) self->takeNote (*e); return true; }
     const auto& v = *reinterpret_cast<const clap_event_param_value*> (e);
     auto it = std::lower_bound (self->byId.begin(), self->byId.end(), std::make_pair (v.param_id, -1));
     if (it != self->byId.end() && it->first == v.param_id)
@@ -684,16 +691,58 @@ bool ClapInstance::pushOut (const clap_output_events* list, const clap_event_hea
     return true;
 }
 
+// A choke ends a note as an off does. Other events (note expression, a note's end as the host is told of it, MIDI 2) are
+// not played.
+void ClapInstance::takeNote (const clap_event_header& e)
+{
+    const auto start = [&] (int key, uint8_t velocity, int16_t channel, int32_t id) {
+        if (sent.midi (e.time, sentFrames, 0x90, (uint8_t) key, velocity)) started[(size_t) key] = { true, channel, id };
+    };
+    // Key -1: every key it has started, of that id and channel. A key has one note here, the last started on it: the end
+    // of one with another id or channel is that of a note the last one ended. -1 is any.
+    const auto end = [&] (int wanted, int16_t channel, int32_t id) {
+        for (int key = std::max (wanted, 0); key <= (wanted < 0 ? 127 : wanted); ++key)
+        {
+            auto& s = started[(size_t) key];
+            const bool other = (channel >= 0 && s.channel >= 0 && channel != s.channel)
+                            || (id >= 0 && id != s.id && (s.id >= 0 || wanted < 0)); // an id alone names only its own note
+            if (s.on ? other : wanted < 0) continue;
+            s.on = false;
+            sent.midi (e.time, sentFrames, 0x80, (uint8_t) key, 0);
+        }
+    };
+    if (e.type == CLAP_EVENT_MIDI)
+    {
+        const auto& m = reinterpret_cast<const clap_event_midi&> (e);
+        const uint8_t kind = m.data[0] & 0xf0;
+        const auto channel = (int16_t) (m.data[0] & 0x0f);
+        if (m.data[1] > 127) return;
+        if (kind == 0x90 && m.data[2] > 0) start (m.data[1], m.data[2], channel, -1);
+        else if (kind == 0x80 || kind == 0x90) end (m.data[1], channel, -1);
+        else sent.midi (e.time, sentFrames, m.data[0], m.data[1], m.data[2]); // a key's pressure
+        return;
+    }
+    if (e.type != CLAP_EVENT_NOTE_ON && e.type != CLAP_EVENT_NOTE_OFF && e.type != CLAP_EVENT_NOTE_CHOKE) return;
+    const auto& n = reinterpret_cast<const clap_event_note&> (e);
+    if (n.key > 127 || n.key < -1) return;
+    if (e.type != CLAP_EVENT_NOTE_ON) return end (n.key, n.channel, n.note_id);
+    if (n.key < 0) return;
+    const double velocity = n.velocity > 0 ? std::min (n.velocity, 1.0) : 0.0;
+    start (n.key, (uint8_t) std::max (1L, std::lround (velocity * 127)), n.channel, n.note_id);
+}
+
 void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
 {
     const int frames = std::min (buffer.getNumSamples(), block);
     keyWritten = 0;
     // This block answers any request to be run so far; one made from here on wants the next.
     host->process.store (false, std::memory_order_release);
-    if (! active || frames <= 0) { buffer.clear(); return; }
+    blockRan = false;
+    if (! active || frames <= 0) { buffer.clear(); midi.clear(); return; }
     AudioScope audioThread;
     if (! processing) processing = plugin->start_processing (plugin);
-    if (! processing) { buffer.clear(); return; }
+    if (! processing) { buffer.clear(); midi.clear(); return; }
+    blockRan = true;
 
     // Events, in time order: the transport, parameter changes at 0, then the notes and MIDI.
     eventCount = 0;
@@ -717,13 +766,14 @@ void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
                                           : (int32_t) std::floor (time.barStart / barLength + 0.5);
         t.tsig_num = (uint16_t) time.numerator;
         t.tsig_denom = (uint16_t) time.denominator;
-        if (time.looping) // the song's loop (on Song, braced): its ends on both timelines, the seconds at this tempo
+        if (time.looping || time.loopEnd > time.loopStart) // the song's loop (on Song, braced): its ends on both timelines, the seconds at this tempo
         {
+            const double beat = 60.0 / time.bpm; // the song's seconds are counted at the tempo now (time.seconds)
             t.flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
             t.loop_start_beats = (clap_beattime) std::llround (time.loopStart * (double) CLAP_BEATTIME_FACTOR);
             t.loop_end_beats = (clap_beattime) std::llround (time.loopEnd * (double) CLAP_BEATTIME_FACTOR);
-            t.loop_start_seconds = (clap_sectime) std::llround (time.loopStart * 60.0 / time.bpm * (double) CLAP_SECTIME_FACTOR);
-            t.loop_end_seconds = (clap_sectime) std::llround (time.loopEnd * 60.0 / time.bpm * (double) CLAP_SECTIME_FACTOR);
+            t.loop_start_seconds = (clap_sectime) std::llround (time.loopStart * beat * (double) CLAP_SECTIME_FACTOR);
+            t.loop_end_seconds = (clap_sectime) std::llround (time.loopEnd * beat * (double) CLAP_SECTIME_FACTOR);
         }
     }
     const bool edits = anyPending.exchange (false, std::memory_order_acq_rel);
@@ -873,6 +923,8 @@ void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
             return i < self->eventCount ? &self->events[i].header : nullptr;
         } };
     clap_output_events out { this, &ClapInstance::pushOut };
+    sent.clear();
+    sentFrames = (uint32_t) frames;
 
     // Audio: the main input port from the buffer, every other input silent.
     std::array<clap_audio_buffer, 16> inBuffers {}, outBuffers {};
@@ -911,7 +963,10 @@ void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
     process.audio_outputs_count = outCount;
     process.in_events = &in;
     process.out_events = &out;
+    const auto* outer = std::exchange (playing, this);
     const auto status = plugin->process (plugin, &process);
+    playing = outer;
+    sent.replace (midi);
     if (edits) applyingParams.store (false, std::memory_order_release);
 
     const int mainOut = outCount > 0 ? (int) outputPorts[0].channels : 0;

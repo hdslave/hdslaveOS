@@ -7,6 +7,7 @@
 #include "melodee/shell/stock_seq.h"
 #include "melodee/shell/song_range.h"
 #include "melodee/shell/motion_points.h"
+#include "melodee/shell/note_fx_view.h"
 #include "melodee/shell/free_length.h"
 #include "melodee/shell/step_sounds.h"
 #include "melodee/shell/levels_keys.h"
@@ -457,13 +458,12 @@ bool feel_reset_value(const Binding& b, int& value) {
 
 bool erase_resets(const Binding& b) {
     int value = 0;
-    return b.kind == Kind::Param || b.kind == Kind::KnobParam || b.kind == Kind::PluginParam || b.kind == Kind::Lock
+    return b.kind == Kind::Param || b.kind == Kind::KnobParam || b.kind == Kind::PluginParam || b.kind == Kind::Lock || b.kind == Kind::NoteFxValue
         || pad_reset_value(b, value) || feel_reset_value(b, value);
 }
 
 namespace {
 std::array<Binding, 3> effect_row(unsigned id, const EffectSlot& s, unsigned row);
-std::array<Binding, 3> plugin_cards(const UiState& ui, unsigned entry);
 } // namespace
 
 std::array<Binding, 3> mixer_cards(const Project& project, const UiState& ui, bool shift_row) {
@@ -645,8 +645,8 @@ std::array<Binding, 3> effect_row(unsigned id, const EffectSlot& s, unsigned row
     }
     return out;
 }
-// A plug-in's row of three, as the shell last read it into the panel (plugin/plugin_panel.h); none while another
-// plug-in's panel is up or it is still loading.
+} // namespace
+
 std::array<Binding, 3> plugin_cards(const UiState& ui, unsigned entry) {
     std::array<Binding, 3> out;
     const auto& panel = ui.plugin_panel;
@@ -655,16 +655,17 @@ std::array<Binding, 3> plugin_cards(const UiState& ui, unsigned entry) {
         if (panel.params[k].used) {
             unsigned shown = panel.screen ? plugin_screen_slot + k : panel.row * 3u + k; // its own screen's three
             out[k] = {Kind::PluginParam, plugin_binding(entry, shown), 0, plugin_param_max, panel.params[k].value};
-        }
+        } else if (panel.screen && panel.screen_set.sets && panel.screen_set.cells[k].kind == ScreenKnobs::turn) // a knob of its page's own
+            out[k] = {Kind::PluginTurn, plugin_binding(entry, plugin_screen_slot + k), 0, 1, 0};
     return out;
 }
-} // namespace
 
 std::array<Binding, 3> door_effect_cards(const Project& project, const UiState& ui, unsigned chain, bool shift_row) {
     const auto& c = project.chain(chain);
     const unsigned at = UiState::cursor_of(chain), slot = ui.fx_cursor[at];
     if (slot >= c.count()) return {}; // the plus
-    if (c.slots[slot].kind == plugin_effect_kind) return shift_row ? std::array<Binding, 3> {} : plugin_cards(ui, unsigned(c.slots[slot].params[0]));
+    if (c.slots[slot].kind == plugin_effect_kind)
+        return shift_row && !plugin_takes_shift(ui.plugin_panel) ? std::array<Binding, 3> {} : plugin_cards(ui, unsigned(c.slots[slot].params[0]));
     return effect_row(chain * 64 + slot * 8, c.slots[slot], shift_row ? 1 - ui.fx_row[at] % 2 : ui.fx_row[at]);
 }
 
@@ -697,6 +698,7 @@ bool knob_owns(const Project& project, const UiState& ui) {
     // (No prints here: on a frozen track's own page Stage draws the print, and ui.plugin_panel.screen is what holds.)
     const auto place = plugin_screen_place(project, ui, {});
     if (place.entry >= 0 && place.area == 0 && ui.plugin_panel.screen) return false;
+    if (note_fx_hand(project, ui) >= 0) return false; // and a MIDI FX, its strip too: it shows its own values there
     // The stock app's: its list page's always (sample-purist's Purist), elsewhere while the mode is on.
     if (stock_knob_fx()) return (project.knob_fx.on || ui.page == PageId::KnobFx) && !ui.name.open();
     return project.knob_fx.on && project.knob_fx.kind && !ui.name.open();
@@ -722,7 +724,8 @@ std::array<Binding, 3> pad_page_bindings(const Project& project, const Track& tr
         uint32_t last = h.end > h.start ? h.end - 1 : h.start;
         const bool together = stock_sample_mode() && pad.loop_lock; // the stock app's Loop Lock: Loop moves Start with it, both ways
         return {handle_card(Kind::PadStart, 0, h.start, 0, last, view), handle_card(Kind::PadEnd, 0, h.end, h.start + 1, h.frames, view),
-                handle_card(Kind::PadLoopPoint, 0, std::min(h.loop, last), together ? 0 : h.start, std::max(h.start + 1, last), view)};
+                pad.loop && pad.quantum ? Binding {} // Quantum finds its own loop point
+                : handle_card(Kind::PadLoopPoint, 0, std::min(h.loop, last), together ? 0 : h.start, std::max(h.start + 1, last), view)};
     }
     if (!track.sampled()) return {};
     switch (page) { // Melodee's kit-wide pages, with or without a pad
@@ -790,7 +793,8 @@ std::array<Binding, 3> pad_page_shift(const Project& project, const Track& track
     case PageId::PlayPage: // Shift + K2 Pad Link (row 1), Shift + K3 the loop's seam crossfade (roadmap P3)
         if (!pad.used()) return {};
         return {Binding {}, row2 ? Binding {} : Binding {Kind::PadLink, 0, 0, 16, pad.link},
-                Binding {Kind::PadLoopXfade, 0, 0, int(max_loop_xfade), pad.loop_xfade}};
+                pad.loop && (pad.quantum || pad.pong) ? Binding {} // Quantum's crossfade is its own, ping-pong needs none
+                                        : Binding {Kind::PadLoopXfade, 0, 0, int(max_loop_xfade), pad.loop_xfade}};
     case PageId::LayersPage: { // Shift + K1 how a hit picks (past RANDOM HOLD: CC 1-127, issue 66); Shift + K2 / K3 the layer's tune and level (layer 1's are the pad's)
         if (!pad.used()) return {};
         unsigned n = ui.pad_layer % pad_layers;
@@ -936,14 +940,15 @@ std::array<Binding, 3> stage_bindings(const Project& project, const UiState& ui,
         if (shift_row) return {Binding {Kind::ChordOn, 0, 0, 1, track.chord}, Binding {}, Binding {Kind::ArpHold, 0, 0, 1, track.arp_latch}};
         return {Binding {Kind::ChordType, 0, 0, 5, track.chord_type}, Binding {Kind::ChordVoicing, 0, 0, 3, track.chord_voicing},
                 Binding {Kind::ChordInvert, 0, 0, 3, track.chord_invert}};
+    case SK::NoteFx: return note_fx_cards(project, ui, shift_row);
     case SK::Fx: // the track's chain; on a kit the last pad's own (F4-B, the PadFx page's): as the mixer's FX block has it
         return door_effect_cards(project, ui, stage_fx_chain(track, t), shift_row);
     case SK::PluginSound: // the three performance knobs, the same on every plug-in (engine/macros.h)
         if (shift_row) return {};
         return {param(track, plugin_track::Macro1), param(track, plugin_track::Macro2), param(track, plugin_track::Macro3)};
     case SK::PluginEdit:   // the plug-in's own row of three
-    case SK::PluginScreen: // or the three its own screen names
-        if (shift_row) return {};
+    case SK::PluginScreen: // or the three its own screen names; with Shift too where its page takes its knobs a set at a time
+        if (shift_row && !(page.kind == SK::PluginScreen && plugin_takes_shift(ui.plugin_panel))) return {};
         return plugin_cards(ui, track.plugin);
     case SK::NewSynth: case SK::NewKit: case SK::NewMidi: return {}; // an empty track: the wheel and Push (shell/new_track.h)
     default: return {};
@@ -960,7 +965,7 @@ std::array<Binding, 3> project_key(const Project& project, Binding third = {}) {
 
 Binding length_card(const Project& project, const UiState& ui, const Pattern& pattern) {
     uint32_t shown = free_shown(pattern, ui.column_ticks), bar = std::max(project.bar_ticks(project.tracks[ui.track % track_count].pattern), 1u);
-    int low = free_offered(pattern, ui.column_ticks) ? -1 : 0, top = int(pattern_length_count) - 1;
+    int low = free_offered(pattern) ? -1 : 0, top = int(pattern_length_count) - 1;
     if (!shown) return Binding {Kind::PatternLength, 0, low, top, -1};
     unsigned bars = std::max(1u, unsigned((shown + bar - 1) / bar)), index = 0;
     while (index + 1 < pattern_length_count && pattern_lengths[index + 1] <= bars) ++index;
@@ -1065,6 +1070,8 @@ std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui,
     case PageId::Record: case PageId::InputConfig: { // Shift + K1: a track's tap (before or after its effects); Shift + K3: Melodee's input gain
         if (stock_record()) return {}; // the stock app's: no Shift cards
         const auto& in = ui.settings.input;
+        if (ui.page == PageId::Record && ui.note_knobs && note_take_track(track)) // K3 BENDS: how far; a keygroup's is fixed
+            return {Binding {}, Binding {}, ui.live || track.engine == EngineKind::Keygroup ? Binding {} : Binding {Kind::NoteRange, 0, 0, int(note_ranges.size()) - 1, in.notes.range}};
         Binding tap = in.source == InputSource::Track ? Binding {Kind::RecTap, 0, 0, 1, int(in.post)} : Binding {};
         return {tap, Binding {}, Binding {Kind::RecGain, 0, -12, 24, in.gain}};
     }
@@ -1198,8 +1205,28 @@ std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, 
     cards = base_bindings(project, ui, pattern);
     if (!shift) return cards;
     auto second = shift_bindings(project, ui, pattern);
-    for (unsigned n = 0; n < 3; ++n) if (second[n].bound()) cards[n] = second[n];
+    // A built-in MIDI FX with nothing on Shift: the pot turns nothing. A plug-in's keeps the cards its screen names,
+    // asked again with Shift held.
+    const bool note_fx = note_fx_pots(project, ui, pattern) && note_fx_entry(project, ui) < 0;
+    for (unsigned n = 0; n < 3; ++n)
+        if (second[n].bound() || note_fx) cards[n] = second[n];
     return cards;
+}
+
+PlayKnobs pad_play_knobs(const Project& project, const UiState& ui) {
+    PlayKnobs out;
+    const auto& t = project.tracks[ui.track % track_count];
+    const auto& pad = t.pads[t.last_pad % sampler_pads];
+    if (ui.page != PageId::Stage || t.engine != EngineKind::Sampler || !pad.used() || ui.held_step >= 0 || ui.name.open() || knob_owns(project, ui)
+        || stage_page_now(ui, t, stage_skip(project, ui, t)).kind != StageKind::Play) return out;
+    using Kind = Binding::Kind;
+    out.on = true;
+    out.knobs = {Binding {Kind::PadMono, 0, 0, 1, pad.mono}, Binding {Kind::PadGroup, 0, 0, 16, pad.group},
+                 Binding {Kind::PadOffset, 0, 0, 100, pad.offset}, Binding {Kind::PadLink, 0, 0, 16, pad.link},
+                 Binding {Kind::PadPlayMode, 0, 0, 1, int(pad.play)}, Binding {Kind::PadReverse, 0, 0, 1, pad.reverse},
+                 Binding {Kind::PadLoop, 1, 0, int(LoopWay::Quantum), int(pad.loop_way())},
+                 pad.loop && (pad.quantum || pad.pong) ? Binding {} : Binding {Kind::PadLoopXfade, 0, 0, int(max_loop_xfade), pad.loop_xfade}};
+    return out;
 }
 
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern) {
@@ -1215,7 +1242,7 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         // K1: while a word is open its readings and the longer words (shell/t9.h), else the ready names.
         return {ui.name.choices ? Binding {Kind::NameSuggest, 1, 0, std::max<int>(ui.name.choices, 2) - 1, ui.name.reading}
                                 : Binding {Kind::NameSuggest, 0, 0, int(std::max(count, 2u)) - 1, std::min<int>(ui.name.suggestion, int(count) - 1)},
-                Binding {Kind::NameChar, 0, 0, int(NameEntry::charset_size()) - 1, int(ui.name.char_at())},
+                Binding {Kind::NameChar, 0, 0, int(ui.name.chars_size()) - 1, int(ui.name.char_at())},
                 ui.name.place ? Binding {Kind::NamePlace, 0, 0, 1, ui.name.internal ? 0 : 1}                    // K3: the stock app's Save sheet's place,
                 : ui.name.picks_folder() ? Binding {Kind::NameFolder, 0, 0, int(ui.name.folder_count()) - 1, int(ui.name.folder)} : Binding {}}; // or the folder
     }
@@ -1446,7 +1473,7 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
                     Binding {Kind::JamTo, 0, 1, std::max<int>(ui.jam_pick_bars, 2), ui.jam_to}, Binding {}};
         int clip = project.song.clip_at(ui.track, ui.song_cursor);
         const Binding zoom {Kind::SongZoom, 0, 0, int(sizeof(song_zooms) / sizeof(song_zooms[0])) - 1, ui.song_zoom};
-        if (clip < 0 && ui.copying == UiState::Copying::Bars) return {zoom, Binding {}, Binding {}}; // Push places what is in hand, not the next clip
+        if ((clip < 0 || ui.moving) && ui.copying == UiState::Copying::Bars) return {zoom, Binding {}, Binding {}}; // Push places what is in hand, not the next clip
         int pattern_value = clip >= 0 ? project.song.clips[size_t(clip)].pattern : ui.song_pattern;
         int length_value = clip >= 0 ? project.song.clips[size_t(clip)].bars : ui.song_length;
         const auto list = song_pattern_list(ui.song_used, unsigned(pattern_value)); // issue 60: the patterns that hold notes, and the next empty
@@ -1494,6 +1521,13 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
             return {Binding {Kind::RecSource, 0, 0, int(input_track_code) - 1, int(source)},
                     Binding {Kind::RecLength, 0, 0, int(rec_seq), in.length == rec_seq ? int(rec_seq) : int(rec_free)},
                     Binding {Kind::RecThreshold, 0, InputConfig::threshold_min, 0, in.threshold}};
+        }
+        if (ui.page == PageId::Record && ui.note_knobs && note_take_track(track)) { // Voice is always Mono, a Piano never bends
+            const auto& n = in.notes;
+            if (ui.live) return {ui.note_knobs == 1 ? Binding {Kind::NoteSound, 0, 0, int(NoteSound::Count) - 1, int(n.sound)} : Binding {Kind::NoteSensitivity, 0, 0, 100, n.sensitivity}, Binding {}, Binding {}}; // one note at a time, no bends
+            return {ui.note_knobs == 1 ? Binding {Kind::NoteSound, 0, 0, int(NoteSound::Count) - 1, int(n.sound)} : Binding {Kind::NoteSensitivity, 0, 0, 100, n.sensitivity},
+                    Binding {Kind::NotePlay, 0, 0, 1, int(n.chords())},
+                    Binding {Kind::NoteBends, 0, 0, int(NoteBends::Count) - 1, int(n.bending())}};
         }
         auto choices = input_choices(project, ui.track, in);
         return {Binding {Kind::RecSource, 0, 0, int(choices.count) - 1, int(choices.index_of(input_code(in)))},
@@ -1561,6 +1595,7 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
     }
     case PageId::Plugins:
         return {Binding {Kind::PluginJump, 0, 0, std::max(int(ui.plugins_count) - 1, 1), ui.plugins_cursor}, Binding {}, Binding {}};
+    case PageId::Modules: return {}; // GET MORE: the catalog's line where the cards are
     case PageId::Roll: { // the note in focus: K1 its length in steps of Q, K2 velocity, K3 chance; none, no cards
         int at = roll_focus(pattern, ui, roll_lane(track));
         const bool marks = roll_selected(ui, track.pattern) && ui.held_note < 0;
@@ -1594,7 +1629,7 @@ std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, 
         if (!count) return {};
         return {Binding {Kind::MidiRow, int16_t(row), 0, int(count) - 1, int(midi_row_choice(ui.settings, track, row))}, Binding {}, Binding {}};
     }
-    case PageId::System: return {};
+    case PageId::System: case PageId::Network: return {};
     case PageId::UsbDevice: { // K1 where the main mix plays, K2 the device's out level, K3 its in gain (Settings rows)
         auto row = [&](unsigned r) { return Binding {Kind::SettingRow, int16_t(r), 0, int(ui.settings.choices(r)) - 1, int(ui.settings.choice(r))}; };
         return {row(Settings::UsbDevOut), row(Settings::UsbDevLevel), row(Settings::UsbDevGain)};

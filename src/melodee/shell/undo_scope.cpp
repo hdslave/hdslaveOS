@@ -64,6 +64,7 @@ UndoScope binding_scope(const Project& project, const UiState& ui, const Binding
     switch (b.kind) {
     case Kind::Param: case Kind::KitStep: case Kind::ModSource: case Kind::ModDest: case Kind::ModAmount: return of(S::Sound, ui);
     case Kind::Level: case Kind::Pan: case Kind::Send: case Kind::SendBus: case Kind::BusReturn: case Kind::Strip: case Kind::TrackOut: case Kind::SubMix: case Kind::InputWet: return of(S::Mix, ui);
+    case Kind::NoteFxValue: return of(S::NoteFx, ui);
     case Kind::FxParam: case Kind::FxKey: return of(S::Chain, ui, unsigned(b.id) / 64);
     // Roadmap P4: a modulator's settings and a macro's targets, with the master's; a macro's turn and the picks are not kept.
     case Kind::ModKind: case Kind::ModShape: case Kind::ModSync: case Kind::ModRate: case Kind::ModInput: case Kind::ModAttack:
@@ -114,6 +115,7 @@ UndoScope binding_scope(const Project& project, const UiState& ui, const Binding
     // The settings, and what records.
     case Kind::Features: case Kind::UsageLog: case Kind::SettingRow: case Kind::MidiRow: case Kind::ClickLevel: case Kind::PreviewLevel:
     case Kind::RecThreshold: case Kind::RecLength: case Kind::RecGain: case Kind::RecSource: case Kind::RecTap:
+    case Kind::NoteSound: case Kind::NotePlay: case Kind::NoteBends: case Kind::NoteRange: case Kind::NoteSensitivity: // a clip they rewrite is the take's own step (note_take.cpp)
     case Kind::InputMonitor: case Kind::AudioSource: case Kind::AudioMonitorMode:
     // Played: the wheel, the bend, a macro, a mute, the pattern launched, the Looper.
     case Kind::ModWheel: case Kind::PitchBend: case Kind::MacroValue: case Kind::PadMute: case Kind::TrackMute: case Kind::TrackPattern:
@@ -122,7 +124,7 @@ UndoScope binding_scope(const Project& project, const UiState& ui, const Binding
     // Of the project or a whole track, with no scope that holds them.
     case Kind::Root: case Kind::Scale: case Kind::Swing: case Kind::TimeSignature: case Kind::StockSignature: case Kind::StockDivision:
     case Kind::SceneTempo: case Kind::SceneColour: case Kind::TrackSpeed: case Kind::Engine: case Kind::StageSound: case Kind::PluginParam:
-    case Kind::Layout: case Kind::Transpose: case Kind::ProgKey: case Kind::ProgVoicing:
+    case Kind::PluginTurn: case Kind::Layout: case Kind::Transpose: case Kind::ProgKey: case Kind::ProgVoicing:
     case Kind::LevelsType: case Kind::LevelsLow: case Kind::LevelsHigh: case Kind::MidiPort: case Kind::MidiDrumNote:
     case Kind::ArpMode: case Kind::ArpRate: case Kind::ArpOctaves: case Kind::ArpGate: case Kind::ArpHold: case Kind::ArpOn:
     case Kind::ChordType: case Kind::ChordVoicing: case Kind::ChordInvert: case Kind::ChordOn:
@@ -135,8 +137,8 @@ bool print_covers(const std::array<TrackFreeze, track_count>& freeze, const Undo
     using S = UndoScope::Kind;
     const unsigned t = s.track % track_count;
     switch (s.kind) {
-    case S::Sound: case S::Pad: return freeze[t].frozen();
-    case S::Pattern: return freeze[t].frozen() && freeze[t].plays(s.index);
+    case S::Sound: case S::Pad: case S::NoteFx: return freeze[t].frozen(); // its notes were printed through its MIDI FX
+    case S::Pattern: return freeze[t].state == FreezeState::Deep || (freeze[t].frozen() && freeze[t].plays(s.index)); // deep: a clip without a print is silent
     case S::Chain:
         if (s.index < track_count) return freeze[s.index].frozen() && freeze[s.index].tap == PrintTap::PostFx; // Pre FX prints hold no chain
         if (s.index >= pad_chain_base) return freeze[(s.index - pad_chain_base) / sampler_pads % track_count].frozen();
@@ -164,6 +166,8 @@ UndoScope plugin_scope(const Project& project, unsigned track, unsigned entry) {
     if (tr.engine == EngineKind::Plugin && tr.plugin == entry) return {UndoScope::Kind::Sound, uint8_t(t), 0};
     for (const auto& s : tr.fx.slots) // a bypassed slot passes the sound through, in a print as live: none of it is the plug-in's
         if (s.kind == plugin_effect_kind && !s.bypass && unsigned(s.params[0]) == entry) return {UndoScope::Kind::Chain, uint8_t(t), uint16_t(t)};
+    for (const auto& s : tr.note_fx.slots) // its notes were printed through it
+        if (s.kind == NoteFxKind::Plugin && !s.bypass && unsigned(s.params[0]) == entry) return {UndoScope::Kind::NoteFx, uint8_t(t), 0};
     return {};
 }
 
@@ -240,6 +244,7 @@ std::string scope_name(const Project& project, const UiState& ui, const UndoScop
     case S::Song: return "Song";
     case S::Chop: return "Chop";
     case S::Tempo: return "Tempo";
+    case S::NoteFx: return "T" + std::to_string(s.track + 1) + " MIDI FX";
     case S::Pattern: return "T" + std::to_string(s.track + 1) + " " + pattern_name(s.index);
     default: (void)project; return {};
     }

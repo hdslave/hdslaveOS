@@ -320,7 +320,8 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     until("saved", [&] { return store->saves() > saves; });
     open(projects + "/P3.mldp"); // asks nothing
     for (int k = 0; k < 50; ++k) pass();
-    CHECK(ui.ask == UiState::Ask::None && ui.moved_files.missing == 0 && path(0) == card + "/Kit/A.wav" && !pads[1].used() && !pads[2].used());
+    // The save took no forgotten sample along (issue 185: only what plays), so nothing was missing from it: its own copy.
+    CHECK(ui.ask == UiState::Ask::None && ui.moved_files.missing == 0 && path(0) == projects + "/P3 Samples/A.wav" && !pads[1].used() && !pads[2].used());
     // FORGET undone, the file copied back and found (FIND MISSING), FORGET done again: the pad keeps the sample found.
     write_project(projects + "/P3b.mldp", {card + "/Kit/A.wav", card + "/Gone/Q.wav"});
     open(projects + "/P3b.mldp");

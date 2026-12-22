@@ -13,6 +13,7 @@
 #include "melodee/plugin/plugin_pages.h"
 #include "melodee/plugin/plugin_skin.h"
 #include "melodee/shell/app_profile.h"
+#include "melodee/shell/key_marks.h"
 #include "melodee/shell/screen_view.h"
 #include "melodee/shell/stage_map.h"
 #include "melodee/ui/knobs.h"
@@ -34,6 +35,29 @@ juce::String plugin_name(const Snapshot& s, unsigned entry) {
     return juce::String(std::filesystem::path(ref.path).stem().string());
 }
 
+void step_plugin_rows(Context& c, unsigned entry, int way) {
+    if (entry >= max_plugins || c.ui.plugin_panel.entry != entry || !c.ui.plugin_panel.rows) return;
+    auto& row = c.ui.plugin_row[entry];
+    row = uint16_t(std::clamp<int>(row + way, 0, c.ui.plugin_panel.rows - 1));
+    c.ui.plugin_panel.row = row;
+    c.plugin_panel_at = 0; // its cards again at once
+}
+
+void step_plugin_page(Context& c, unsigned entry, int way) {
+    const auto& panel = c.ui.plugin_panel;
+    if (entry >= max_plugins || panel.entry != entry || !panel.rows) return;
+    step_plugin_rows(c, entry, int(way > 0 ? panel.next_page : panel.prev_page) - int(panel.row));
+}
+
+juce::String plugin_trouble(const PluginPanel& panel, bool page) {
+    if (panel.status == PluginStatus::Crashed) return "STOPPED";
+    if (panel.status != PluginStatus::Failed) return {};
+    const auto error = juce::String::fromUTF8(panel.error);
+    if (error == plugin_not_on_card) return "NOT INSTALLED";
+    if (page && (error.contains("shared object") || error.contains(".so"))) return "MISSING LIBRARY";
+    return "WON'T OPEN";
+}
+
 void draw_plugin_view(Paint& p, const Snapshot& s, unsigned entry, float top) {
     const auto& panel = s.ui.plugin_panel;
     const float x = zone::pad, w = zone::width - 2 * zone::pad;
@@ -50,7 +74,7 @@ void draw_plugin_view(Paint& p, const Snapshot& s, unsigned entry, float top) {
         bool crashed = panel.status == PluginStatus::Crashed;
         auto error = juce::String::fromUTF8(panel.error);
         bool library = error.contains("shared object") || error.contains(".so");
-        juce::String cause = crashed ? "STOPPED" : library ? "MISSING LIBRARY" : "WON'T OPEN";
+        juce::String cause = plugin_trouble(panel, true);
         icon(p, Icon::PlugBroken, x + 2, top + 40, 40, colour::rec, 1.3f);
         icon(p, Icon::Warn, x + 56, top + 44, 13, colour::rec, 1.6f);
         p.text(cause, x + 74, top + 42, w - 74, 16, caps_text(colour::rec, type::body));
@@ -448,15 +472,24 @@ int screen_picture_scale(const ScreenPicture& picture) {
     return picture.width * 2 <= picture_width && picture.height * 2 <= app_profile().plugin_page_rows ? 2 : 1;
 }
 
-// A plug-in's own picture (plugin/plugin_screen.h) at x, y (one shown larger: centred across the page from y). Made
-// into an image again only when a new one came; the screen thread draws every page, so the image kept here is that
-// thread's alone.
-void draw_screen_picture(Paint& p, const ScreenPicture& picture, float x, float y) {
+// One drawn for the strip: its rows down to the screen's bottom. One drawn for a smaller screen (a Schwung module's
+// 128 x 64): at its own size, centred in the room between the slots and the K1-K3 cards, which stay whole.
+juce::Rectangle<float> screen_strip_box(const ScreenPicture& picture) {
+    const float w = float(picture.width), h = float(picture.height);
+    if (screen_picture_scale(picture) == 1) return {0, float(zone::height) - h, w, h};
+    const float top = float(zone::height - app_profile().plugin_strip_rows), room = float(zone::knobs_y) - top;
+    return {std::floor((float(zone::width) - w) / 2), top + std::max(0.0f, std::floor((room - h) / 2)), w, h};
+}
+
+namespace {
+// A plug-in's own picture as an image, made again only when a new one came; the screen thread draws every page, so
+// the image kept here is that thread's alone. Null: no picture.
+const juce::Image* screen_image(const ScreenPicture& picture) {
     static juce::Image image;
     static uint32_t serial = 0;
     static uint8_t entry = no_plugin;
     const int w = picture.width, h = picture.height;
-    if (picture.pixels.size() < size_t(w) * size_t(h) || w <= 0 || h <= 0) return;
+    if (picture.pixels.size() < size_t(w) * size_t(h) || w <= 0 || h <= 0) return nullptr;
     if (!image.isValid() || image.getWidth() != w || image.getHeight() != h || serial != picture.serial || entry != picture.entry) {
         if (!image.isValid() || image.getWidth() != w || image.getHeight() != h) image = juce::Image(juce::Image::RGB, w, h, false);
         juce::Image::BitmapData bits(image, juce::Image::BitmapData::writeOnly);
@@ -471,15 +504,32 @@ void draw_screen_picture(Paint& p, const ScreenPicture& picture, float x, float 
         serial = picture.serial;
         entry = picture.entry;
     }
-    if (const int scale = screen_picture_scale(picture); scale > 1) {
-        p.g.saveState();
-        p.g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality); // its pixels kept square, not smoothed
-        p.g.drawImage(image, juce::Rectangle<float>(x + float(int(picture_width) - w * scale) / 2.0f, y, float(w * scale), float(h * scale)),
-                      juce::RectanglePlacement::stretchToFit);
-        p.g.restoreState();
+    return &image;
+}
+} // namespace
+
+void draw_screen_picture_in(Paint& p, const ScreenPicture& picture, juce::Rectangle<float> box) {
+    const juce::Image* image = screen_image(picture);
+    if (!image) return;
+    if (box.getWidth() == float(image->getWidth()) && box.getHeight() == float(image->getHeight())) { // its own size
+        p.g.drawImageAt(*image, int(box.getX()), int(box.getY()));
         return;
     }
-    p.g.drawImageAt(image, int(x), int(y));
+    p.g.saveState();
+    p.g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality); // its pixels kept square, not smoothed
+    p.g.drawImage(*image, box, juce::RectanglePlacement::stretchToFit);
+    p.g.restoreState();
+}
+
+// A plug-in's own picture (plugin/plugin_screen.h) at x, y (one shown larger: centred across the page from y).
+void draw_screen_picture(Paint& p, const ScreenPicture& picture, float x, float y) {
+    const int w = picture.width, h = picture.height;
+    if (const int scale = screen_picture_scale(picture); scale > 1) {
+        draw_screen_picture_in(p, picture, {x + float(int(picture_width) - w * scale) / 2.0f, y, float(w * scale), float(h * scale)});
+        return;
+    }
+    const juce::Image* image = screen_image(picture);
+    if (image) p.g.drawImageAt(*image, int(x), int(y));
 }
 
 bool plugin_screen_shown(const Snapshot& s, uint8_t area) {
@@ -515,17 +565,68 @@ void page_background(Paint& p, const Snapshot& s) {
     p.background();
 }
 
+void plugin_up_key(SoftKeys& keys, const Snapshot& s) {
+    if (s.ui.shift || !plugin_screen_below(s.project, s.ui, s.freeze)) return;
+    keys.labels[0] = "BACK";
+    keys.icons[0] = KeyIcon::Back;
+    keys.glyphs[0] = keys.after[0] = Icon::None;
+    keys.dots[0] = 0;
+    keys.dot_at[0] = no_dot;
+    keys.toggles &= uint8_t(~1u); keys.lit &= uint8_t(~1u);
+    if (keys.active == 0) keys.active = -1;
+}
+
+void draw_plugin_screen(Paint& p, const Snapshot& s) {
+    const auto& picture = *s.plugin_picture;
+    const int scale = screen_picture_scale(picture);
+    if (scale == 1) { // its own page, all of it, down to the screen's bottom (its rows are the app's: shell/app_profile.h)
+        draw_screen_picture(p, picture, 0, float(zone::height) - float(picture.height));
+        return;
+    }
+    // One drawn for a smaller screen (a Schwung module's), shown larger at the top of the page's room; under it, on a
+    // device that takes its knobs a set at a time, which three are in hand: the sets, the one in hand filled, then
+    // the three cards over the pots (nothing over the picture itself).
+    const float top = float(zone::height - app_profile().plugin_page_rows);
+    draw_screen_picture(p, picture, 0, top);
+    const auto& set = s.ui.plugin_panel.screen_set;
+    if (!set.sets) return;
+    const auto c = colour_of(s);
+    const float y = top + float(picture.height * scale) + 8, h = 17, gap = 6;
+    auto style = caps_text(colour::text);
+    std::array<juce::String, 3> names;
+    float w = 0;
+    for (unsigned n = 0; n < set.sets && n < 3; ++n) {
+        const unsigned first = n * 3 + 1, last = std::min<unsigned>(n * 3 + 3, std::max<unsigned>(set.count, first));
+        names[n] = first == last ? juce::String(first) : juce::String(first) + juce::String::fromUTF8("\xe2\x80\x93") + juce::String(last);
+        w += std::max(36.0f, p.width(names[n], style) + 16) + (n ? gap : 0);
+    }
+    float x = (zone::width - w) / 2;
+    for (unsigned n = 0; n < set.sets && n < 3; ++n) {
+        const float pw = std::max(36.0f, p.width(names[n], style) + 16);
+        const bool here = n == set.set;
+        if (here) p.fill(x, y, pw, h, c, h / 2);
+        else p.ring(x + 0.5f, y + 0.5f, pw - 1, h - 1, colour::mid, h / 2);
+        p.text(names[n], x, y, pw, h, caps_text(here ? colour::bg : colour::mid), juce::Justification::centred);
+        x += pw + gap;
+    }
+    knob_strip(p, cards_of(s));
+}
+
 void draw_plugin_page(Paint& p, const Snapshot& s, unsigned entry, const SoftKeys& keys) {
-    frame_keys(p, s, keys);
+    const bool own = plugin_screen_shown(s) && s.plugin_picture->entry == entry; // its own page under B1-B3
+    if (own) {
+        auto up = keys;
+        plugin_up_key(up, s); // below its top: B1 BACK
+        frame_keys(p, s, up);
+    } else frame_keys(p, s, keys);
     const auto& panel = s.ui.plugin_panel;
     auto cards = cards_of(s);
     if (auto* seen = controls_sink()) { // the preview's controls audit: the arcs are this page's pots
         seen->knobs_drawn = true;
         for (unsigned k = 0; k < 3; ++k) seen->knobs[k] = panel.params[k].used ? juce::String::fromUTF8(panel.params[k].name) : juce::String();
     }
-    if (plugin_screen_shown(s) && s.plugin_picture->entry == entry) {
-        // Its own page under B1-B3, all of it, down to the screen's bottom (its rows are the app's: shell/app_profile.h).
-        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::height) - float(s.plugin_picture->height));
+    if (own) {
+        draw_plugin_screen(p, s);
         return;
     }
     if (s.ui.settings.plugin_skins && panel.skin_page >= 0) // the maker's skin, under B1-B3; Melodee's dots over it

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/lesson_jobs.h"
+#include "melodee/shell/ask.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/shell/context.h"
@@ -35,7 +36,7 @@ void lesson_patterns(unsigned lesson, PatternBank& bank) {
 
 } // namespace
 
-void lesson_start(Context& c, unsigned lesson) {
+void lesson_start(Context& c, unsigned lesson, bool saved) {
     auto& ui = c.ui;
     ui.menu = menu_closed;
     if (!c.store) { c.notice(ui::Icon::Card, "No card"); return; }
@@ -43,7 +44,11 @@ void lesson_start(Context& c, unsigned lesson) {
     if (c.import_unsaved) { c.notice(ui::Icon::Ban, "Save first"); return; } // an MPC project just opened: no file of its own (Project, B1)
     if (!std::filesystem::exists(factory_kit_path)) { c.notice(ui::Icon::Ban, "No factory kits"); return; }
     if (c.host.playing()) c.stop();
-    if (c.dirty && !c.autosave()) { c.notice(ui::Icon::Warn, "Not saved"); return; } // the open project could not be saved first
+    if (!saved) { // the open project to its file first, the lesson once it is there (its return opens that file)
+        HeldLeave leave;
+        leave.lesson = uint8_t(lesson % lesson_count + 1);
+        if (!leave_saved(c, leave)) return; // held for that save (shell/ask.h); "Not saved" where it cannot be
+    }
     const std::string back = c.project_path; // empty: a new project nothing was done to
     auto fresh = std::make_unique<Project>();
     auto bank = std::make_unique<PatternBank>();

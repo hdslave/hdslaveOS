@@ -3,6 +3,7 @@
 // The MENU's jobs on the MIDI thread (shell/menu.h has its rules): opening it, its keys, the wheel and the pads,
 // the sixteen places of GO and the cards of HERE. Every job calls what its printed key or shortcut calls.
 #include "melodee/shell/menu.h"
+#include "melodee/shell/input_choices.h"
 #include "melodee/pages/pages.h"
 #include "melodee/shell/ask.h"
 #include "melodee/shell/card_access.h"
@@ -45,7 +46,7 @@ void go(Context& c, unsigned tile) {
     }
     case 2: // Sample Record: a kit's Record page, an audio track's INPUT, any other track's PRINT sheet
         if (track.is_audio()) { stage_go(ui, 1, 0); if (ui.page != PageId::Stage) c.open(PageId::Stage); }
-        else if (track.engine != EngineKind::Sampler) c.open_print_sheet();
+        else if (track.engine != EngineKind::Sampler && !note_take_track(track)) c.open_print_sheet();
         else if (ui.page != PageId::Record) c.open(PageId::Record);
         break;
     case 3: if (ui.page != PageId::Chop) chop_button(c); break; // Chop on the last pad's sample (it says why not)
@@ -111,6 +112,7 @@ void run(Context& c, MenuJob job) {
     case J::Flatten: c.flatten_pad(); break;
     case J::SequenceToSong: song_insert_sequence(c, scene); break; // the sequence in hand, to place on Song (issue 129)
     case J::SongCopyPart: song_copy_part(c); break;
+    case J::SongMoveClip: song_move_clip(c); break;
     case J::RollTrig: ui.trig_cards = !ui.trig_cards; break; // as B2 again on Roll
     case J::ModAdd: mod_add(c); break;
     case J::Chords: levels_chords_on_now(c); break; // as 16 Levels held + B2

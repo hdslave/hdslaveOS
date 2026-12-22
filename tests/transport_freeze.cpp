@@ -120,6 +120,10 @@ Audio play(const std::string& card, const std::string& plugin, bool freeze, bool
         shell->surface(event, c.now + 1);
     };
     auto tap = [&](SurfaceButton button) { press(button, true); press(button, false); };
+    auto open_print = [&] { // Sample Record on a plug-in's track is a note take (Melodee 1.0): PRINT is its B3
+        if (shell->ui().page != PageId::Record) tap(SurfaceButton::SampleRecord); // a freeze done goes back there
+        if (shell->ui().page == PageId::Record) tap(SurfaceButton::TopRight);
+    };
     auto spin = [&](auto done) {
         for (unsigned n = 0; n < 3000 && !done(); ++n) {
             tick();
@@ -147,7 +151,7 @@ Audio play(const std::string& card, const std::string& plugin, bool freeze, bool
     advance(bar_blocks / 2);
     const auto& sheet = shell->ui().print_sheet;
     if (freeze) {
-        tap(SurfaceButton::SampleRecord); // PRINT: by default the patterns with notes, so none lit here
+        open_print(); // PRINT: by default the patterns with notes, so none lit here
         CHECK(shell->ui().page == PageId::Print && !sheet.picked(0));
         c.print_sheet_all(); // ALL: every pattern with notes, so still none
         CHECK(!sheet.picked(0));
@@ -278,7 +282,7 @@ Audio play(const std::string& card, const std::string& plugin, bool freeze, bool
     }
     if (mode == "deep-sheet") {
         CHECK(c.pattern_frozen(0, 0) && c.pattern_frozen(0, 1));
-        tap(SurfaceButton::SampleRecord); // PRINT again: both lit, as frozen
+        open_print(); // PRINT again: both lit, as frozen
         CHECK(shell->ui().page == PageId::Print && sheet.picked(0) && sheet.picked(1));
         for (unsigned p = 0; p < 2; ++p) { // nothing lit: a deep freeze still takes those with notes, A2
             unsigned pad = 0;
@@ -330,7 +334,7 @@ Audio play(const std::string& card, const std::string& plugin, bool freeze, bool
         advance(3 * bar_blocks, &printed);
         CHECK(printed.left == wav.left && printed.right == wav.right); // the print alone, to the sample
         CHECK(host->sleeping_tracks() & 1); // and the plug-in's engine asleep under it
-        tap(SurfaceButton::SampleRecord); // PRINT again: Shift + B1 UNFREEZE
+        open_print(); // PRINT again: Shift + B1 UNFREEZE
         CHECK(shell->ui().page == PageId::Print && sheet.picked(0));
         press(SurfaceButton::Shift, true);
         tap(SurfaceButton::TopLeft);

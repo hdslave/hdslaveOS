@@ -7,20 +7,28 @@
 #include "melodee/crash_log.h"
 #include "drivers/card_share.h"
 #include "drivers/direct_monitor.h"
+#include "drivers/mirror_stream.h"
 #include "drivers/mixer.h"
 #include "drivers/platform.h"
 #include "surface/pads.h"
 #include "drivers/power_button.h"
 #include "drivers/sd_update.h"
 #include "melodee/shell/app_profile.h"
+#include "melodee/shell/device_places.h"
 #include "melodee/shell/stock_song.h"
 #include "melodee/shell/track_colours.h"
 #include "melodee/shell/update.h"
 #include "melodee/shell/screen_view.h"
+#include "melodee/shell/stems_find.h"
 #include "melodee/shell/voice.h"
+#include "melodee/engine/dsp.h"
 #include "melodee/pages/page.h"
 #include "melodee/move_screens/common.h"
 #include "melodee/move_screens/move_screens.h"
+#include "melodee/note_fx_screens/screens.h"
+#include "melodee/net/adapter.h"
+#include "melodee/schwung/module_host.h"
+#include "melodee/schwung/mpc_device.h"
 #include "melodee/ui/paint.h"
 #include <spawn.h>
 #include <sys/wait.h>
@@ -69,11 +77,21 @@ void stop_stock_web_server() {
 } // namespace
 
 
+// Screen Mirror's thread is the runtime's: its rule (usb_lease()) reads what goes next.
+MelodeeApp::~MelodeeApp() { set_mirror_access({}); }
+
 MelodeeApp::MelodeeApp()
     : shell(host), library(host), plugins(host), printer(&library), frame(std::make_unique<melodee::Snapshot>()) {
+    melodee::fit_profile(melodee::app_profile()); // before the input and screen threads, which read it; the rack's and the print engine's run already and never read midi_fx
     melodee::crash_log::install(); // before the threads start, so a crash on any of them leaves a report on the card
+    melodee::load_note_fx_font(); // before the rack's screen thread or the display's draws
     shell.set_library(&library);
+    plugins.keep_index();
     shell.set_plugins(&plugins);
+    if (schwung::device().on_card) { // GET MORE: where Melodee installs modules, and plug-ins, itself (the MPC)
+        shell.set_modules(&modules);
+        shell.set_plugin_store(&plugin_store);
+    }
     shell.set_printer(&printer);
     printer.set_pager(&host.streams()); // freeze plan F2b: prints are read through the instruments' pager
     shell.set_store(&store);
@@ -95,6 +113,7 @@ MelodeeApp::MelodeeApp()
     if (melodee::stock_song()) host.use_stock_song_tail(melodee::stock_mixdown_tail); // the song's mixdown as the stock app's (shell/stock_song.h)
     // MIDI played by hand goes out as the audio thread emits it, not at the MIDI loop's next pass.
     host.set_hand_waker([](void* app) { static_cast<MelodeeApp*>(app)->session().wake_midi(); }, this);
+    shell.context().live_wake = [this] { session().wake_midi(); };
     // The card's settings now, not first on the service thread: the runtime opens the audio device with
     // audio_format() as it starts, and Settings' rate from that first open spares a reopen moments later
     // (the codec powered down and up again, its mute shut a second, and the USB-C gadget rebound twice).
@@ -168,8 +187,11 @@ void MelodeeApp::render(const AudioBlock& input, AudioBlock& output) {
     const bool direct = shell.usb_direct_on();
     host.set_usb_direct(direct);
     host.set_usb_submixes(shell.usb_submixes_on());
-    host.render(output.data(), audio_frames, shell.volume(), input.data(), &stem_block.track[0][0], input_route.usb_block(audio_frames),
-                usb_full ? usb_block.data() : nullptr);
+    const float* usb = input_route.usb_block(audio_frames);
+    // The input as Melodee hears it, where a Schwung module reads it, before anything renders (the MPC's; the Move's
+    // own loop puts its input there itself).
+    schwung::module_input_heard({input.data(), usb, host.record_source(), host.input_taken(), shell.input_gain(), unsigned(melodee::dsp::sample_rate())});
+    host.render(output.data(), audio_frames, shell.volume(), input.data(), &stem_block.track[0][0], usb, usb_full ? usb_block.data() : nullptr);
     // The USB DEVICE page (a device on the port while it is a USB host): the main mix, after MAIN VOLUME, to the device
     // at OUT LEVEL when OUT TO is it or Both; the jacks go quiet when it is the device alone and the device plays.
     input_route.set_host_gain(shell.usb_dev_in_gain());
@@ -696,6 +718,8 @@ MelodeeApp::Shows MelodeeApp::prepare_screen(uint32_t now) {
         m.plugins_load = machine.plugins_load.load(std::memory_order_relaxed);
         m.usb_devices = machine.usb_devices.load(std::memory_order_relaxed);
         { std::lock_guard<std::mutex> lock(machine.usb_lock); m.usb_device = machine.usb_device; m.usb_cards = machine.usb_cards; }
+        { std::lock_guard<std::mutex> lock(machine.usb_lock); m.network = machine.network; m.network_pin = machine.network_pin; }
+        m.network_online = machine.network_online.load(std::memory_order_relaxed);
         m.usb_card_rate = machine.usb_card_rate.load(std::memory_order_relaxed);
         m.usb_card_in = machine.usb_card_in.load(std::memory_order_relaxed);
         m.usb_card_out = machine.usb_card_out.load(std::memory_order_relaxed);
@@ -755,6 +779,23 @@ void MelodeeApp::read_machine(Hardware& hardware) {
         std::lock_guard<std::mutex> lock(machine.usb_lock);
         machine.usb_device = devices.empty() ? std::string() : devices.front();
     }
+    // The USB Ethernet adapter or the iPhone, every two seconds while the port is a USB host; NEW PIN, and what the
+    // iPhone waits for, at once. The address shows with the PIN in force.
+    const bool host = shell.context().usb_port().host(), new_pin = shell.context().take_new_network_pin();
+    if (new_pin) page_access.renew();
+    const melodee::net::PhoneState phone = follow_iphone(hardware, host);
+    const bool phone_changed = phone != iphone_seen;
+    iphone_seen = phone;
+    if (!network_at || new_pin || phone_changed || now - network_at >= 2000 || (!host && machine.network_online.load(std::memory_order_relaxed))) {
+        network_at = now ? now : 1;
+        const melodee::net::Adapter adapter = host ? melodee::net::find_adapter() : melodee::net::Adapter {};
+        {
+            std::lock_guard<std::mutex> lock(machine.usb_lock);
+            machine.network = melodee::net::network_words(adapter, phone);
+            machine.network_pin = page_access.pin();
+        }
+        machine.network_online.store(adapter.state == melodee::net::AdapterState::Online, std::memory_order_relaxed);
+    }
     if (hardware.card.status().state != CardShareState::Home) { machine.card.store(false, std::memory_order_relaxed); card_at = 0; return; }
     if (card_at && now - card_at < 5000) return;
     card_at = now ? now : 1;
@@ -794,6 +835,22 @@ void MelodeeApp::power_service(Hardware& hardware) {
     if (wanted == cpu_limit_wanted) return;
     cpu_limit_wanted = wanted;
     cpu_limit_now.store(hardware.platform.cpu_limit(wanted) ? wanted : -1, std::memory_order_relaxed);
+}
+
+// The iPhone's programs run while the port is a USB host. They are beside the app in RAM or on the card.
+melodee::net::PhoneState MelodeeApp::follow_iphone(Hardware& hardware, bool host) {
+    if (!host && !iphone) return melodee::net::PhoneState::None;
+    if (!iphone) {
+        melodee::net::TetherSetup setup;
+        setup.programs = [](const std::string& top) {
+            std::error_code error;
+            const auto exe = std::filesystem::read_symlink("/proc/self/exe", error);
+            return melodee::find_iphone_programs(error ? std::filesystem::path() : exe.parent_path(), top);
+        };
+        iphone = std::make_unique<melodee::net::IphoneTether>(std::move(setup));
+    }
+    iphone->want(host, hardware.card.status().state == CardShareState::Home ? library.card() : std::string());
+    return host ? iphone->state() : melodee::net::PhoneState::None;
 }
 
 // The audio device on the USB-C port while it is a USB host (an FM-1, say: audio and MIDI in one device; its MIDI ports
@@ -853,6 +910,7 @@ void MelodeeApp::service(Hardware& hardware) {
         library.service(hardware);
         store.service(hardware);
     }
+    modules_service(hardware);
     // POWER OFF on the Exit sheet, once the project is saved; if the MPC will not turn off, the stock app instead. A
     // device whose power key asks (Ableton Move) is answered yes, and turns itself off.
     if (shell.powering_off() && !power_off_asked) {
@@ -920,6 +978,62 @@ bool MelodeeApp::warm_card(Hardware& hardware) {
     return card_warm.running() && now - card_warm_at < card_warm_patience_ms;
 }
 
+// Schwung's modules (schwung/mpc_device.h): the card's folder linked into their view while the card is home, let go
+// of while it is lent. Where they are kept on the card (Device::on_card: the MPC), Melodee's manager fetches and
+// installs them (schwung/manager.h), and takes the card up on its own thread, which shows it to modules too: a card
+// that comes shown to them before the manager uses it, one that goes let go of by the manager first, and a card not
+// read whole read again every few seconds there rather than at each pass here. Elsewhere, or if its thread would not
+// start, the view is given the card here, as before. Where the device names an interface a computer may share its
+// internet on (Device::shared_internet: the MPC's usb0), a lease is asked there (net/usb_lease.h) on its own thread,
+// and by the manager when a fetch finds no network; its name servers are shown to modules while it is held
+// (schwung::give_name_servers()). The plug-in store (store/store.h) is started, given the card and lent the internet
+// beside the manager.
+void MelodeeApp::modules_service(Hardware& hardware) {
+    const std::string top = hardware.card.status().state == CardShareState::Home ? library.card() : std::string();
+    if (!modules_tried && schwung::device().on_card) {
+        modules_tried = true;
+        modules.set_view([](const std::string& card) {
+            schwung::set_card(card);
+            return card.empty() ? std::string() : schwung::card_folder();
+        });
+        // Twenty seconds at the most: the router asked (three seconds), or a patient ask (three DISCOVERs two seconds
+        // apart), ends well before.
+        if (melodee::net::UsbLease* asked = usb_lease()) {
+            const auto internet = [this, asked](const std::atomic<bool>& stop) {
+                return machine.network_online.load(std::memory_order_relaxed) || asked->need(20000, stop); // an adapter's network needs no computer's
+            };
+            modules.set_network(internet);
+            plugin_store.set_network(internet);
+        }
+        web.use_manager(&modules); // the page's Get more tab: only here, where the modules are Melodee's to manage
+        web.use_store(&plugin_store);
+        modules.start(); // here, after keep_rest_off(): its thread starts where this one is kept
+        plugin_store.start();
+    }
+    if (modules.running()) modules.set_card(top);
+    else schwung::set_card(top);
+    if (plugin_store.running()) plugin_store.set_card(top);
+    if (lease) schwung::give_name_servers(lease->dns()); // the lease's names, for modules that look names up themselves
+    const bool modules_changed = modules.take_changed(), store_changed = plugin_store.take_changed(); // both taken
+    if (modules_changed || store_changed) plugins.card_changed(); // one installed, updated or removed: the rack looks again
+}
+
+// Lending waits for nothing of the card's own (a take or a render still writing refuses it): the manager's job on the
+// card ends instead, within a second (a wait for the network at once; a module's archive coming in removed, one half
+// unpacked finished or undone when the card is back), and the card is lent once nothing of the manager's is open on
+// it and modules no longer see it. Only here is it waited for: a card pulled is handed over without waiting
+// (modules_service()), and let go of on the manager's thread. The plug-in store lets go at the same time, and both are
+// waited for within the one time.
+bool MelodeeApp::modules_let_go() {
+    constexpr uint32_t most_ms = 10000;
+    const uint32_t start = now_ms();
+    if (plugin_store.running()) plugin_store.release_card(0); // told, not waited for yet
+    const bool modules_off = !modules.running() || modules.release_card(most_ms);
+    const uint32_t waited = std::min(now_ms() - start, most_ms);
+    const bool store_off = !plugin_store.running() || plugin_store.release_card(most_ms - waited);
+    return modules_off && store_off;
+}
+
 // SD card access (shell/card_access.h): what the shell asked, done through the
 // base's CardShare, and what came of it copied back for the shell.
 void MelodeeApp::card_access(Hardware& hardware) {
@@ -940,6 +1054,7 @@ void MelodeeApp::card_access(Hardware& hardware) {
         if (gadget_mirror_live()) card_note = CardNote::Camera; // nothing let go: the camera would be unplugged under the computer
         else if (library.busy()) card_note = CardNote::Writing; // a take or a render still writes to it
         else if (!library.release_instruments()) card_note = CardNote::Failed;
+        else if (!modules_let_go()) card_note = CardNote::InUse; // the manager or the plug-in store not off the card within 10 s
         else if (!card.lend()) card_note = card.status().message == "no card" ? CardNote::NoCard
                                          : card.status().message == card_network_in_use ? CardNote::Network : CardNote::Failed;
         break;
@@ -1109,11 +1224,43 @@ bool MelodeeApp::update_ready() {
     return !update_setup.key.empty() && std::filesystem::is_regular_file(update_setup.script, error);
 }
 
+// The computer's internet (Device::shared_internet: the MPC's usb0, net/usb_lease.h), made and started at the first
+// pass that asks, on the service thread after keep_rest_off() (its thread starts where this one is kept). The page is
+// told who may ask first, and before it opens (web_service()): the computer joined by the cable alone, whatever address
+// others on the computer's shared network may reach it at (the lease's, or one an earlier run left, until the lease's
+// first look takes it away). While the port is a USB host everyone is asked for the PIN instead, on the page and on
+// Screen Mirror (web_app.h asker_for()). The lease outlives the page.
+melodee::net::UsbLease* MelodeeApp::usb_lease() {
+    if (!lease)
+        if (const char* shared = schwung::device().shared_internet) {
+            lease = std::make_unique<melodee::net::UsbLease>(shared);
+            melodee::net::UsbLease* asked = lease.get();
+            const auto who = [this, asked](uint32_t from) {
+                const bool network = shell.context().usb_port().host() || machine.network_online.load(std::memory_order_relaxed);
+                return melodee::web::asker_for(from, network, [asked](uint32_t peer) {
+                    const melodee::net::Peer answer = asked->may_ask(peer);
+                    return answer == melodee::net::Peer::Yes        ? melodee::web::Asker::Yes
+                           : answer == melodee::net::Peer::Checking ? melodee::web::Asker::Checking
+                                                                    : melodee::web::Asker::No;
+                });
+            };
+            web.only_from(who);
+            web.use_access(&page_access);
+            set_mirror_access([this, who](uint32_t peer, const std::string& cookies) {
+                const melodee::web::Asker asker = who(peer);
+                return asker == melodee::web::Asker::Yes || (asker == melodee::web::Asker::Pin && page_access.known(cookies));
+            });
+            lease->start();
+        }
+    return lease.get();
+}
+
 // The web page (web/web_app.h): started with the first pass (every ten seconds again while the port will not open),
 // then told each pass what it shows. The card's folder is looked up once a second, and only while the card is home.
 void MelodeeApp::web_service(Hardware& hardware) {
     const uint32_t now = now_ms();
     if (!web_running && (!web_tried_at || now - web_tried_at >= 10000)) {
+        usb_lease(); // who may ask, before the page opens
         if (!web_tried_at) stop_stock_web_server();
         web_tried_at = now ? now : 1;
         std::string error;
@@ -1142,7 +1289,9 @@ void MelodeeApp::web_service(Hardware& hardware) {
     facts.scans = update_scans;
     facts.card_free = machine.card_free.load(std::memory_order_relaxed);
     facts.card_total = machine.card_total.load(std::memory_order_relaxed);
-    facts.file_sharing = FileShareState(session().file_share.load()) == FileShareState::Serving;
+    facts.file_sharing = FileShareState(session().file_share.load()) == FileShareState::Serving
+                         && !shell.context().usb_port().host(); // on the computer's cable alone, never on an adapter's network
+    facts.card_lent = hardware.card.status().state != CardShareState::Home;
     auto mirror_state = MirrorState(session().mirror.state.load());
     if (session().mirror.network.load() && (mirror_state == MirrorState::Waiting || mirror_state == MirrorState::Streaming))
         facts.mirror_port = session().mirror.port.load();

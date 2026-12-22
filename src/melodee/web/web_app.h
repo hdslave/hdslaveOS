@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/net/page_access.h"
 #include "melodee/web/mdns.h"
+#include "melodee/web/schwung_routes.h"
 #include "melodee/web/web_server.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -27,6 +30,11 @@
 //
 // The page's thread writes the card only while the base has it home; the
 // service thread says so in publish().
+//
+// Where plug-ins and Schwung's modules are kept on the card (melodee-sample),
+// a Get more tab too: its requests go to the store and the manager
+// (schwung_routes.h); without a manager (melodee-move: Schwung has a page of
+// its own there) the tab is in no menu.
 namespace melodee::web {
 
 // Port 80, which the stock web server gives up while Melodee runs (melodee_app.cpp); 8080 when it is held.
@@ -42,7 +50,18 @@ struct Facts {
     uint64_t card_free = 0, card_total = 0; // bytes, as System reads them
     bool file_sharing = false;           // the SMB server serves the card (base drivers/file_share.h): offered by name
     uint16_t mirror_port = 0;            // Screen Mirror's network stream listens there (base drivers/mirror_stream.h)
+    bool card_lent = false;              // the card is with the computer (base drivers/card_share.h), not only away
 };
+
+// Who asks, as only_from()'s rule answers: one the page answers; one refused; one refused for now, as the MPC checks
+// whether it is the computer after all (net/usb_lease.h Peer::Checking): told to try again in a moment; or one on a
+// network, answered once it gave the PIN the MPC shows (net/page_access.h).
+enum class Asker { Yes, No, Checking, Pin };
+
+// The rule with a network in it: while there is one (the USB-C port is a USB host, or a USB Ethernet adapter is online)
+// everyone but the MPC itself is asked for the PIN, whatever the address: a home network can have the MPC's own range.
+// Else the computer's cable decides, as `cable` says.
+Asker asker_for(uint32_t peer, bool network, const std::function<Asker(uint32_t)>& cable);
 
 class WebApp {
 public:
@@ -54,9 +73,18 @@ public:
     bool take_rescan() { return rescan.exchange(false); } // an update zip came: check the card again now
     bool take_note(std::string& text);                    // "Installed Melodee Poly", for the header
     bool take_files_changed() { return files_changed.exchange(false); } // the page changed the card: look again
+    // The Get more tab's manager and store, which outlive the page (MelodeeApp stops the page first); no manager: no tab.
+    void use_manager(schwung::Manager* modules) { manager = modules; }
+    void use_store(store::Store* plugins) { plugin_store = plugins; }
+    // Any thread: who may ask (Request::peer, as the MPC's lease says: net/usb_lease.h may_ask()); anyone else is
+    // refused (403) before any route, page or upload body. Unset (melodee-move, the tests): whoever reaches it.
+    void only_from(std::function<Asker(uint32_t peer)> rule);
+    // Any thread: the PIN and the sessions, for whom the rule answers Pin; it outlives the page. null: they are refused.
+    void use_access(net::PageAccess* pins) { access = pins; }
 
 private:
     Reply handle(const Request& request, const Body& body);
+    bool ask_pin(const Request& request, const Body& body, Reply& reply); // true: `reply` is the answer, no session yet
     Reply status();
     Reply plugins();
     Reply mirror(); // /mirror: on to Screen Mirror's own page at its port, or why there is none
@@ -76,6 +104,10 @@ private:
     Facts facts;
     std::string note;
     std::atomic<bool> rescan {false}, files_changed {false};
+    std::atomic<schwung::Manager*> manager {nullptr};
+    std::atomic<store::Store*> plugin_store {nullptr};
+    std::atomic<net::PageAccess*> access {nullptr};
+    std::function<Asker(uint32_t)> allowed; // under `lock`; empty: anyone
     bool closing = false; // under `lock`
 };
 

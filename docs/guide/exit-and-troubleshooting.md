@@ -54,8 +54,21 @@ track (the Menu's header shows the CPU and the selected track's load).
 **A plug-in does not load.** The picker shows the reason, for example
 "Windows and Mac builds only". Melodee runs only Linux ARM builds. A
 plug-in that loads but cannot open shows **WON'T OPEN** or **MISSING
-LIBRARY** on Stage's **EDIT** page. If a 32-bit plug-in crashes, its page says
-**STOPPED**: pick it again to reopen it.
+LIBRARY** on Stage's **EDIT** page. A slot whose plug-in or module is no
+longer on the card shows **NOT INSTALLED**: put it back, or install it again,
+then load the project again. If a 32-bit plug-in crashes, its page says
+**STOPPED**: pick it again to reopen it. A plug-in with **Stopped Melodee** on
+its row stopped Melodee while the list looked at it (see
+[Plug-in instruments](plug-ins.md#plug-in-instruments)). For a Schwung
+module, see [When a module does not load](plug-ins.md#when-a-module-does-not-load).
+
+**melodee.local does not open after a Mac stops sharing its internet.**
+The Mac can be left without an address on the cable. When nothing on the
+cable answers the MPC after sharing stops, Melodee turns the MPC's USB
+network off for five seconds and on again, once, as unplugging the cable
+would. This comes within about half a minute of turning sharing off, with
+nothing to press. If melodee.local still does not open after that, unplug
+the USB-C cable, wait a few seconds and plug it back in.
 
 **An instrument or a long sample loads slowly.** An instrument's FLAC,
 Ogg, AIFF and SoundFont samples, and long MP3, FLAC, Ogg and AIFF samples,

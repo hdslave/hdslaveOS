@@ -20,7 +20,7 @@ struct HostTime {
     int64_t barCount = -1;                                 // bars before barStart (-1: none given, worked out from it)
     int numerator = 4, denominator = 4;
     bool looping = false;                                  // the song's place goes round a loop (melodee-hdslave)
-    double loopStart = 0, loopEnd = 0;                     // its ends, in quarter notes from the song's top
+    double loopStart = 0, loopEnd = 0;                     // its ends, in quarter notes from the song's top; equal: none
 };
 
 inline HostTime hostTime (juce::AudioPlayHead* head)
@@ -43,7 +43,7 @@ inline HostTime hostTime (juce::AudioPlayHead* head)
         t.numerator = v->numerator;
         t.denominator = v->denominator;
     }
-    if (const auto v = position->getLoopPoints(); position->getIsLooping() && v && v->ppqEnd > v->ppqStart)
+    if (const auto v = position->getLoopPoints(); v && position->getIsLooping() && v->ppqEnd > v->ppqStart)
     {
         t.looping = true;
         t.loopStart = v->ppqStart;

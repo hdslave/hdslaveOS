@@ -26,7 +26,7 @@
 
 using namespace melodee;
 namespace fs = std::filesystem;
-#define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while (false)
+#define CHECK(x) do { if (!(x)) throw std::runtime_error("line " + std::to_string(__LINE__) + ": " #x); } while (false)
 // How long a wait on the rack's threads may take (a plug-in opening, a listing): generous, since a VM busy with other
 // builds slows them many times over. A passing run never comes near it.
 constexpr auto patience = std::chrono::seconds(60);
@@ -1088,10 +1088,10 @@ int main(int argc, char** argv) {
         while (host->take_done_pack(done)) delete done;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     };
-    auto wait = [&](auto predicate) {
+    auto wait = [&](auto predicate, int line = __builtin_LINE()) {
         auto until = std::chrono::steady_clock::now() + patience;
         while (!predicate() && std::chrono::steady_clock::now() < until) tick();
-        CHECK(predicate());
+        if (!predicate()) throw std::runtime_error("line " + std::to_string(line) + ": not within the time");
     };
     auto button = [&](SurfaceButton b, bool down) {
         SurfaceEvent event;
@@ -1152,7 +1152,7 @@ int main(int argc, char** argv) {
     // The picker shows that folder, whole: the rack, the shell's count and the page drawn; `kinds`: each plug-in in it
     // opened once, its kind known.
     auto drawn = std::make_unique<Snapshot>();
-    auto listing = [&](const std::string& folder, size_t rows, bool kinds = true) {
+    auto listing = [&](const std::string& folder, size_t rows, bool kinds = true, int line = __builtin_LINE()) {
         wait([&] {
             const auto view = rack->view();
             if (fs::path(view.folder).filename() != folder || view.files.size() != rows || ui.plugins_count != rows) return false;
@@ -1160,10 +1160,15 @@ int main(int argc, char** argv) {
             shell->snapshot(*drawn, now);
             for (const auto& f : drawn->plugins.files) if (kinds && !f.folder && f.instrument < 0) return false; // as Push acts on them
             return fs::path(drawn->plugins.folder).filename() == folder && drawn->plugins.files.size() == rows;
-        });
+        }, line);
     };
-    auto cursor_on = [&](const std::string& name) {
-        CHECK(row_of(name) >= 0);
+    // The same for a folder whose rows are not counted here: read, not still LOOKING (its rows are none until then).
+    auto listed = [&](const std::string& folder, bool kinds = true, int line = __builtin_LINE()) {
+        wait([&] { const auto v = rack->view(); return !v.looking && fs::path(v.folder).filename() == folder; }, line);
+        listing(folder, rack->view().files.size(), kinds, line);
+    };
+    auto cursor_on = [&](const std::string& name, int line = __builtin_LINE()) {
+        if (row_of(name) < 0) throw std::runtime_error("line " + std::to_string(line) + ": no " + name + " in " + rack->view().folder);
         turn(row_of(name) - int(ui.plugins_cursor));
         CHECK(int(ui.plugins_cursor) == row_of(name));
     };
@@ -1286,11 +1291,13 @@ int main(int argc, char** argv) {
         auto& kit = project.tracks[1];
         open_picker();
         listing("Plugins", 1);
-        wait([&] { return rack->view().files[0].several() && !c.plugin_view.files.empty() && c.plugin_view.files[0].several(); });
-        tap(SurfaceButton::WheelPush); // the fixture's library: its two plug-ins
-        listing("Test.clap", 2);
+        wait([&] { return rack->view().files[0].several(); });
+        tap(SurfaceButton::WheelPush); // the fixture's library: its three plug-ins
+        listing("Test.clap", 3);
         const auto rows = rack->view().files;
-        const int sine = rows[0].name == "Test Sine" ? 0 : 1;
+        const auto named = std::find_if(rows.begin(), rows.end(), [](const PluginFile& f) { return f.name == "Test Sine"; });
+        CHECK(named != rows.end());
+        const int sine = int(named - rows.begin());
         CHECK(rows[size_t(sine)].name == "Test Sine");
         turn(sine - int(ui.plugins_cursor));
         const size_t steps = c.edits.size();
@@ -1317,7 +1324,7 @@ int main(int argc, char** argv) {
         CHECK(plugin_kind != engines.begin() + kinds);
         c.apply(Binding {Binding::Kind::Engine, 0, 0, int(kinds) - 1, 0}, int(plugin_kind - engines.begin()));
         CHECK(ui.page == PageId::Plugins && bass.engine == EngineKind::Sampler);
-        listing("Test.clap", 2);
+        listing("Test.clap", 3);
         turn(sine - int(ui.plugins_cursor));
         tap(SurfaceButton::WheelPush); // Melodee 0.16 (D1-A): what undo restores is done at once, not asked: replaced, and undo brings the kit back
         CHECK(ui.ask == UiState::Ask::None && bass.engine == EngineKind::Plugin);
@@ -1360,21 +1367,27 @@ int main(int argc, char** argv) {
         CHECK(fs::path(rack->view().folder).filename() == "Beta" && ui.plugins_cursor == 0 && ui.plugins_count == 1);
         unsetenv("MELODEE_TEST_SLOW_OPEN");
 
-        // B1 BACK, and Push once the folder above has listed but before the shell has matched its cursor to it: the
-        // row drawn under the cursor is the one picked (here the plug-in in Beta, so it asks), never another folder.
+        // B1 BACK, and Push once the folder above has listed but before the shell has matched its cursor to it: the page
+        // drew none of its rows yet (LOOKING), so Push picks nothing, never the folder that is first there.
         tap(SurfaceButton::TopLeft);
         const auto until = std::chrono::steady_clock::now() + patience;
         while (fs::path(rack->view().folder).filename() != "Plugins" && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         CHECK(fs::path(rack->view().folder).filename() == "Plugins");
         shell->snapshot(*drawn, now);
-        CHECK(!drawn->plugins.files.empty());
-        const auto under = drawn->plugins.files[std::min<size_t>(drawn->ui.plugins_cursor, drawn->plugins.files.size() - 1)];
-        CHECK(fs::path(under.path).filename() == "Two.clap"); // Beta's rows, still: the folder above is not in yet
-        tap(SurfaceButton::WheelPush); // so Push picks that plug-in, another than the track's (Melodee 0.16 (D1-A): what undo restores is done at once, not asked)
+        const std::string was = loaded();
+        tap(SurfaceButton::WheelPush);
+        CHECK(ui.ask == UiState::Ask::None && loaded() == was && ui.page == PageId::Plugins && fs::path(rack->view().folder).filename() == "Plugins");
+        listing("Plugins", 6);
+        cursor_on("Beta");
+        tap(SurfaceButton::WheelPush);
+        listing("Beta", 1);
+        tap(SurfaceButton::WheelPush); // Melodee 0.16 (D1-A): what undo restores is done at once, not asked
         CHECK(ui.ask == UiState::Ask::None && loaded() == "Two.clap");
         wait([&] { return ready(entry); });
-        open_picker();
+        open_picker(); // where it was left (Melodee 1.0)
+        listing("Beta", 1);
+        tap(SurfaceButton::TopLeft);
         listing("Plugins", 6);
 
         // A plug-in deleted from the web page: its row goes. (Melodee 0.16 asks nothing before a replace, so no
@@ -1401,7 +1414,7 @@ int main(int argc, char** argv) {
         tick(); // asked again: the rack's listing, still Plugins', is shown again
         wait([&] { return ready(entry); });
         const auto melodee = fs::path(folder).parent_path().filename().string();
-        listing(melodee, rack->view().files.size(), false);
+        listed(melodee, false);
         CHECK(row_of("Plugins") > 0 && int(ui.plugins_cursor) == row_of("Plugins"));
 
         // Into Beta, then B1 while the plug-in opens again, and the web page changes the card before the folder above is
@@ -1423,7 +1436,7 @@ int main(int argc, char** argv) {
         CHECK(int(ui.plugins_cursor) == row_of("Beta"));
         tap(SurfaceButton::TopLeft); // back up to Melodee, as the next part starts
         wait([&] { return fs::path(rack->view().folder).filename() == melodee; });
-        listing(melodee, rack->view().files.size(), false);
+        listed(melodee, false);
 
         // Push into Plugins while the plug-in opens again, and the web page changes the card before the listing is
         // in: the folder listed again is Plugins, the one asked for, not the one shown.
@@ -1445,8 +1458,8 @@ int main(int argc, char** argv) {
         fs::create_directories(folder / "Gamma");
         fs::copy_file(plugin, folder / "Gamma" / "Three.clap");
         rack->card_changed();
-        wait([&] { return row_of("Gamma") >= 0 && fs::path(c.plugin_view.folder).filename() == "Plugins"; });
-        listing("Plugins", rack->view().files.size());
+        wait([&] { return row_of("Gamma") >= 0 && fs::path(rack->view().folder).filename() == "Plugins"; });
+        listed("Plugins");
         cursor_on("Gamma");
         rack->reload(entry);
         tick(); // the plug-in opens again (60 ms): Gamma lists behind it, then its presets are looked for
@@ -1458,27 +1471,19 @@ int main(int argc, char** argv) {
         open_picker();
         listing("Gamma", 1);
 
-        // B1 from Gamma while the plug-in opens again, the picker closed and opened again before that listing is in, and
-        // both listings (B1's, then the one opening asks for) in before the shell looks: B1's landing goes with the later
-        // one, so a web page change after that lists again on the row under the cursor, not on the row B1 was to land on.
+        // B1 from Gamma while the plug-in opens again, the picker closed and opened again before that listing is in: a web
+        // page change after both are in lists again on the row under the cursor, not on the row B1 was to land on.
         rack->reload(entry);
         tick(); // the plug-in opens again (60 ms): B1's listing waits behind it
         tap(SurfaceButton::TopLeft); // BACK, to land on Gamma
-        const uint32_t back = c.plugin_landing;
-        CHECK(back != 0);
         open_picker(); // listed afresh: a later listing than B1's
-        const auto later = std::chrono::steady_clock::now() + patience;
-        while (rack->view().request != back + 1 && std::chrono::steady_clock::now() < later)
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        CHECK(rack->view().request == back + 1 && fs::path(rack->view().folder).filename() == "Plugins");
-        tick();
-        wait([&] { return ready(entry); });
-        listing("Plugins", rack->view().files.size(), false);
+        wait([&] { return ready(entry) && fs::path(rack->view().folder).filename() == "Plugins"; });
+        listed("Plugins", false);
         cursor_on("C.clap");
         fs::copy_file(plugin, folder / "Ab.clap"); // the web page installs one
         rack->card_changed();
         wait([&] { return row_of("Ab.clap") >= 0; });
-        listing("Plugins", rack->view().files.size(), false);
+        listed("Plugins", false);
         for (int k = 0; k < 20; ++k) tick();
         CHECK(row_of("Ab.clap") >= 0 && int(ui.plugins_cursor) == row_of("C.clap"));
         unsetenv("MELODEE_TEST_SLOW_OPEN");
@@ -1890,8 +1895,8 @@ int main(int argc, char** argv) {
         c.open(PageId::Master);
         c.open_plugin_picker(UiState::PluginTarget::Effect, master_chain, 0);
         listing("Plugins", 1);
-        tap(SurfaceButton::WheelPush); // the fixture's library: its two plug-ins
-        listing("Test.clap", 2);
+        tap(SurfaceButton::WheelPush); // the fixture's library: its three plug-ins
+        listing("Test.clap", 3);
         const auto rows = rack->view().files;
         const int gain_row = rows[0].name == "Test Gain" ? 0 : 1;
         CHECK(rows[size_t(gain_row)].name == "Test Gain");
@@ -3305,12 +3310,10 @@ int main(int argc, char** argv) {
     automated_limiter_wav(card, source, *samples);
     tr.pads[0].start = 32;
     tr.pads[0].end = 96;
-    chord(); // Save Sample names itself (Melodee 0.16, D10-A): after the pad's sample, " 2" as Kick.wav is taken, no Name sheet
+    chord(); // Save Sample asks for a name (Melodee 1.0, issue 203; what it saves: src/melodee/tools.cpp)
+    CHECK(ui.name.target == NameTarget::SampleAs);
+    tap(SurfaceButton::TopLeft);
     CHECK(!ui.name.open());
-    samples->service(hardware);
-    SampleData saved;
-    CHECK(read_wav((root / "Kick 2.wav").string(), saved).empty());
-    CHECK(saved.frames == 64 && saved.left[32] == 0.25f && saved.right[32] == 0.5f);
     c.open(PageId::Samples);
     chord();
     CHECK(ui.name.target == NameTarget::Bank);
@@ -3384,13 +3387,12 @@ int main(int argc, char** argv) {
         other.pads[0].end = 128;
         c.select_track(0);
         c.open(PageId::Edit);
-        chord(); // Save Sample saves at once (no Name sheet since Melodee 0.16): the job carries track 1's pad
-        CHECK(!ui.name.open());
+        chord(); // Save Sample's sheet keeps the track and pad it was opened for (finish_name() saves those)
+        CHECK(ui.name.target == NameTarget::SampleAs);
         c.select_track(1);
-        samples->service(hardware);
-        SampleData mine;
-        CHECK(read_wav((root / "Kick 3.wav").string(), mine).empty());
-        CHECK(mine.frames == 64); // track 1's pad's region, not track 2's whole sample
+        CHECK(ui.name.track == 0 && ui.name.pad_at == 0);
+        tap(SurfaceButton::TopLeft);
+        CHECK(!ui.name.open());
         c.select_track(0);
         c.open(PageId::Samples);
         chord();

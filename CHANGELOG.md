@@ -2,6 +2,193 @@
 
 Changes in Melodee for the Akai MPC Sample. Install and update steps, and the notes of earlier versions, are on the [releases page](https://github.com/keremimo/melodee-sample/releases).
 
+## 1.0.4 (2026-12-20)
+
+### New
+
+- **FREE beside other tracks.** On an empty clip, turn **K1** below 1 bar to record it Free, also while other tracks play clips with notes. The take grows from the bar that is playing. A new clip still starts at the length of the longest one playing (#204).
+
+### Changed
+
+- **Roll shows a kit's pads in their own colours.** Pads without a sample are dark, as on Stage. A note on the cursor's step is bright, and the note in focus is white (#215).
+
+### Fixed
+
+- **NEXT and PREV stay with the scene.** With Scenes on, they now stop at an empty clip that a scene keeps beside other tracks' clips with notes. Before, the track passed over it and played a clip of another scene, or its own clip again. It is now silent there until you launch a scene or a clip. The scene in hand follows the tracks that play (#212).
+- **Tap Tempo shows whose BPM it changes.** With **BPM per clip** on, tapping now shows the clip and its BPM, for example **A2 · 128.5 BPM** (#214).
+- **An iPhone's pairing is kept on the card**, in `Melodee/iPhone`. Before, it was on the MPC's internal storage, in `/data/melodee-iphone`. Tap **Trust** on the phone once more after this update.
+
+## 1.0.3 (2026-12-19)
+
+### Fixed
+
+- **A renamed, moved or copied project leaves other folders alone.** A project's loops, prints, audio takes and samples are in folders beside it, for example `Night Loops`. When only such a folder was left, without its project, a rename to **Night** deleted what was in it. A rename now says **A folder has that name**. A move, a copy or a new save takes the next free number.
+- **A project in use is not deleted.** Deleting a project deletes its folders of samples and takes too. When the open project plays a sample from one of them, Melodee now says **In use**. The question names what goes.
+- **Audio takes recorded onto the song stay in the song.** Any change between **STOP** and the end of writing the file could leave an empty clip without a notice. The take now goes into its clip whatever is done meanwhile, and undo and redo keep it. When there is no clip left for it, Melodee says **Take not kept**.
+- **Pad FX recorded into the song move with the bars.** Bars placed or erased on all tracks moved the clips, the markers and the tempo, but not the Pad FX. Pad FX in erased bars are erased with them, and one that lies across the cut is cut there.
+- **Erased song bars leave one marker and one tempo point on a bar.** Two could end up on the bar of the cut. The one that comes after the erased bars stays.
+- **A clip that SEQ RECORD writes into the song is written to its end.** Bars placed or erased meanwhile stopped it without a notice. Melodee now says **Take running**, and the song stays as it is.
+- **INSERT keeps Motion at the clip's end in order.** Points that moved past the end were all put on the clip's last moment. They now go, as notes do, and a line ends at the value it has there.
+- **FLATTEN keeps its result.** It could say **A15 changed** and drop a finished render of a pad that nobody had changed.
+
+## 1.0.2 (2026-12-19)
+
+### Fixed
+
+- **A kit or bank file finds samples that moved.** When a kit or a bank file loads and a sample is not where it was, for example because the project it came from was renamed, Melodee looks for a file of that name on the card, as it does when a project opens. Before, the pad said **cannot open**.
+
+## 1.0.1 (2026-12-18)
+
+### Fixed
+
+- **Schwung modules use only the card.** Modules have `/data/UserData` written into their code, which is the MPC's internal storage. Melodee now rewrites those paths in the module's copy in RAM, so everything a module reads and writes is in `Melodee/Schwung` on the card. Anything that still names `/data/UserData` is refused. Nothing of `/data` is covered, linked or used for modules any more.
+- Modules no longer stay unloaded with **Schwung's folder is not set up**.
+
+## 1.0.0 (2026-12-17)
+
+### Added
+
+- **Get more plug-ins.** Melodee installs plug-ins from Ellic Studio's signed list: the Melodee synths, MPC Plaits, Neural Amp Modeler and GreasyCratez's effects with their panels.
+  - On the MPC: **Get more**, at the end of the plug-in picker's main list. **B3** installs, updates and loads, **B2** removes.
+  - In the browser: the **Get more** tab of **http://melodee.local**. It holds Schwung's modules too.
+  - It needs a card and the internet, through your computer, a USB Ethernet adapter or an iPhone. Files you added to a plug-in's folder stay when it is updated.
+  - A plug-in that a track uses opens again after its update, with its settings. The track is silent for a moment.
+- **Schwung modules.** Synths, audio effects and MIDI effects made for [Schwung](https://github.com/charlesvestal/schwung) on Ableton Move play in Melodee.
+  - Install, update and remove them on the web page's new **Get more** tab, under **Schwung**. Share your computer's internet with the MPC first: the page shows how on macOS, Windows and Linux. **Install from a file** takes a module's archive without the internet.
+  - Or on the MPC itself: **Get more**, at the end of the plug-in picker's **Schwung** folder, lists the modules for the slot you opened the picker for. **B3** installs one while the song plays, its row showing how far it is, then loads it into that slot. **B2** removes one, once you confirm. Without the internet it lists the catalog it last read and says how to share your computer's internet.
+  - They are in the plug-in picker's **Schwung** folder: synths as instruments, audio effects in effect chains, MIDI effects in the MIDI FX list.
+  - Their own pages and **My Presets** work with the MPC's controls. The project keeps each module's settings.
+  - Modules and everything they save are in `Melodee/Schwung` on the card.
+  - Tools and overtake modules are Move only, and the page says which few others cannot run on the MPC, and why: Structor, StreamRTSP and AirPlay. Radio Garden runs, with the computer's internet.
+  - Webstream searches and plays: installing it installs a Python of its own with it, into its folder on the card (about 26 MB more to download, 41 MB on the card). A Webstream installed before says so on its row: **Install again**.
+  - A module's keys and tokens are typed in its settings on that page (**Details**, **Settings**) and kept on the card; one saved is used from the next time the module is loaded. Webstream's Crate Dig needs a free Discogs token, and its Freesound source a free Freesound key.
+  - A module that listens to the input hears the source chosen on Record (Mic, Rear or USB) at its gain, at 44.1 kHz only. With Resample or a track as the source it hears silence.
+  - A slot whose module is no longer on the card says **NOT INSTALLED**; **WON'T OPEN** is for a module that is there but does not open. Install it again and load the project again.
+  - The plug-in picker opens where you last left it for instruments, effects and MIDI FX, each with its own folder. After a restart it starts at the top.
+  - A module that starts a program of its own, such as Radio Garden, no longer makes the sound drop out.
+  - A Mac can be left without an address on the cable when it stops sharing its internet. When nothing on the cable answers the MPC after sharing stops, Melodee turns the MPC's USB network off for five seconds and on again, once, as unplugging the cable would, within about half a minute and with nothing to press. If melodee.local still does not open, unplug the USB-C cable and plug it back in.
+- **Record to notes.** **SAMPLE RECORD** on a plug-in, keygroup or MIDI track records what you play or sing and writes it as notes into a clip of that track.
+  - **SHIFT** + **B1** (**NOTES**) sets what plays (**Voice**, **Guitar**, **Bass**, **Piano** or **Other**), **Mono** or **Poly**, and what happens to bends.
+  - After a take, **SENSITIVITY**, **PLAY** and **BENDS** change the clip it made.
+  - **BENDS**: **Off**, **Steps** (each semitone a bend holds is its own note) or **Bend** (one note, with the bend in the clip's pitch bend lane).
+  - **SHIFT** + **SAMPLE RECORD** (Audio Recall) does the same with the last phrase you played.
+  - Chords in **Poly** are a draft: expect to correct some notes on Roll.
+  - With **Guitar** and **Piano**, a network trained on that instrument finds the notes, on the MPC itself. It gets more chord notes right and takes about as long as the take. You can go on working meanwhile, and push the encoder to stop it.
+  - **LIVE**: **SHIFT** + **B3** on Record plays the track from a guitar or a bass as you play it, one note at a time. **SEQ RECORD** keeps the notes. It works with **SOUND** on **Guitar** or **Bass**.
+- **USB Ethernet.** A USB Ethernet adapter in a powered hub puts the MPC online, with **USB HOST** On.
+  - Plug-ins and modules download without a computer.
+  - Any device on the network can open **http://melodee.local** with the PIN the MPC shows: **Settings** > **SYSTEM** > **NETWORK**. **B3** (**NEW PIN**) signs every browser out.
+- **An iPhone's internet.** An iPhone in a powered hub puts the MPC online through its Personal Hotspot, with **USB HOST** On. Tap **Trust** on the phone the first time. It uses the phone's mobile data.
+- **Two more loops for kit pads.** **LOOP** now goes through On, Ping-pong, Quantum and Off.
+  - **Ping-pong** plays to the end, back to the loop point and up again (issue 167).
+  - **Quantum** holds the tail of the sound at its level, so a bass note, a chord or a cymbal sustains for as long as the pad plays. **END** sets where it is held.
+- **Light pad response.** **Pad response** in Settings' **PADS** has a fifth choice, **Light**, before **Soft**: gentle taps play louder and the faintest is still heard.
+
+### Changed
+
+- **Save Sample keeps the pad's settings.** **SHIFT** + **SAMPLE SELECT** on a kit asks for a name and saves the pad as a new sample, with its tune, warp, envelopes, filter and effects in the file, for use in any project (issue 203). The pad does not change. Before, it saved the sample without its settings under its own name.
+- **A project opens in SEQ or SAMPLE**, whichever it was saved in (issue 201). A project saved before this opens in SAMPLE.
+- **Roll shows where the cursor is** on its ruler at every zoom, as bar, beat and step (issue 198).
+- **Type names without T9.** Pad 8 (**T9**) on the Name sheet switches T9 off. Tap a key again to go through its letters, as on a phone; letters typed this way are never changed to a word.
+- **The PRINT sheet on a plug-in or keygroup track is on Record's B3.** Before, **SAMPLE RECORD** opened it at once.
+- **File sharing is off until you turn it on**, in **SETTINGS** > **SYSTEM** > **FILE SHARING** (firmware 1.3.0.12). While it is on, anyone on the connected computer can change every file on the card. It is off after this update too, even if you used it before.
+
+### Fixed
+
+- The web page refuses a change sent by another website open in the computer's browser, by the page it names (`Origin`). It already needed a header that only Melodee's page sends.
+- **USB HOST** on firmware 1.3: the MPC no longer restarts by itself while USB HOST is On (issue 170).
+- A save the card refuses (card full, locked or taken out) no longer loses your changes. The project stays open and **UNSAVED**, a notice says why (**Unsaved · card full**), and the background save tries again. **NEW**, **LOAD**, **REVERT** and the Exit screen wait until the project is saved, or until a **SAVE** still on its way has ended, even with Autosave off; if the card refuses, they ask, so you can leave without saving or stay. A project with no changes stays saved as it was.
+- **POWER OFF** and **MPC APP** on the Exit screen work over an empty track's track types and its plug-in list. Before, only **STAY** answered there.
+- A track that is the input's source, with **MONITOR** on, can be muted. Before, it kept playing through the input with **Mute** on **Audio**, and with another track soloed. A take still records it while it is muted (issue 199).
+- **FOLLOW** set to Next, Previous or Any no longer skips an empty clip that has a follow action of its own: the clip stays silent for as long as its **AFTER** says. Putting the follow action on all tracks includes the empty clips that the scene keeps (issue 190).
+- The pad of the scene that plays blinks when you launch it again, until it restarts (issue 195).
+- Roll's header shows how many notes are selected, and **SELECT**, **COPY** and **LOOP** (issue 198).
+- Roll's rows have a line between them, and the groups of four pads on a kit can be told apart, in every palette (issue 198).
+
+## 0.18.1 (2026-12-17)
+
+### Fixed
+
+- A zip with a companion screen installs in the right place, from the web page or copied into `Melodee/Plugins`. Before, MoodRing Panel's zips left a folder in **Plugins** that did not open as a plug-in.
+
+## 0.18.0 (2026-12-15)
+
+### Added
+
+- **MOVE CLIP in Song.** Hold the encoder on a clip for the Menu, then choose **MOVE CLIP**. The encoder picks the bar and **B3** (**PLACE**) puts the clip there, on free bars of its own track (issue 121).
+- **STARRED and RECENT in the project list.** **SHIFT** + **B3** (**STAR**) stars a project, and **RECENT** has the last 16 you opened or saved. They lead `Melodee/Projects` and the card's top folder. **ERASE** in them takes a project off the list and keeps its file (issue 182).
+- **Pad colours: Normal or Vivid.** In Settings, under **PADS**. **Vivid** takes the white out of the pads' colours, so they are stronger and easier to tell apart. Grey, and the colours an MPC kit brings, stay as they are (issue 145).
+- **6 dB marks in the mixer.** Every meter has a mark each 6 dB, and a track's and a submix's fader has one at 0 dB (issue 112).
+
+### Changed
+
+- **SAVE AS asks when a project already has the name.** **B3** (**REPLACE**) saves over it, **B2** (**KEEP BOTH**) puts a number after the name as before, and **B1** (**CANCEL**) goes back to the name (issue 183).
+- **LOAD KIT opens on an empty kit too.** It opens on **WHOLE KIT**: push again to load all banks, or pick the banks you want. An MPC kit with one filled bank still loads at once (issue 181).
+- **A project opens on the track it was saved on.** Before, it always opened on track 1 (issue 187).
+
+### Fixed
+
+- **The scene's highlight follows a follow action when another track is empty.** Before, it stayed on the scene before (issue 186).
+
+## 0.17.1 (2026-12-14)
+
+### Added
+
+- **MIDI FX on kits.** A kit's Stage has a **MIDI FX** page, the last one on **B2**. Its chain is the whole kit's, with **STRUM**, **ECHO**, **RANDOM** and MIDI FX plug-ins.
+  - Pads A01 to F12 go through the chain, and a plug-in can play them with notes 36 to 127. Pads F13 to H16 play past it.
+  - **STRUM**, **ECHO** and **RANDOM** keep a hit's pitch, filter, slice and step sound. On a kit **ECHO** has no **PITCH**, **RANDOM** has no **OCTAVE** and **RANGE**, and there is no **SCALE**.
+  - A song's stems also have the pads that only a plug-in plays. They can take longer to write.
+  - Melodee 0.17.0 and earlier opens such a project without the kit's MIDI FX, and saving it there removes them.
+- **An example MIDI FX for kits.** Plug-in makers: [MIDI FX](https://github.com/keremimo/sample-plugin-sdk/blob/main/docs/midi-fx.md) in the Sample Plugin SDK has a third example, Drum Euclid, a drum sequencer with three lanes.
+
+### Changed
+
+- **A track that becomes a kit loses its MIDI FX.** Before, they stayed in the project and did nothing.
+
+### Fixed
+
+- **Renaming the open project to a name another project has no longer overwrites that project.** The rename was refused, but the next save, also an automatic one, went into the other project's file. Now the open project keeps its name and its file. A save right after a rename or a move, and two projects saved under one name in quick succession, also keep to their own files.
+- **A frozen track keeps its prints when the project's samples move.** A save copies the samples into the project's folder, and the next load then made every print again. A deep-frozen track with a missing plug-in went silent. This works for prints made from now on.
+- **A print made right after a project opens waits for its samples.** Before, it could be made without those still loading.
+- **A renamed project keeps its own loops and samples.** A rename while the Looper's loops were still being written left some of them under the old name. And a renamed or duplicated project not saved since could open with the samples of another project that has the old name.
+- **A deep-frozen track plays a MIDI FX plug-in's own notes in clips without notes too.** Before, those clips were silent. A project from 0.17.0 gets the missing prints after you open it.
+- **Changing any clip of a deep-frozen track asks Unfreeze track N? first.** Before, notes you added to a clip without a print stayed silent until you froze the track again, and nothing said so.
+- **A track copied onto a deep-frozen one plays all its clips.** Before, the clips the frozen track had no print of stayed silent. Undo brings back the track and its prints. A track that cannot be frozen, such as a MIDI track, plays live there.
+- **PLAY with SEQ RECORD armed asks Unfreeze track N? on a frozen track.** Before, when you armed **SEQ RECORD** on another track first, it looked like it recorded but kept no notes. Now the clips play, and nothing is recorded until you unfreeze the track.
+- **A sequencer plug-in can keep its beat 1 in a Song loop.** Plug-ins now get the loop's start and end (CLAP, VST2 and VST3). Before, they numbered the step on the loop's end as the one after it, so Drum Euclid lost beat 1 from the second pass when **STEPS** did not fit the loop. The plug-in must read the loop for this: build Drum Euclid again from the SDK.
+- **SHIFT** + **K1**–**K3** now turn a MIDI FX plug-in's second values, on its strip and its full page. Before, they turned nothing there. A plug-in with no second values keeps its knobs, as on an instrument track.
+- **A project's samples folder no longer fills up with earlier trims.** Each save also copied the files that only **UNDO** could bring back, so every trim of a sample stayed in `<name> Samples`. Now a save copies only what the project plays (issue 185).
+- **MPC projects keep each sequence's time signature with a global tempo too.** Before, every clip took the first sequence's. When the sequences differ, **BPM per clip** is now on, with every clip at the global tempo (issue 159).
+
+## 0.17.0 (2026-12-14)
+
+### Added
+
+- **MIDI FX.** A plug-in, keygroup or MIDI track can have a chain of up to four effects that change its notes as they play, from clips, pads and MIDI in. Press **B2** on Stage until **MIDI FX** shows, then push the encoder on the **+**. Kits have no MIDI FX.
+  - **STRUM** plays a chord's notes one after another. **DIR** at Alternate also turns on single notes.
+  - **ECHO** repeats notes at the tempo, softer by **DECAY**, and can move each repeat in pitch.
+  - **SCALE** plays the track in another key and scale. In **Steps** each key plays the next note of the scale. **Convert** takes notes from the project's key and scale to another. **Nearest**, **Up**, **Down** and **Drop** change only the notes that are not in the scale. **MOVE** goes along the scale. On the Drums layout it does nothing.
+  - **RANDOM** changes velocity and octave at random, and can leave notes out.
+  - MIDI FX never change a clip, and **SEQ RECORD** writes the notes before MIDI FX, with those of **ARP** and **NOTE REPEAT**. MIDI file, Live Set and MPC exports write notes without MIDI FX. A plug-in track's prints in a Live Set or MPC export have the sound with MIDI FX. A frozen track has the sound with them.
+  - MIDI out sends the result of the chain. On a MIDI track with MIDI FX, a note you play by hand goes out up to 3 ms later.
+  - Melodee 0.16.0 and earlier opens such a project without MIDI FX, and saving it there removes them.
+- **MIDI FX plug-ins.** A slot can also hold a CLAP or 64-bit VST2 plug-in that changes notes or plays its own. On **MIDI FX**, push the encoder on the **+** and pick **Plug-ins**. VST3, LV2 and 32-bit VST2 plug-ins do not work there yet.
+  - The list has the plug-ins that say they are MIDI FX. **ALL PLUG-INS** opens the `Plugins` folder, and one you pick there is added to the list with a pin. **ERASE** takes it off the list again and keeps the file.
+  - A plug-in that draws its own screen shows it under the slots. Any other shows its parameters. Push opens its full page, and its sheet has **PRESETS** and **TRANSPORT**.
+  - A plug-in that sends no notes silences the track. One that is not on the card lets the notes through and keeps its settings.
+  - Plug-in makers: [MIDI FX](https://github.com/keremimo/sample-plugin-sdk/blob/main/docs/midi-fx.md) in the Sample Plugin SDK has two examples.
+
+### Changed
+
+- **The plug-in lists remember what they found.** Melodee opens each plug-in once to see what it is and keeps the result on the card. A plug-in that stops Melodee while a list looks at it says **Stopped Melodee** and is not opened again until you pick it.
+
+### Fixed
+
+- **Replacing a plug-in on a track could crash Melodee.**
+- **Adding a plug-in effect is one undo step.** Before, it could take two.
+- **The plug-in list for an effect closes when you select another track.** Before, it stayed open, and the plug-in went to the track you came from.
+- **The plug-in list shows only the folder you opened.** Before, the old rows stayed until the new ones were read, and a second push acted on them.
+
 ## 0.16.0 (2026-12-13)
 
 ### Added

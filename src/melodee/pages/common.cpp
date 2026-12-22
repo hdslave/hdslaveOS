@@ -4,6 +4,7 @@
 #include "melodee/shell/levels_keys.h"
 #include "melodee/shell/mix_hub.h"
 #include "melodee/shell/mixer_channels.h"
+#include "melodee/shell/note_fx_view.h"
 #include "melodee/shell/note_repeat.h"
 #include "melodee/shell/features.h"
 #include "melodee/shell/key_marks.h"
@@ -207,7 +208,7 @@ std::array<ui::KnobCard, 3> cards_of(const Snapshot& s) {
         const auto& b = bindings[n];
         auto& c = cards[n];
         if (!b.bound()) continue;
-        if (second[n].bound()) c.shift = s.ui.shift ? 2 : 1;
+        if (second[n].bound() && !(second[n].kind == b.kind && second[n].id == b.id)) c.shift = s.ui.shift ? 2 : 1; // Shift turns another
         if (s.ui.page == PageId::Stage) c.focus = int(n) == stage_focus(s.ui, s.track()); // the wheel's card
         if (s.ui.page == PageId::Samples && s.ui.browse.up()) c.focus = int(n) == 1 + s.ui.browse.focus; // the trim sheet: the wheel's end
         if (s.ui.page == PageId::FaderPage) c.focus = followed.bound() && followed.kind == b.kind && followed.id == b.id;
@@ -633,6 +634,13 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         if (sync >= 0 && unsigned(b.id) % 8 == 0 && slot.params[size_t(sync)] > 0) { c.value = delay_sync_name(slot.params[size_t(sync)]); c.unit = "sync"; }
         break;
     }
+    case Kind::NoteFxValue: {
+        const auto kind = note_fx_binding_kind(b.id);
+        const unsigned param = note_fx_binding_param(b.id);
+        c.label = note_fx_info(kind).params[param].label; c.value = juce::String::fromUTF8(note_fx_value(kind, param, b.value, s.project.root).c_str());
+        c.bipolar = b.min < 0 && b.min == -b.max; // not SCALE's HOME
+        break;
+    }
     case Kind::SendBus: c.label = "BUS"; c.value = juce::String::charToString(juce::juce_wchar('A' + b.value)); break;
     // Roadmap P4, the MOD page.
     case Kind::ModPick: c.label = "MOD"; c.value = juce::String(b.value + 1); break;
@@ -736,7 +744,10 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         c.label = b.kind == Kind::ChopZoom ? (b.id ? "ZOOM END" : "ZOOM START") : b.id == 0 ? "ZOOM START" : b.id == 1 ? "ZOOM END" : "ZOOM LOOP";
         c.value = juce::String(b.value); c.unit = "%";
         break;
-    case Kind::PadLoop: c.label = "LOOP"; c.value = b.value ? "On" : "Off"; break;
+    case Kind::PadLoop:
+        c.label = "LOOP";
+        c.value = b.id == 1 && b.value == int(LoopWay::PingPong) ? "Pong" : b.id == 1 && b.value == int(LoopWay::Quantum) ? "Quant" : b.value ? "On" : "Off";
+        break;
     case Kind::PadMono: c.label = "VOICES"; c.value = b.value ? "Mono" : "Poly"; break;
     case Kind::PadLink: {
         char label[4]; pad_label(track.last_pad / 16 * 16 + unsigned(b.value + 15) % 16, label);
@@ -883,7 +894,7 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         break;
     }
     case Kind::NameChar: {
-        char ch = NameEntry::charset[unsigned(b.value) % NameEntry::charset_size()];
+        char ch = s.ui.name.chars()[unsigned(b.value) % s.ui.name.chars_size()];
         c.label = "CHARACTER"; c.value = ch == ' ' ? juce::String("Space") : juce::String::charToString(juce::juce_wchar(ch));
         break;
     }
@@ -951,6 +962,11 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         c.value = sounding_track(s.project.tracks[t]) ? engine_word(s.project.tracks[t].engine) : juce::String("Silent");
         break;
     }
+    case Kind::NoteSound: { static const char* const names[] {"Voice", "Guitar", "Bass", "Piano", "Other"}; c.label = "SOUND"; c.value = names[unsigned(b.value) % 5]; break; }
+    case Kind::NotePlay: c.label = "PLAY"; c.value = b.value ? "Poly" : "Mono"; c.quiet = s.ui.settings.input.notes.sound == NoteSound::Voice; break; // always Mono
+    case Kind::NoteBends: { static const char* const names[] {"Off", "Steps", "Bend"}; c.label = "BENDS"; c.value = names[unsigned(b.value) % 3]; c.quiet = s.ui.settings.input.notes.sound == NoteSound::Piano; break; } // always Off
+    case Kind::NoteRange: c.label = "RANGE"; c.value = juce::String(note_ranges[unsigned(b.value) % note_ranges.size()]); c.unit = "st"; break;
+    case Kind::NoteSensitivity: c.label = "SENSITIVITY"; c.value = juce::String(b.value); c.unit = "%"; break;
     case Kind::RecTap: c.label = "TAP"; c.value = b.value ? "Post FX" : "Pre FX"; break;
     case Kind::AudioSource: { // freeze plan F3
         const InputSource source = audio_sources[unsigned(b.value) % audio_source_count];
@@ -977,6 +993,15 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         const auto& pi = effect_info(EffectKind(s.project.knob_fx.kind)).params[unsigned(b.id) % effect_params];
         auto shown = show(pi, b.value);
         c.label = pi.label; c.value = shown.value; c.unit = shown.unit; c.bipolar = bipolar(pi); c.fill = gauge_of(pi, b.value);
+        break;
+    }
+    case Kind::PluginTurn: { // a knob of a module's page that is no value: its name and what it shows, as the page says
+        const auto& cell = s.ui.plugin_panel.screen_set.cells[plugin_binding_k(b.id)];
+        auto name = juce::String::fromUTF8(cell.name).trim();
+        c.label = name.toUpperCase();
+        if (name.isNotEmpty()) c.label_mixed = name;
+        c.value = juce::String::fromUTF8(cell.value);
+        c.fill = 0;
         break;
     }
     case Kind::PluginParam: { // as the shell last read it from the plug-in (plugin/plugin_panel.h)
@@ -1390,8 +1415,8 @@ juce::String input_name(const Snapshot& s, bool with_tap) {
 
 bool record_keys_shown(const Snapshot& s) {
     auto state = TakeRecorder::State(s.take.state);
-    return s.ui.page == PageId::Record && internal_source(s.ui.settings.input.source) && s.ui.rec_slot >= 0
-        && s.ui.rec_track == s.ui.track
+    return s.ui.page == PageId::Record && internal_source(s.ui.settings.input.source)
+        && ((s.ui.rec_slot >= 0 && s.ui.rec_track == s.ui.track) || (s.ui.note_state == 1 && s.ui.note_track == s.ui.track))
         && (state == TakeRecorder::State::Armed || state == TakeRecorder::State::Cued || state == TakeRecorder::State::Recording);
 }
 } // namespace melodee

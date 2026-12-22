@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/shell/app_profile.h"
 #include "melodee/shell/drum_rack.h"
 #include <string>
 #include <vector>
@@ -28,12 +29,23 @@ inline DevicePlaces& device_places() {
 }
 // The device's, set once before the app starts (a static initializer of its driver).
 inline void set_device_places(const DevicePlaces& places) { device_places() = places; }
+// The profile on this device: Ableton Move, the one with Ableton's libraries, has no drawing of the MIDI FX page
+// (move_screens/). Called once, as the app starts (MelodeeApp): before the input and screen threads. The plug-in
+// rack's and the print engine's run already; neither reads midi_fx.
+inline void fit_profile(AppProfile& profile) { if (device_places().kits()) profile.midi_fx = profile.record_notes = false; }
 
 // `path` is `folder` or lies in it.
 inline bool path_within(const std::string& path, const std::string& folder) {
     if (folder.empty() || path.size() < folder.size() || path.compare(0, folder.size(), folder)) return false;
     return path.size() == folder.size() || path[folder.size()] == '/' || folder.back() == '/';
 }
+// The same on a card, whose names are the same in other letters (A to Z).
+inline std::string card_letters(std::string path) {
+    for (auto& c : path) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return path;
+}
+inline bool same_on_card(const std::string& a, const std::string& b) { return a.size() == b.size() && card_letters(a) == card_letters(b); }
+inline bool within_on_card(const std::string& path, const std::string& folder) { return path_within(card_letters(path), card_letters(folder)); }
 // The place `path` is in, the innermost where one holds another; nullptr: in none.
 inline const DevicePlace* place_of(const std::string& path) {
     const DevicePlace* found = nullptr;

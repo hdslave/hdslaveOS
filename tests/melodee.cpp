@@ -4,6 +4,7 @@
 // the engine host's sequencer and mixer, and synth tracks as plug-ins.
 #include "drivers/direct_monitor.h"
 #include "melodee/shell/ask.h"
+#include "melodee/shell/chain_notes.h"
 #include "melodee/shell/stock_seq.h"
 #include "melodee/shell/pad_tuner.h"
 #include "melodee/shell/pattern_name.h"
@@ -16,6 +17,7 @@
 #include "melodee/shell/stock_edit_name.h"
 #include "melodee/model/jam_log.h"
 #include "melodee/engine/macros.h"
+#include <set>
 #include <sstream>
 #include <deque>
 #include <fstream>
@@ -40,6 +42,7 @@
 #include "melodee/shell/expansion_install.h"
 #include "melodee/shell/packs.h"
 #include "melodee/shell/project_samples.h"
+#include "melodee/shell/sample_sound.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/shell/sample_cache.h"
 #include "melodee/engine/take_recorder.h"
@@ -64,7 +67,9 @@
 #include "melodee/engine/print_render.h"
 #include "melodee/model/print.h"
 #include "melodee/engine/plugin_engine.h"
+#include "melodee/plugin/note_output.h"
 #include "melodee/plugin/plugin_sleep.h"
+#include "melodee/plugin/plugin_users.h"
 #include "melodee/plugin/plugin_watch.h"
 #include "melodee/plugin/rate_bridge.h"
 #include "melodee/plugin/idle_gate.h"
@@ -156,6 +161,7 @@
 #include "melodee/shell/stream_holds.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/shell/sequences.h"
+#include "melodee/shell/selected_track.h"
 #include "melodee/shell/free_length.h"
 #include "melodee/shell/note_preview.h"
 #include "melodee/shell/pad_job.h"
@@ -167,6 +173,8 @@
 #include "melodee/shell/zone_shapes.h"
 #include "melodee/shell/screen_view.h"
 #include "melodee/shell/stage_map.h"
+#include "melodee/shell/note_fx_jobs.h"
+#include "melodee/shell/note_fx_view.h"
 #include "melodee/shell/undo_scope.h"
 #include "melodee/shell/roll.h"
 #include "melodee/shell/wave_gain.h"
@@ -189,6 +197,7 @@
 #include "melodee/shell/loop_sheet.h"
 #include "melodee/plugin/drum_map.h"
 #include "melodee/plugin/plugin_files.h"
+#include "melodee/plugin/note_fx_files.h"
 #include "melodee/plugin/xpl_preset.h"
 #include "melodee/plugin/page_file.h"
 #include "melodee/plugin/companion_package.h"
@@ -320,6 +329,11 @@ void bindings() {
     UiState ui;
     Pattern pattern;
     ui.stage_sub[0] = 2; // a MIDI track's Stage B1 CC: its three controllers
+    for (PageId page : {PageId::System, PageId::Network}) { // pages with no cards: a knob turned there changes nothing
+        UiState none;
+        none.page = page;
+        for (const auto& binding : page_bindings(project, none, pattern)) CHECK(binding.kind == Binding::Kind::None);
+    }
     auto stage = page_bindings(project, ui, pattern);
     CHECK(stage[0].kind == Binding::Kind::Param && stage[0].id == midi_track::Cc1);
     CHECK(stage[0].at(0) == 0 && stage[0].at(127) == 127 && stage[0].at(64) == 64);
@@ -1162,6 +1176,65 @@ void progressions() {
     CHECK(b.layout == PadLayout::Prog && b.prog == t.prog && b.prog_shift == -2 && b.prog_voicing == 3);
     CHECK(back->tracks[1].prog.empty());
 }
+void note_settings() { // Record to notes: kept with the input settings
+    Settings a;
+    CHECK(a.input.notes.sound == NoteSound::Guitar && !a.input.notes.poly && a.input.notes.bends == NoteBends::Off && a.input.notes.range == 0 && a.input.notes.sensitivity == 50);
+    a.input.notes.sound = NoteSound::Bass; a.input.notes.poly = true; a.input.notes.bends = NoteBends::Steps; a.input.notes.range = 3; a.input.notes.sensitivity = 71;
+    Settings b;
+    b.read(a.text());
+    CHECK(b.input.notes.sound == NoteSound::Bass && b.input.notes.poly && b.input.notes.bends == NoteBends::Steps && b.input.notes.range == 3 && b.input.notes.sensitivity == 71);
+    b.read("note_sound=99\nnote_poly=7\nnote_bends=99\nnote_range=99\nnote_sensitivity=900\n");
+    CHECK(b.input.notes.sound == NoteSound::Other && b.input.notes.poly && b.input.notes.bends == NoteBends::Bend && b.input.notes.range == 3 && b.input.notes.sensitivity == 100);
+    b.read("note_sound=-4\nnote_bends=-1\nnote_range=-9\nnote_sensitivity=-5\n");
+    CHECK(b.input.notes.sound == NoteSound::Voice && b.input.notes.bends == NoteBends::Off && b.input.notes.range == 0 && b.input.notes.sensitivity == 0);
+}
+void note_cards() { // Record to notes: what K1 to K3 are on Record
+    using K = Binding::Kind;
+    Project p;
+    for (auto& t : p.tracks) t.engine = EngineKind::None;
+    p.tracks[0].engine = EngineKind::Plugin; p.tracks[1].engine = EngineKind::Keygroup; p.tracks[2].engine = EngineKind::Midi; p.tracks[3].engine = EngineKind::Sampler;
+    UiState ui;
+    ui.page = PageId::Record;
+    const Pattern none;
+    auto kinds = [&](K a, K b, K c) { const auto k = page_bindings(p, ui, none); return k[0].kind == a && k[1].kind == b && k[2].kind == c; };
+    auto shifted = [&](K a, K b, K c) { const auto k = shift_bindings(p, ui, none); return k[0].kind == a && k[1].kind == b && k[2].kind == c; };
+    for (unsigned t = 0; t < 3; ++t) {
+        ui.track = uint8_t(t);
+        const K range = t == 1 ? K::None : K::NoteRange; // a keygroup bends 2 semitones, no more
+        ui.note_knobs = 0;
+        CHECK(kinds(K::RecSource, K::RecLength, K::RecThreshold) && shifted(K::None, K::None, K::RecGain));
+        ui.note_knobs = 1;
+        CHECK(kinds(K::NoteSound, K::NotePlay, K::NoteBends) && shifted(K::None, K::None, range));
+        ui.note_knobs = 2;
+        CHECK(kinds(K::NoteSensitivity, K::NotePlay, K::NoteBends) && shifted(K::None, K::None, range));
+        CHECK(note_bend_range(p.tracks[t], ui.settings.input.notes) == 2);
+    }
+    ui.settings.input.notes.range = 3;
+    CHECK(note_bend_range(p.tracks[0], ui.settings.input.notes) == 12 && note_bend_range(p.tracks[1], ui.settings.input.notes) == 2);
+    ui.track = 3; // a kit keeps its own
+    CHECK(kinds(K::RecSource, K::RecLength, K::RecThreshold));
+    // Voice is one note at a time: PLAY stays at Mono and the setting is kept for the others.
+    ui.track = 0; ui.note_knobs = 1;
+    ui.settings.input.notes.poly = true;
+    ui.settings.input.notes.sound = NoteSound::Voice;
+    auto play = page_bindings(p, ui, none)[1];
+    CHECK(play.bound() && play.value == 0);
+    ui.settings.input.notes.sound = NoteSound::Bass;
+    play = page_bindings(p, ui, none)[1];
+    CHECK(play.bound() && play.value == 1);
+    // A piano's keys do not bend: BENDS stays at Off there.
+    ui.settings.input.notes.bends = NoteBends::Steps;
+    CHECK(page_bindings(p, ui, none)[2].value == int(NoteBends::Steps));
+    ui.settings.input.notes.sound = NoteSound::Piano;
+    CHECK(page_bindings(p, ui, none)[2].bound() && page_bindings(p, ui, none)[2].value == int(NoteBends::Off) && page_bindings(p, ui, none)[1].value == 1);
+    ui.settings.input.notes.sound = NoteSound::Bass; ui.settings.input.notes.bends = NoteBends::Off;
+    // Shift + B1 is NOTES there, and nothing of the sort on a kit; the track itself is no source.
+    CHECK(button_has_shift_job(p, ui, SurfaceButton::TopLeft, false, true));
+    const auto own = input_choices(p, 0, ui.settings.input), other = input_choices(p, 1, ui.settings.input);
+    CHECK(own.index_of(input_track_code) == 0 && other.index_of(input_track_code) != 0);
+    ui.track = 3;
+    CHECK(!button_has_shift_job(p, ui, SurfaceButton::TopLeft, true, false));
+}
 void settings() {
     // Settings survive their text, ignore what they do not know and keep values in range.
     Settings a;
@@ -1176,6 +1249,31 @@ void settings() {
     soft.pad_response = 0; hard.pad_response = 2; fixed.pad_response = 3;
     CHECK(soft.velocity(40) > 40 && hard.velocity(40) < 40 && medium.velocity(40) == 40 && fixed.velocity(7) == 127);
     CHECK(soft.velocity(127) == 127 && hard.velocity(127) == 127 && hard.velocity(1) >= 1);
+    // Light: louder than soft at every light hit, the faintest tap heard, harder never quieter, full at the top; 0 stays 0.
+    {
+        Settings light;
+        light.pad_response = 4;
+        CHECK(light.velocity(0) == 0 && light.velocity(1) >= 30 && light.velocity(127) == 127);
+        for (unsigned v = 1; v < 127; ++v)
+            CHECK(light.velocity(uint8_t(v)) >= soft.velocity(uint8_t(v)) && light.velocity(uint8_t(v + 1)) >= light.velocity(uint8_t(v)));
+        // First in the list though kept as 4, so the numbers in older files mean what they did.
+        Settings list;
+        CHECK(list.value_text(Settings::PadResponse) == "Medium" && list.choices(Settings::PadResponse) == 5);
+        const char* names[] {"Light", "Soft", "Medium", "Hard", "Full level"};
+        const uint8_t kept_as[] {4, 0, 1, 2, 3};
+        for (unsigned n = 0; n < 5; ++n) {
+            list.set_choice(Settings::PadResponse, n);
+            CHECK(list.pad_response == kept_as[n] && list.choice(Settings::PadResponse) == n && list.value_text(Settings::PadResponse) == names[n]);
+        }
+        list.step(Settings::PadResponse, 1); CHECK(list.pad_response == 4); // round to the first
+        list.step(Settings::PadResponse, -1); CHECK(list.full_level());
+        // Kept in the text, and gone back to after Full Level, across a restart too.
+        light.toggle_full_level();
+        Settings back; back.read(light.text());
+        CHECK(back.full_level());
+        back.toggle_full_level(); CHECK(back.pad_response == 4);
+        Settings again; again.read(back.text()); CHECK(again.pad_response == 4);
+    }
     // Rows step and wrap; the screen stays between 20 and 100.
     Settings c;
     c.step(Settings::Screen, 1); CHECK(c.screen == 100);
@@ -1333,7 +1431,7 @@ void typing() {
         CHECK(is(std::string(2, NameEntry::pad_digit(key.pad)).c_str()));
     }
     for (const char* c = NameEntry::charset; *c; ++c) CHECK(reached.find(*c) != std::string::npos);
-    begin("Kick"); tap(3); tap(7); CHECK(is("Kick")); // no job there
+    begin("Kick"); tap(3); CHECK(is("Kick")); // no job there
     // Any name can be typed, in no list: at each letter the right one is a few readings away, and what was picked stays.
     for (const char* name : {"WUBBY", "SKANKY", "YAGMUR", "QXZJ", "AAA", "BOOMBAP", "FEED"}) {
         begin(); e.letter_case = LetterCase::Capitals;
@@ -1382,12 +1480,45 @@ void typing() {
     begin("Kck"); e.move(-2); type("I"); CHECK(e.length == 4 && !e.word && e.text[0] == 'K' && e.text[2] == 'c');
     // A character changed another way closes the word.
     begin(); type("DRUM"); e.set_char(1); CHECK(!e.readings && !e.choices); tap(NameEntry::next_pad); CHECK(is("DruA"));
+    // Pad 8: ABC, as a phone without T9. A key tapped again goes through its letters, then its digit, and round.
+    begin(); tap(NameEntry::mode_pad); CHECK(e.abc && typer.abc && is(""));
+    for (const char* want : {"A", "B", "C", "2", "A"}) { tap(13); CHECK(is(want) && !e.choices); }
+    auto wait = [&] { now += NameTyper::multitap_ms; typer.tick(e, now); };
+    auto multitap = [&](std::string_view word) {
+        for (char c : word) {
+            const unsigned pad = NameEntry::pad_of(c);
+            if (e.tapping == int(pad)) wait();
+            for (const char* k = NameEntry::keys[pad]; *k; ++k) { tap(pad); if (*k == c) break; }
+        }
+    };
+    for (const char* name : {"WUBBY", "SKANKY", "QXZJ", "AAA", "DRUM", "FEED 22"}) {
+        begin(); e.abc = true; e.letter_case = LetterCase::Capitals; multitap(name); CHECK(is(name));
+    }
+    begin("", 11, true); e.abc = true; multitap("ESTN"); CHECK(is("ESTN")); // not read as DRUM
+    begin(); e.abc = true; tap(13); now += NameTyper::multitap_ms; tap(13); CHECK(is("Aa")); // the wait counts without a tick
+    begin(); e.abc = true; tap(13); tap(NameEntry::next_pad); tap(13); CHECK(is("Aa"));      // pad 3 ends it
+    tap(NameEntry::before_pad); CHECK(e.cursor == 1 && is("Aa"));                            // then the pads move the cursor
+    tap(NameEntry::next_pad); CHECK(e.cursor == 2);
+    begin("", 2); e.abc = true; tap(13); tap(14); tap(14); CHECK(is("Ae")); tap(13); CHECK(is("Ae")); // full: the last one still turns
+    begin(); e.abc = true; tap(13); tap(13); typer.next_case(e); CHECK(is("B")); typer.next_case(e); CHECK(is("b"));
+    begin(); e.abc = true; typer.press(e, 13, now); typer.tick(e, now + NameTyper::hold_ms); now += 600; CHECK(is("2"));
+    tap(13); CHECK(is("2a")); // held: its digit, then a new character
+    tap(NameEntry::delete_pad); tap(13); CHECK(is("2a"));
+    // Between the two in a name: what ABC typed stays as it is.
+    begin(); type("DRUM"); tap(1); tap(NameEntry::mode_pad); multitap("WUB"); tap(NameEntry::mode_pad); CHECK(!e.abc && is("Drum Wub"));
+    tap(1); type("KICK"); CHECK(is("Drum Wub Kick"));
+    tap(NameEntry::mode_pad); tap(NameEntry::delete_pad); CHECK(is("Drum Wub Kic") && !e.choices);
+    tap(NameEntry::digits_pad); tap(13); CHECK(is("Drum Wub Kic2")); tap(13); CHECK(is("Drum Wub Kic22"));
+    e.start(NameTarget::ProjectFind, "", 31, true); e.abc = true; tap(13); tap(13); CHECK(e.length == 2 && e.by[0]); // FIND by key, as before
+    tap(NameEntry::mode_pad); CHECK(e.abc && !e.pad_on(NameEntry::mode_pad));
+    typer.abc = false;
     // The words kept: the last last, once each, the oldest gone when there is no room.
     CHECK(kept_words("", "Dusty Drum 2", 99) == "DUSTY DRUM" && kept_words("DUSTY DRUM KICK", "dusty a", 99) == "DRUM KICK DUSTY");
     CHECK(kept_words("AAAA BBBB", "CCCC", 9) == "BBBB CCCC" && kept_words("", "12 a", 9).empty());
     Settings set, back;
     std::string("DUSTY DRUM").copy(set.name_words.data(), set.name_words.size() - 1);
-    back.read(set.text()); CHECK(std::string(back.name_words.data()) == "DUSTY DRUM");
+    back.read(set.text()); CHECK(std::string(back.name_words.data()) == "DUSTY DRUM" && !back.name_abc);
+    set.name_abc = true; back.read(set.text()); CHECK(back.name_abc);
 }
 
 void names() {
@@ -1407,6 +1538,20 @@ void names() {
     NameEntry m;
     m.start(NameTarget::Marker, "verse/two:", 11, true);
     CHECK(std::string(m.text) == "VERSETWO");
+    // A module page's text (NameTarget::Plugin): every printable ASCII character kept, so that opening and confirming
+    // never changes it; a card's name still the file-name characters; the character step walks all 95.
+    const std::string wide = " a/b: c?[]~#@!\"$%^&*+=<>{}|\\`; ";
+    m.start(NameTarget::Plugin, wide.c_str(), 31, false);
+    CHECK(std::string(m.text) == wide && m.chars_size() == 95);
+    m.start(NameTarget::ProjectSave, wide.c_str(), 31, false);
+    CHECK(std::string(m.text) == " ab c& " && !m.insert('~'));
+    m.start(NameTarget::Plugin, "", 31, false);
+    CHECK(m.insert('~') && std::string(m.text) == "~");
+    m.move(-1);
+    m.step_char(1);
+    CHECK(m.text[0] == ' ');
+    m.step_char(-1);
+    CHECK(m.text[0] == '~');
     typing();
     // K1's ready names: the marker list after the marker's own.
     std::array<const char*, max_suggestions> names {};
@@ -1618,7 +1763,7 @@ void shift_pads() {
     using B = SurfaceButton;
     CHECK(button_has_shift_job(*project, ui, B::Sample, false) && button_has_shift_job(*project, ui, B::Minus, false));
     CHECK(!button_has_shift_job(*project, ui, B::Loop, false) && !button_has_shift_job(*project, ui, B::Erase, false));
-    CHECK(!button_has_shift_job(*project, ui, B::SampleRecord, false) && !button_has_shift_job(*project, ui, B::Chop, false));
+    CHECK(button_has_shift_job(*project, ui, B::SampleRecord, false) && !button_has_shift_job(*project, ui, B::Chop, false));
     project->tracks[0].engine = EngineKind::Sampler;
     CHECK(button_has_shift_job(*project, ui, B::Loop, true) && button_has_shift_job(*project, ui, B::Erase, true));
     ui.name.start(NameTarget::Marker, "A", 11, true);
@@ -1770,10 +1915,43 @@ void button_remap() {
         // Issue 132: follow actions moved the tracks: the sequence they now play. SEQ 4 keeps P4 on tracks 0-1,
         // SEQ 5 keeps P5 there; the one in hand while it fits, else the next that does.
         p->scene = 3; p->tracks[0].pattern = 3; p->tracks[1].pattern = 3;
-        CHECK(sequence_playing(*p, 0) == 3);
-        p->tracks[0].pattern = 4; CHECK(sequence_playing(*p, 0) == -1);  // half way: none
-        p->tracks[1].pattern = 4; CHECK(sequence_playing(*p, 0) == 4);   // NEXT on both: SEQ 5
-        p->tracks[1].in_scene[4] = scene_off; CHECK(sequence_playing(*p, 0) == -1 && sequence_playing(*p, 2) == 4); // kept off: stopped
+        for (unsigned n : {3u, 4u}) if (b->at[0][n].empty()) b->at[0][n].add({0, 64, 100, 120});
+        CHECK(sequence_playing(*p, *b, 0) == 3);
+        b->at[1][3].follow.action = uint8_t(FollowAction::Next); // track 2 still to follow
+        p->tracks[0].pattern = 4; CHECK(sequence_playing(*p, *b, 0) == -1);  // half way: none
+        b->at[1][3] = Pattern {};
+        p->tracks[1].pattern = 4; CHECK(sequence_playing(*p, *b, 0) == 4);   // NEXT on both: SEQ 5
+        p->tracks[1].in_scene[4] = scene_off; CHECK(sequence_playing(*p, *b, 0) == -1 && sequence_playing(*p, *b, 2) == 4); // kept off: stopped
+        { // issue 190: FOLLOW TO ALL takes a clip with notes, and a silent one the scene in hand keeps
+            auto q = std::make_unique<Project>(*p);
+            q->scene = 4; q->tracks[0].pattern = 4; q->tracks[1].pattern = 6; q->tracks[1].in_scene[4] = 7; // clip 7, silent
+            CHECK(follow_lands(*q, *b, 0, true) && follow_lands(*q, *b, 1, true) && !follow_lands(*q, *b, 1, false));
+            q->tracks[1].in_scene[4] = 6; CHECK(!follow_lands(*q, *b, 1, true)); // silent, and not the scene's
+            q->tracks[0].off = true; CHECK(!follow_lands(*q, *b, 0, true) && !follow_lands(*q, *b, 2, true)); // off; not used
+        }
+        // Issue 186: track 1 empty, with no follow action: it stays on P4 and does not hold SEQ 4 in hand.
+        p->tracks[1].in_scene[4] = 5; p->tracks[1].pattern = 3; b->at[1][4] = Pattern {};
+        CHECK(b->at[1][3].empty() && sequence_playing(*p, *b, 0) == 4);
+        p->tracks[0].pattern = 3; CHECK(sequence_playing(*p, *b, 0) == 3); // and back
+        p->tracks[0].pattern = 6; CHECK(sequence_playing(*p, *b, 0) == -1); // none keeps P7: an empty track alone is no sequence
+        p->tracks[0].pattern = 4; b->at[1][4].add({0, 60, 100, 120});
+        // Issue 212: a track left on a silent clip with no follow action waits for a launch: the others are in SEQ 5,
+        // and it is the one in hand though it has notes there. Not while its own clip has one: it is on its way.
+        CHECK(sequence_playing(*p, *b, 0) == 4);
+        b->at[1][3].follow.action = uint8_t(FollowAction::Next); CHECK(sequence_playing(*p, *b, 0) == -1);
+        b->at[1][3] = Pattern {};
+        { // Issue 212: where NEXT and PREV stop without notes: a clip a scene keeps beside another track's notes
+            auto q = std::make_unique<Project>();
+            auto c = std::make_unique<PatternBank>();
+            synth(q->tracks[0], 0); synth(q->tracks[1], 0);
+            for (unsigned n : {0u, 1u, 2u}) for (unsigned t : {0u, 1u}) q->tracks[t].in_scene[n] = uint8_t(n + 1);
+            c->at[0][0].add({0, 60, 100, 120}); c->at[1][0].add({0, 60, 100, 120}); c->at[1][1].add({0, 60, 100, 120}); // scene 3 silent
+            const auto clips = scene_clips(*q, *c, true);
+            CHECK(clips[0].count() == 2 && clips[0][0] && clips[0][1] && clips[1].count() == 2 && clips[2].none());
+            CHECK(scene_clips(*q, *c, false)[0].none()); // Scenes off: each track's clips are its own row
+            q->tracks[0].in_scene[1] = 0; CHECK(!scene_clips(*q, *c, true)[0][1]);          // the scene keeps nothing for it
+            q->tracks[0].in_scene[1] = scene_off; CHECK(!scene_clips(*q, *c, true)[0][1]);  // or off
+        }
     }
     // The stock app's settings file shared (shell/stock_settings.h): the entries both apps have read and written in
     // place; nothing added, the line ends and every other entry as the stock app wrote them.
@@ -2093,10 +2271,10 @@ void button_remap() {
         Track kit; kit.engine = EngineKind::Sampler;
         const auto& g = stage_groups(EngineKind::Sampler);
         StageSkip skip = stage_skip(*project, f, kit);
-        CHECK(stage_shown(g, 0, skip) == 3 && stage_shown(g, 1, skip) == 1 && stage_shown(g, 2, skip) == 4);
+        CHECK(stage_shown(g, 0, skip) == 3 && stage_shown(g, 1, skip) == 2 && stage_shown(g, 2, skip) == 4);
         UiState full_ui = f; full_ui.settings.full_features = true;
         StageSkip none = stage_skip(*project, full_ui, kit);
-        CHECK(stage_shown(g, 0, none) == 4 && stage_shown(g, 1, none) == 4 && stage_shown(g, 2, none) == 5);
+        CHECK(stage_shown(g, 0, none) == 4 && stage_shown(g, 1, none) == 5 && stage_shown(g, 2, none) == 5);
         UiState st = f; st.track = 0;
         stage_press(st, kit, 0, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::Tune);   // TRIM, then TUNE: LAYERS is passed over
         stage_press(st, kit, 0, skip); CHECK(stage_page_now(st, kit, skip).kind == StageKind::AmpEnv);
@@ -2300,13 +2478,24 @@ void button_remap() {
         app_profile().stock_song = true; // the stock app's Song is a list of sequences already
         CHECK(menu_here(*project, m, items) == 6 && items[0].job == MenuJob::SequenceCapture);
         app_profile() = AppProfile {};
-        // Song (issue 129): COPY PART alone, with a clip to copy, on the timeline only.
+        // Song (issue 129): COPY PART with a clip to copy, on the timeline only.
         {
             auto sung = std::make_unique<Project>();
             m.page = PageId::Song;
             CHECK(std::string(menu_page_name(PageId::Song)) == "SONG" && menu_here(*sung, m, items) == 0);
             CHECK(sung->song.place({0, 0, 0, 4, false}));
-            CHECK(menu_here(*sung, m, items) == 1 && items[0].job == MenuJob::SongCopyPart);
+            CHECK(menu_here(*sung, m, items) == 2 && items[0].job == MenuJob::SongCopyPart);
+            CHECK(items[1].job == MenuJob::SongMoveClip && std::string(items[1].name) == "MOVE CLIP"); // issue 121: the clip at the cursor
+            m.song_cursor = 4; CHECK(menu_here(*sung, m, items) == 1); m.song_cursor = 0; // on empty time: none
+            {
+                Song& song = sung->song;
+                CHECK(song.place({0, 0, 8, 4, false}) && song.place({1, 0, 4, 4, false}));
+                const unsigned first = unsigned(song.clip_at(0, 0));
+                CHECK(song_clip_fits(song, first, 0) && song_clip_fits(song, first, 2) && song_clip_fits(song, first, 4));
+                CHECK(!song_clip_fits(song, first, 5) && !song_clip_fits(song, first, 11) && song_clip_fits(song, first, 12));
+                CHECK(song_clip_fits(song, first, song_bars - 4) && !song_clip_fits(song, first, song_bars - 3));
+                CHECK(!song_clip_fits(song, song.count, 0));
+            }
             CHECK(std::string(items[0].name) == "COPY PART" && !items[0].key[0] && !items[0].danger);
             m.song_export = true; CHECK(menu_here(*sung, m, items) == 0); m.song_export = false;
             m.jam_sheet = true; CHECK(menu_here(*sung, m, items) == 0); m.jam_sheet = false;
@@ -2458,6 +2647,38 @@ void button_remap() {
         CHECK(out.length() == 4 && out.clip_at(0, 0) >= 0 && out.clips[size_t(out.clip_at(0, 0))].bars == 2);
         CHECK(out.clip_at(0, 2) >= 0 && out.clips[size_t(out.clip_at(0, 2))].pattern == 1 && out.clips[size_t(out.clip_at(0, 2))].bars == 2);
         CHECK(out.clip_at(1, 2) < 0 && out.marker_count == 0 && out.tempo.points[0].bar == 2);
+        // Two bars come together: one marker and one tempo point there, those of the bar that moves in.
+        Song met;
+        met.place({0, 0, 0, 12, false});
+        met.markers[0] = {2, "A"}; met.markers[1] = {6, "B"}; met.markers[2] = {9, "C"}; met.marker_count = 3;
+        met.tempo.set(2, 1000, false); met.tempo.set(6, 1500, false); met.tempo.set(9, 1600, false);
+        Song bare = met;
+        CHECK(song_remove_bars(met, 2, 6, song_all_lanes));
+        CHECK(met.marker_count == 2 && met.markers[0].bar == 2 && std::string(met.markers[0].name) == "B" && met.markers[1].bar == 5);
+        CHECK(met.tempo.count == 2 && (met.tempo.points[0] == TempoPoint {2, 1500, false}) && (met.tempo.points[1] == TempoPoint {5, 1600, false}));
+        CHECK(song_remove_bars(bare, 2, 5, song_all_lanes) && bare.marker_count == 3 && std::string(bare.markers[0].name) == "A" && bare.tempo.count == 3); // none moves in: they stay
+        // Pad FX's punches: over every lane, moved, cut and taken out with its bars.
+        Song hit = song;
+        hit.add_punch({1, 12, 8, 3});  // from bar 2's last quarter into bar 3
+        hit.add_punch({3, 0, 4, 4});   // in bar 4
+        hit.add_punch({5, 8, 16, 5});  // from bar 6's half into bar 7
+        hit.add_punch({7, 4, 2, 6});   // in bar 8
+        const auto punch = [](const Song& s, unsigned n, unsigned bar, unsigned step, unsigned length, unsigned kind) {
+            const SongPunch& p = s.punches[n];
+            return n < s.punch_count && p.bar == bar && p.step == step && p.length == length && p.kind == kind;
+        };
+        Song taken = hit;
+        CHECK(song_remove_bars(taken, 2, 6, song_all_lanes));
+        CHECK(taken.punch_count == 3 && punch(taken, 0, 1, 12, 4, 3) && punch(taken, 1, 2, 0, 8, 5) && punch(taken, 2, 3, 4, 2, 6));
+        taken = hit;
+        CHECK(song_remove_bars(taken, 2, 6, 1) && taken.punch_count == 4 && punch(taken, 3, 7, 4, 2, 6)); // one lane: they stay
+        Song room = hit;
+        CHECK(song_insert_bars(room, 2, 4, song_all_lanes) && room.punch_count == 5);
+        CHECK(punch(room, 0, 1, 12, 4, 3) && punch(room, 4, 6, 0, 4, 3) && punch(room, 1, 7, 0, 4, 4) && punch(room, 2, 9, 8, 16, 5) && punch(room, 3, 11, 4, 2, 6));
+        while (hit.punch_count < song_punches) hit.add_punch({20, 0, 1, 1});
+        Song over = hit;
+        CHECK(!song_insert_bars(over, 2, 4, song_all_lanes) && over.punch_count == song_punches && punch(over, 0, 1, 12, 8, 3) && over.clips[0].bars == hit.clips[0].bars);
+        CHECK(song_insert_bars(over, 3, 4, song_all_lanes) && punch(over, 1, 7, 0, 4, 4));
         Song full;
         for (unsigned n = 0; n < song_clips; ++n) full.place({uint8_t(n % 16), 0, uint16_t(n / 16 * 2), 2, false});
         CHECK(!song_paste(full, every, 1, 1200)); // no room: nothing done
@@ -2705,6 +2926,17 @@ void button_remap() {
         CHECK(back_target(m) == PageId::Mixer);
         to(PageId::Mixer); to(PageId::Rack); to(PageId::Bus);
         CHECK(back_target(m) == PageId::Patterns);
+    }
+    { // Issue 201: the mode a project is saved in, SEQ or SAMPLE: the page open, or the one under the Project page.
+        UiState m;
+        auto to = [&](PageId page) { push_back_stack(m, page); m.page = page; };
+        CHECK(!in_seq_mode(m));
+        for (PageId page : {PageId::Patterns, PageId::Scenes, PageId::Roll, PageId::Motion, PageId::ModPage, PageId::StepEdit}) { m.page = page; CHECK(in_seq_mode(m)); }
+        to(PageId::Project); CHECK(in_seq_mode(m));        // saved from the Project page
+        to(PageId::SettingsPage); CHECK(in_seq_mode(m));
+        m = UiState {}; to(PageId::Project); CHECK(!in_seq_mode(m));
+        m = UiState {}; to(PageId::Patterns); to(PageId::PadMix); CHECK(!in_seq_mode(m)); // the last of the two
+        to(PageId::Mixer); CHECK(!in_seq_mode(m));
     }
     // Seq, the SEQUENCE hub (docs/HUBS_PLAN.md): a tap opens the hub's page last open on the track (Patterns until
     // another is), per track; inside the hub home, Patterns; Step Edit goes back to the page under it.
@@ -6326,7 +6558,8 @@ void kit_sends() {
     CHECK(got.loaded.count() == 3 && got.loaded[48] && got.loaded[49] && got.loaded[50]);
     got = import_bank(plain, 1, onto, slot);
     CHECK(got.loaded.count() == bank_pads && got.loaded[16] && got.loaded[31]);
-    CHECK(import_kit(*from, 6, onto, slot).loaded.all());
+    onto.note_fx.slots[0] = new_note_fx(NoteFxKind::Echo); // a kit's MIDI FX stay when another kit is loaded on it
+    CHECK(import_kit(*from, 6, onto, slot).loaded.all() && onto.note_fx.count() == 1);
 }
 
 void projects_and_polish() {
@@ -6549,6 +6782,7 @@ void projects_and_polish() {
     CHECK(kit_track(*from) == 6);
     Track into = project.tracks[0]; // a PROPHET
     into.mix.level = 55;
+    into.note_fx.slots[0] = new_note_fx(NoteFxKind::Echo);
     unsigned asked = 0;
     auto result = import_kit(*from, 6, into, [&](const SampleRef& r) {
         ++asked;
@@ -6559,6 +6793,7 @@ void projects_and_polish() {
     CHECK(into.engine == EngineKind::Sampler && into.pads[0].sample == 20 && into.pads[1].sample == 20 && into.pads[2].sample == 21);
     CHECK(into.pads[2].pitch == 7 && into.pad_fx.at[2].slots[0].kind == uint8_t(EffectKind::Drive) && !into.pads[40].used());
     CHECK(into.params[sampler::Filter] == 33 && into.mix.level == 55); // the kit's own values; the track keeps its strip
+    CHECK(!into.note_fx.count()); // a track that becomes a kit loses its MIDI FX
 
     // Bank files: bank C of a kit as a file, every pad value and chain kept, its files listed once.
     kit.pads[32].sample = 5; kit.pads[32].pitch = -3; kit.pads[32].loop = true; kit.pads[32].filter = PadFilter::Bpf2;
@@ -6908,17 +7143,17 @@ void device_rates() {
         b.mirror = true; b.mirror_fps = 60; b.reset_factory();
         CHECK(!b.mirror && b.mirror_size == 3 && b.mirror_fps == 30);
     }
-    // File sharing: on until turned off, kept and read back; a file from before the row reads as on.
+    // File sharing: off until turned on, kept and read back; the line from before 1.0.0 is not read, so it starts off.
     {
         Settings a;
-        CHECK(a.file_sharing && a.value_text(Settings::FileSharingRow) == "On" && std::string(Settings::row_name(Settings::FileSharingRow)) == "File sharing");
+        CHECK(!a.file_sharing && a.value_text(Settings::FileSharingRow) == "Off" && std::string(Settings::row_name(Settings::FileSharingRow)) == "File sharing");
         a.step(Settings::FileSharingRow, 1);
-        CHECK(!a.file_sharing && a.value_text(Settings::FileSharingRow) == "Off" && a.text().find("\nfile_sharing=0\n") != std::string::npos);
+        CHECK(a.file_sharing && a.value_text(Settings::FileSharingRow) == "On" && a.text().find("\nfile_sharing_on=1\n") != std::string::npos);
         Settings b;
-        b.read(a.text()); CHECK(!b.file_sharing);
+        b.read(a.text()); CHECK(b.file_sharing);
         Settings c;
-        c.read("screen_mirror=1\n"); CHECK(c.file_sharing);
-        b.reset_factory(); CHECK(b.file_sharing);
+        c.read("screen_mirror=1\nfile_sharing=1\n"); CHECK(!c.file_sharing);
+        b.reset_factory(); CHECK(!b.file_sharing);
     }
     // Screensaver (shell/screensaver.h): Off until picked, kept and read back; it waits the minutes after the last
     // control and never while busy; the logo stays on the screen and counts its bounces.
@@ -7128,7 +7363,8 @@ void track_source() {
         auto choices = input_choices(p, 3, in);
         CHECK(choices.count == 8 + 3 && choices.codes[8] == input_track_code + 0 && choices.codes[9] == input_track_code + 2
               && choices.codes[10] == input_track_code + 5);
-        CHECK(input_choices(p, 0, in).count == 8 + 4); // a synth in view is a source too
+        CHECK(input_choices(p, 0, in).count == 8 + 3); // a synth in view takes notes (note_take_track): not its own source
+        CHECK(input_choices(p, 1, in).count == 8 + 4); // a track that takes nothing: every one that sounds
         in.source = InputSource::Track; in.track = 7; // gone quiet: still listed while chosen
         auto kept = input_choices(p, 3, in);
         CHECK(kept.count == 12 && kept.codes[kept.index_of(input_code(in))] == input_track_code + 7);
@@ -7445,7 +7681,7 @@ void stage() {
     }
     CHECK(stage_groups(EngineKind::Plugin).groups[0].pages[0].kind == StageKind::PluginScreen && stage_groups(EngineKind::Plugin).groups[0].pages[1].kind == StageKind::PluginSound);
     CHECK(stage_groups(EngineKind::Plugin).groups[2].pages[0].kind == StageKind::Mix && stage_groups(EngineKind::Sampler).groups[2].pages[0].kind == StageKind::PadMix);
-    CHECK(stage_groups(EngineKind::Sampler).groups[0].pages[0].kind == StageKind::Trim && stage_groups(EngineKind::Sampler).groups[1].count == 4);
+    CHECK(stage_groups(EngineKind::Sampler).groups[0].pages[0].kind == StageKind::Trim && stage_groups(EngineKind::Sampler).groups[1].count == 5);
     CHECK(stage_groups(EngineKind::None).groups[2].pages[0].kind == StageKind::NewMidi);
 
     auto project = std::make_unique<Project>();
@@ -7626,13 +7862,14 @@ void stage() {
           && cards(true)[2].kind == K::PadFDecay); // Note On: Shift + K3 the decay
     kit.pads[5].play = PadPlay::OneShot; kit.pads[5].sustain = PadSound {}.sustain; // as it was
     CHECK(cards(false)[1].kind == K::PadFDecay && cards(true)[2].kind == K::PadFRelease);
-    // B2 PLAY -> COLOUR -> FOLLOW -> CLOUD -> PLAY.
+    // B2 PLAY -> COLOUR -> FOLLOW -> CLOUD -> MIDI FX -> PLAY.
     stage_go(ui, 1, 0);
     stage_press(ui, kit, 1, false); CHECK(key() == "COLOUR" && cards(false)[0].kind == K::PadColour && !cards(false)[1].bound() && cards(true)[0].kind == K::PadColour);
     stage_press(ui, kit, 1, false); CHECK(key() == "FOLLOW" && cards(false)[0].id == sampler::Follow && cards(false)[1].id == sampler::FollowHow);
     stage_press(ui, kit, 1, false);
     CHECK(key() == "CLOUD" && cards(false)[0].kind == K::PadCloud && cards(false)[0].id == 1 && cards(false)[2].id == 3);
     CHECK(cards(true)[0].kind == K::PadCloud && cards(true)[0].id == 4 && cards(true)[2].id == 0);
+    stage_press(ui, kit, 1, false); CHECK(key() == "MIDI FX" && !cards(false)[0].bound()); // the whole kit's: none yet
     stage_press(ui, kit, 1, false); CHECK(key() == "PLAY");
     // A pad holding an instrument: its zones are its layers, so B1 is ZONES -> TUNE -> AMP ENV, three dots. A track
     // left on LAYERS shows ZONES on an instrument pad and LAYERS again on a sample pad.
@@ -10428,9 +10665,12 @@ void pad_lights() {
     // Step Edit: the chosen event white, a pad with nothing on the step Faint.
     ui.page = PageId::StepEdit; ui.set_step_pads(false); ui.step_cursor = 0; light({});
     CHECK(is(1, Hue::White, 4) && is(0, Hue::Track, 1) && is(12, Hue::None, 0));
-    // Roll: the note in focus white, notes elsewhere Dim, none Faint.
-    ui.page = PageId::Roll; ui.roll_key = 37; light({});
-    CHECK(is(1, Hue::White, 4) && is(0, Hue::Track, 2) && is(5, Hue::Track, 1));
+    // Roll on a kit (issue 215): the note in focus white, a note on the cursor's step Full, the other pads Dim in their
+    // own colours, an empty pad dark, a muted one red.
+    ui.page = PageId::Roll; ui.roll_key = 37; kit.pads[5].colour = 0x00FF00; light({});
+    CHECK(is(1, Hue::White, 4) && is(5, Hue::Track, 2) && is(12, Hue::None, 0) && is(8, Hue::Red, 1));
+    CHECK(looks[5].rgb.g > 0 && !looks[5].rgb.r && !looks[5].rgb.b && looks[6].rgb.r + looks[6].rgb.b > 0);
+    kit.pads[5].colour = 0;
     // Time Correct: the pads play the track, lit as its pads are anywhere (the groove is on the encoder).
     ui.page = PageId::TimeCorrect; light(plays); auto played = looks;
     ui.page = PageId::Stage; light(plays);
@@ -10581,7 +10821,10 @@ void pad_lights() {
     // The Name sheet: keys white, delete red, the one just typed bright for the retap window; a pad with no key dark.
     ui.name.start(NameTarget::ProjectSave, "", 12, false); ui.name.last_pad = 6; ui.name.last_at = 900; light({}, 1000);
     CHECK(is(1, Hue::White, 2) && is(11, Hue::White, 2) && is(15, Hue::Red, 2) && is(6, Hue::White, 4));
-    CHECK(is(0, Hue::White, 2) && is(2, Hue::White, 2) && !looks[3].lit() && !looks[7].lit());
+    CHECK(is(0, Hue::White, 2) && is(2, Hue::White, 2) && !looks[3].lit() && is(7, Hue::White, 4)); // pad 8: T9, on
+    ui.name.abc = true; light({}, 1000); CHECK(is(7, Hue::White, 2));
+    ui.name.target = NameTarget::ProjectFind; light({}, 1000); CHECK(!looks[7].lit()); // FIND has no T9 to switch
+    ui.name.target = NameTarget::ProjectSave;
     ui.name.digits = true; light({}, 1000); CHECK(is(11, Hue::White, 4));
     ui.name = NameEntry {};
     // A question: what it is about flashes red, the rest dark; Exit: every pad dark.
@@ -12965,6 +13208,11 @@ void loop_seams() {
     std::string text(file.begin(), file.end());
     file[text.find("PXFD")] = 'X';
     CHECK(load_project(file, *loaded, *loaded_bank).empty() && loaded->tracks[2].pads[5].loop_xfade == 0);
+    // On Quantum a pad's crossfade is its own: no XFADE to set.
+    project->tracks[2].pads[5].set_loop(LoopWay::Quantum);
+    CHECK(!shift_bindings(*project, ui, none)[2].bound());
+    project->tracks[2].pads[5].set_loop(LoopWay::On);
+    CHECK(shift_bindings(*project, ui, none)[2].bound());
 }
 
 // A SoundFont made here: one preset, its instrument two sounds panned apart (a stereo pair), looped.
@@ -13699,6 +13947,32 @@ void scenes_p5() {
         for (auto& on : ons) CHECK(on.first == 60);
         delete host;
     }
+    // Issue 212: a clip of 8 bars and one of 16, NEXT after 16 bars on both. The second clip is silent on track 1. Told
+    // that a scene keeps it, track 1 goes there with track 2 and stays, silent; not told, it passes over to clip 3.
+    for (const bool told : {false, true}) {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        synth(project->tracks[0], 0); synth(project->tracks[1], 0);
+        project->tempo = 3000;
+        const uint32_t bar = project->bar_ticks(0);
+        for (unsigned t : {0u, 1u})
+            for (unsigned n : {0u, 1u, 2u}) {
+                auto& q = bank->at[t][n];
+                q.free = false; q.length = (t ? 16 : 8) * bar;
+                if (t || n != 1) put(q, 0, 60, 100);
+                if (n == 0) { q.follow.action = uint8_t(FA::Next); q.follow.count = 16; }
+            }
+        auto host = std::make_unique<EngineHost>();
+        host->load(*project, *bank);
+        tones_for(*host, *project);
+        if (told) for (unsigned t : {0u, 1u}) { PatternSet at; at.set(1); host->set_scene_clips(t, at); }
+        host->send({Command::Type::Play});
+        std::vector<int32_t> buffer(256);
+        while (host->ticks() < 15 * bar) host->render(buffer.data(), 128, 1);
+        CHECK(host->pattern_of(0) == 0 && host->pattern_of(1) == 0);
+        while (host->ticks() < 17 * bar) host->render(buffer.data(), 128, 1);
+        CHECK(host->pattern_of(0) == (told ? 1u : 2u) && host->pattern_of(1) == 1 && host->follows_of(0) == 1 && host->follows_of(1) == 1);
+    }
     // RETURN (issue 156): back to what the track did before the pattern, wherever that is.
     {
         using namespace midi_track;
@@ -13734,6 +14008,31 @@ void scenes_p5() {
             r.launch(50); r.bars(1); r.launch(51); r.bars(1); CHECK(r.host->pattern_of(0) == 51);
             r.bars(1); CHECK(r.host->pattern_of(0) == 9);
             r.bars(2); CHECK(r.host->pattern_of(0) == 9);
+        }
+        { // issue 190: NEXT stops at a silent pattern with a follow action of its own, for as long as that says; one without is passed over
+            Rig r;
+            for (int p : {0, 1, 3}) r.bank->at[0][size_t(p)].follow.action = uint8_t(FollowAction::Next);
+            r.bank->at[0][1].follow.count = 2; // P2 and P4 silent, P3 and P5 to P9 silent with no follow action
+            r.start(); r.bars(1); CHECK(r.host->pattern_of(0) == 1 && !r.stopped());
+            r.bars(1); CHECK(r.host->pattern_of(0) == 1);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 3);
+            r.bars(1); CHECK(r.host->pattern_of(0) == 9);
+        }
+        { // issue 195: a pattern launched again waits for its bar as any other, and the scene's pad blinks till then
+            Rig r; r.start(); CHECK(!r.host->launches_waiting());
+            UiState ui; ui.page = PageId::Scenes;
+            r.project->tracks[0].in_scene[0] = 1; // scene 1 keeps P1
+            TrackTaps taps;
+            auto level = [&](uint32_t now) {
+                std::array<pad_light::Look, 16> looks;
+                pad_looks(PadScene {ui, *r.project, *r.bank, *r.host, taps, PadFacts {}, now, nullptr, 0}, looks);
+                return looks[0].level;
+            };
+            CHECK(level(0) == level(150));
+            r.launch(0); r.bars(0.01);
+            CHECK(r.host->pattern_of(0) == 0 && r.host->launches_waiting() == 1 && level(0) != level(150));
+            r.bars(1); CHECK(!r.host->launches_waiting() && level(0) == level(150));
+            r.launch(0); r.bars(0.01); r.host->send({Command::Type::Stop}); r.bars(0.01); CHECK(!r.host->launches_waiting());
         }
         { // nothing before it: it plays on. Stopped in a fill: Play goes on to the pattern before it
             Rig r; r.project->tracks[0].pattern = 50; r.start();
@@ -13926,11 +14225,1205 @@ void plugin_file_watch() {
     CHECK(restart_allowed(0xFFFFF000u, 0xFFFFF000u + 3000u) && !restart_allowed(0xFFFFFF00u, 100u));
 }
 
+// The MIDI FX page on Stage's B2 (shell/note_fx_view.h): where it is, what K1-K3 turn, how the cursor walks, what its
+// sheet and picker hold, and when its full page closes.
+void note_fx_page() {
+    using F = NoteFxKind;
+    using K = Binding::Kind;
+    auto owned = std::make_unique<Project>();
+    auto& project = *owned;
+    auto held = std::make_unique<UiState>();
+    auto& ui = *held;
+    const Pattern pattern;
+    ui.page = PageId::Stage;
+    load_sound(project.tracks[0], EngineKind::Plugin, 0);
+    load_sound(project.tracks[1], EngineKind::Midi, 0);
+    load_sound(project.tracks[2], EngineKind::Keygroup, 0);
+    load_sound(project.tracks[3], EngineKind::Sampler, 0);
+    load_sound(project.tracks[4], EngineKind::Audio, 0);
+    auto skip = [&] { return stage_skip(project, ui, project.tracks[ui.track]); };
+    auto key = [&] { return std::string(stage_page_now(ui, project.tracks[ui.track], skip()).key); };
+    auto b2 = [&] { stage_press(ui, project.tracks[ui.track], 1, skip()); return key(); };
+    for (uint8_t t : {uint8_t(0), uint8_t(1)}) { // B2: ARP, CHORD, MIDI FX, ARP
+        ui.track = t;
+        CHECK(b2() == "ARP" && b2() == "CHORD" && b2() == "MIDI FX" && b2() == "ARP");
+        CHECK(stage_shown(stage_groups(project.tracks[t].engine), 1, skip()) == 3);
+    }
+    ui.track = 2; // a keygroup: PLAY first
+    CHECK(b2() == "PLAY" && b2() == "ARP" && b2() == "CHORD" && b2() == "MIDI FX" && b2() == "PLAY");
+    for (EngineKind kind : {EngineKind::Audio, EngineKind::None}) CHECK(!stage_find(kind, StageKind::NoteFx).found);
+    ui.track = 3; // a kit: its last one, in Basic the second
+    ui.settings.full_features = true;
+    CHECK(key() == "TRIM" && b2() == "PLAY" && b2() == "COLOUR" && b2() == "FOLLOW" && b2() == "CLOUD" && b2() == "MIDI FX" && b2() == "PLAY");
+    CHECK(stage_shown(stage_groups(EngineKind::Sampler), 1, skip()) == 5);
+    ui.settings.full_features = false;
+    CHECK(b2() == "MIDI FX" && b2() == "PLAY" && stage_shown(stage_groups(EngineKind::Sampler), 1, skip()) == 2);
+    app_profile().midi_fx = false; // an app without them: a kit's pages as they were
+    CHECK(b2() == "PLAY" && stage_shown(stage_groups(EngineKind::Sampler), 1, skip()) == 1);
+    ui.settings.full_features = true;
+    CHECK(b2() == "COLOUR" && b2() == "FOLLOW" && b2() == "CLOUD" && b2() == "PLAY" && stage_shown(stage_groups(EngineKind::Sampler), 1, skip()) == 4);
+    app_profile() = AppProfile {};
+    ui.settings.full_features = UiState {}.settings.full_features;
+    // Melodee on Ableton Move, which has its libraries: without them. Elsewhere the profile is as it was.
+    for (bool move : {false, true}) {
+        DevicePlaces places;
+        if (move) places.ableton = {"/data/CoreLibrary", "/data/UserData/UserLibrary"};
+        set_device_places(places);
+        AppProfile profile;
+        fit_profile(profile);
+        CHECK(profile.midi_fx == !move);
+    }
+    set_device_places({});
+    // An app without them (sample-purist's Purist, Melodee Move): passed over, and left on it the key's first page shows.
+    ui.track = 0;
+    CHECK(stage_go(ui, EngineKind::Plugin, StageKind::NoteFx) && key() == "MIDI FX" && note_fx_page_shown(project, ui));
+    app_profile().midi_fx = false;
+    CHECK(key() == "ARP" && b2() == "CHORD" && b2() == "ARP" && stage_shown(stage_groups(EngineKind::Plugin), 1, skip()) == 2);
+    stage_go(ui, EngineKind::Plugin, StageKind::NoteFx);
+    CHECK(!note_fx_page_shown(project, ui));
+    app_profile() = AppProfile {};
+    CHECK(AppProfile {}.midi_fx && key() == "MIDI FX");
+
+    // No effect yet: the + in hand, nothing on the pots, and nothing for MUTE, ERASE and COPY.
+    auto& chain = project.tracks[0].note_fx;
+    auto cards = [&](bool shift) { return page_bindings(project, ui, pattern, shift); };
+    auto none = [](const std::array<Binding, 3>& c) { return !c[0].bound() && !c[1].bound() && !c[2].bound(); };
+    CHECK(note_fx_hand(project, ui) == -1 && none(cards(false)) && none(cards(true)));
+    CHECK(copy_here(project, ui, false, true) == CopyHere::None);
+    note_fx_step(project, ui, 1); note_fx_step(project, ui, -1);
+    CHECK(ui.note_fx_cursor[0] == 0);
+
+    // K1-K3 the effect in hand's first three values, Shift its next; one it does not have turns nothing.
+    for (F kind : {F::Strum, F::Echo, F::Scale, F::Random}) {
+        chain.slots[0] = new_note_fx(kind);
+        const auto& info = note_fx_info(kind);
+        for (bool shift : {false, true})
+            for (unsigned k = 0; k < 3; ++k) {
+                const unsigned q = k + (shift ? 3 : 0);
+                const auto b = cards(shift)[k];
+                CHECK(b.bound() == bool(info.params[q].label));
+                if (!b.bound()) continue;
+                CHECK(b.kind == K::NoteFxValue && note_fx_binding_slot(b.id) == 0 && note_fx_binding_param(b.id) == q && note_fx_binding_kind(b.id) == kind);
+                CHECK(b.min == info.params[q].low && b.max == info.params[q].high && b.value == chain.slots[0].params[q]);
+                CHECK(erase_resets(b) && binding_scope(project, ui, b) == (UndoScope {UndoScope::Kind::NoteFx, 0, 0}));
+            }
+    }
+    const uint32_t random = cards(false)[0].key(0); // another effect in the slot, or the next slot: the pot meets it again
+    chain.slots[0] = new_note_fx(F::Strum);
+    CHECK(cards(false)[0].key(0) != random);
+
+    // Every kind's key is its own, the ones past 255 too; a track's and an id's as well.
+    for (unsigned a = 0; a <= unsigned(K::NoteFxValue); ++a) {
+        Binding one; one.kind = K(a); one.id = 5;
+        CHECK((one.key(3) & 0xf) == 3 && ((one.key(3) >> 24) | (one.key(3) >> 4 & 0xf) << 8) == a);
+    }
+    { Binding zoom; zoom.kind = K::RollZoom; CHECK(zoom.key(0) != Binding {}.key(0)); }
+
+    // Minus / Plus: the effects and the +, held at both ends; a full chain has no +.
+    chain.slots[1] = new_note_fx(F::Echo);
+    ui.note_fx_cursor[0] = 0;
+    auto step = [&](int way) { note_fx_step(project, ui, way); return int(ui.note_fx_cursor[0]); };
+    CHECK(step(-1) == 0 && step(1) == 1 && note_fx_hand(project, ui) == 1 && step(1) == 2 && note_fx_hand(project, ui) == -1 && step(1) == 2);
+    CHECK(step(-1) == 1 && cards(false)[0].value == chain.slots[1].params[0]);
+    CHECK(copy_here(project, ui, false, true) == CopyHere::Effect);
+    chain.slots[2] = new_note_fx(F::Scale); chain.slots[3] = new_note_fx(F::Random);
+    CHECK(step(1) == 2 && step(1) == 3 && step(1) == 3 && note_fx_hand(project, ui) == 3);
+
+    // A plug-in's slot has no values of Melodee's: its cards are the plug-in's own, once it is open (note_fx_picker()).
+    const auto kept = chain;
+    chain.slots[3] = new_note_fx(F::Plugin);
+    CHECK(note_fx_hand(project, ui) == 3 && none(cards(false)) && none(cards(true)));
+    chain = kept;
+
+    // The sheet: CHANGE, BYPASS, MOVE left and right, REMOVE. The picker: Built-in's four, then Plug-ins.
+    DeviceJobs jobs {};
+    CHECK(note_fx_jobs(project, ui, jobs) == 5 && jobs[0] == DeviceJob::Change && jobs[1] == DeviceJob::Bypass && jobs[4] == DeviceJob::Remove);
+    CHECK(note_fx_built_in(false) == 4 && note_fx_pick(0, false) == F::Strum && note_fx_pick(2, false) == F::Scale && note_fx_pick(3, false) == F::Random
+          && note_fx_picks(false) == 5);
+    // Push: the full page, the knobs still the effect's, Knob FX out of their way; the sheet and the picker cover it.
+    CHECK(!note_fx_full(project, ui));
+    ui.note_fx_panel = true;
+    CHECK(note_fx_full(project, ui) && cards(false)[0].kind == K::NoteFxValue);
+    project.knob_fx.on = true; project.knob_fx.kind = uint8_t(EffectKind::Echo);
+    CHECK(cards(false)[0].kind == K::NoteFxValue);
+    ui.note_fx_panel = false;
+    CHECK(cards(false)[0].kind == K::NoteFxValue && note_fx_pots(project, ui, pattern)); // on its strip too
+    ui.sheet_open = true; CHECK(none(cards(false)) && !note_fx_pots(project, ui, pattern)); ui.sheet_open = false;
+    ui.picker_open = true; CHECK(cards(false)[0].kind == K::KnobParam); ui.picker_open = false;
+    { // the plus, and an empty chain: Knob FX's
+        const auto four = chain;
+        chain.slots[3] = NoteFxSlot {}; CHECK(note_fx_hand(project, ui) == -1 && cards(false)[0].kind == K::KnobParam);
+        chain = NoteFxChain {}; CHECK(cards(false)[0].kind == K::KnobParam);
+        chain = four;
+    }
+    // A held key's cards are over it, with Knob FX on or off: 16 Levels, Seq, Pad Bank, a track copy's picking.
+    for (bool knob : {true, false}) {
+        project.knob_fx.on = knob;
+        auto other = [&](auto&& set) {
+            UiState held_ui = ui; set(held_ui);
+            CHECK(page_bindings(project, held_ui, pattern, false)[0].kind != K::NoteFxValue && !note_fx_pots(project, held_ui, pattern));
+        };
+        other([](UiState& u) { u.levels_held = true; });
+        other([](UiState& u) { u.seq_held = true; });
+        other([](UiState& u) { u.pad_bank = true; });
+        other([](UiState& u) { u.copying = UiState::Copying::Tracks; });
+        other([](UiState& u) { u.levels_sheet = levels_sheet_files; }); // no cards at all
+        UiState shifted = ui; shifted.shift = true; CHECK(note_fx_pots(project, shifted, pattern));
+    }
+    project.knob_fx.on = false;
+    ui.note_fx_panel = true; ui.sheet_open = true;
+    CHECK(!note_fx_full(project, ui) && note_fx_hand(project, ui) == 3 && none(cards(false)));
+    ui.sheet_open = false; ui.picker_open = true;
+    CHECK(!note_fx_full(project, ui) && note_fx_hand(project, ui) == -1 && none(cards(false)));
+
+    // What was over the page goes with it: another Stage page, the effect gone, the + gone.
+    auto open = [&](bool panel, bool sheet, bool picker, bool replaces = false) {
+        ui.note_fx_panel = panel; ui.sheet_open = sheet; ui.picker_open = picker; ui.picker_replaces = replaces;
+    };
+    auto shut = [&] { return !ui.note_fx_panel && !ui.sheet_open && !ui.picker_open; };
+    for (int what = 0; what < 4; ++what) {
+        open(what == 0, what == 1, what >= 2, what == 2);
+        if (what == 3) { chain.slots[3] = NoteFxSlot {}; }
+        keep_note_fx_view(project, ui);
+        CHECK(!shut()); // still there: as it was
+        stage_go(ui, EngineKind::Plugin, StageKind::Arp);
+        keep_note_fx_view(project, ui);
+        CHECK(shut());
+        stage_go(ui, EngineKind::Plugin, StageKind::NoteFx);
+        chain = kept;
+    }
+    open(true, false, false);
+    chain = NoteFxChain {};
+    keep_note_fx_view(project, ui);
+    CHECK(shut() && note_fx_hand(project, ui) == -1);
+    open(false, true, false); keep_note_fx_view(project, ui); CHECK(shut());
+    open(false, false, true, true); keep_note_fx_view(project, ui); CHECK(shut()); // CHANGE, its effect gone
+    chain = kept; ui.note_fx_cursor[0] = 3;
+    open(false, false, true); keep_note_fx_view(project, ui); CHECK(shut());       // ADD, no + any more
+    ui.page = PageId::Samples; ui.sheet_open = true; // another page's sheet is its own
+    keep_note_fx_view(project, ui);
+    CHECK(ui.sheet_open);
+    ui = UiState {};
+    ui.page = PageId::Stage; ui.sheet_open = true; // so is an app's without MIDI FX
+    app_profile().midi_fx = false;
+    keep_note_fx_view(project, ui);
+    app_profile() = AppProfile {};
+    CHECK(ui.sheet_open);
+    ui = UiState {};
+
+    { // A kit's: the same page without SCALE, PITCH, OCTAVE and RANGE, for the whole kit whatever pad was hit last.
+        CHECK(note_fx_built_in(true) == 3 && note_fx_picks(true) == 4);
+        CHECK(note_fx_pick(0, true) == F::Strum && note_fx_pick(1, true) == F::Echo && note_fx_pick(2, true) == F::Random);
+        for (F kind : {F::None, F::Strum, F::Echo, F::Scale, F::Random, F::Plugin})
+            for (unsigned q = 0; q < 6; ++q) {
+                const bool has = note_fx_info(kind).params[q].label, another_key = kind == F::Scale || (kind == F::Echo && q == 3) || (kind == F::Random && q >= 2);
+                CHECK(note_fx_has(kind, q, false) == has && note_fx_has(kind, q, true) == (has && !another_key));
+            }
+        ui.page = PageId::Stage; ui.track = 3;
+        auto& kit = project.tracks[3];
+        auto& fx = kit.note_fx;
+        CHECK(stage_go(ui, EngineKind::Sampler, StageKind::NoteFx) && note_fx_page_shown(project, ui) && note_fx_hand(project, ui) == -1);
+        auto names = [&](bool shift) {
+            std::string out;
+            for (const auto& b : cards(shift)) out += std::string(b.bound() ? note_fx_info(note_fx_binding_kind(b.id)).params[note_fx_binding_param(b.id)].label : "-") + " ";
+            return out;
+        };
+        const auto shown = [&](F kind, const char* plain, const char* shift) {
+            fx.slots[0] = new_note_fx(kind);
+            for (unsigned pad : {0u, 5u, 127u}) { // an empty pad too
+                kit.last_pad = uint8_t(pad);
+                CHECK(names(false) == plain && names(true) == shift);
+                CHECK(copy_here(project, ui, true, false) == CopyHere::Effect);
+            }
+            for (bool row : {false, true}) for (const auto& b : cards(row))
+                if (b.bound()) CHECK(erase_resets(b) && binding_scope(project, ui, b) == (UndoScope {UndoScope::Kind::NoteFx, 3, 0}));
+        };
+        shown(F::Strum, "TIME DIR TILT ", "- - - ");
+        shown(F::Echo, "TIME REPEATS DECAY ", "- GATE - ");
+        CHECK(cards(true)[1].value == fx.slots[0].params[4]);
+        shown(F::Random, "VELOCITY CHANCE - ", "- - - ");
+        CHECK(note_fx_pots(project, ui, pattern));
+        fx.slots[0] = new_note_fx(F::Scale); // left over: nothing of it to turn
+        CHECK(none(cards(false)) && none(cards(true)));
+        { // a plug-in's slot: its own cards, as on the other tracks
+            fx.slots[0] = new_note_fx(F::Plugin); fx.slots[0].params[0] = 5;
+            auto& panel = ui.plugin_panel;
+            panel.entry = 5; panel.status = PluginStatus::Ready; panel.rows = 1; panel.params[2].used = true;
+            CHECK(note_fx_entry(project, ui) == 5 && cards(false)[2].kind == K::PluginParam && note_fx_pots(project, ui, pattern));
+            panel.has_screen = true; ui.settings.plugin_skins = true;
+            CHECK(plugin_screen_place(project, ui).entry == 5 && plugin_screen_place(project, ui).area == 1);
+        }
+        fx = NoteFxChain {};
+        CHECK(note_fx_hand(project, ui) == -1 && copy_here(project, ui, true, false) == CopyHere::None);
+        stage_go(ui, EngineKind::Sampler, StageKind::Play); // the kit's other pages: their pads
+        CHECK(copy_here(project, ui, true, false) == CopyHere::Pads);
+        ui = UiState {};
+    }
+
+    { // Its LED: an effect that is on and does something. SCALE leaves a kit and the Drums layout as they are.
+        Track keys; keys.engine = EngineKind::Midi;
+        Track kit; kit.engine = EngineKind::Sampler;
+        Track drums = keys; use_drum_pads(drums);
+        for (Track* t : {&keys, &kit, &drums}) {
+            CHECK(!note_fx_lit(*t));
+            t->note_fx.slots[0] = new_note_fx(F::Scale);
+            CHECK(note_fx_lit(*t) == (t == &keys));
+            t->note_fx.slots[1] = new_note_fx(F::Echo);
+            CHECK(note_fx_lit(*t));
+            t->note_fx.slots[1].bypass = true;
+            CHECK(note_fx_lit(*t) == (t == &keys));
+        }
+        CHECK(note_fx_kit(EngineKind::Sampler) && !note_fx_kit(EngineKind::Keygroup) && !note_fx_kit(EngineKind::Plugin) && !note_fx_kit(EngineKind::Midi));
+    }
+
+    // Its LED beside the bar, as ARP's and CHORD's.
+    ControlsRow row;
+    row.page = PageId::Stage; row.keys = {"PRESETS", "MIDI FX", "FX"}; row.active = 1; row.toggles = 2;
+    CHECK(controls_breaks(row).empty());
+}
+
+// Plug-ins as MIDI FX: which ones the picker lists (plugin/note_fx_files.h), and a slot with one on Stage's page: its
+// cards, its sheet, its own screen and its pad lights.
+void note_fx_picker() {
+    using K = Binding::Kind;
+    auto file = [](const char* name, PluginFormat format, int8_t instrument, int8_t note_fx, int32_t id = 0) {
+        PluginFile f;
+        f.path = std::string("/card/Melodee/Plugins/") + (id ? "Pack.clap" : name);
+        f.name = name; f.format = format; f.instrument = instrument; f.note_fx = note_fx; f.id = id; f.plugins = id ? 2 : 1;
+        return f;
+    };
+    const std::string root = "/card/Melodee/Plugins";
+    std::vector<NoteFxMark> marks;
+    // A bundle with an instrument and a note effect: the note effect only, then ALL PLUG-INS.
+    std::vector<PluginFile> files {file("Synth", PluginFormat::Clap, 1, 0, 7), file("Arp", PluginFormat::Clap, 0, 1, 8), file("Plate.so", PluginFormat::Vst2, 0, 0)};
+    auto rows = note_fx_rows(files, marks, root);
+    CHECK(rows.size() == 2 && rows[0].name == "Arp" && rows[0].id == 8 && !rows[0].marked);
+    CHECK(rows.back().folder && rows.back().path == root && rows.back().name == "ALL PLUG-INS");
+    CHECK(note_fx_rows({}, marks, root).size() == 1); // alone in an empty folder
+    // One marked by hand is listed too, and is marked again after a restart: the file read back.
+    CHECK(mark_note_fx(marks, files[2], true) && !mark_note_fx(marks, files[2], true));
+    CHECK(mark_note_fx(marks, files[0], true));
+    rows = note_fx_rows(files, marks, root);
+    CHECK(rows.size() == 4 && rows[0].name == "Synth" && rows[0].marked && rows[2].name == "Plate.so" && rows[2].marked && rows[3].folder);
+    const std::string text = note_fx_marks_text(marks, "/card");
+    CHECK(text.find("/card") == std::string::npos); // from the card's top, wherever it is mounted
+    auto read = note_fx_marks_in(text, "/media/other");
+    CHECK(read.size() == 2 && read[0].path == "/media/other/Melodee/Plugins/Plate.so" && read[0].id == 0 && read[1].id == 7);
+    CHECK(note_fx_marks_in(text, "/card") == marks);
+    CHECK(mark_note_fx(marks, files[0], false) && !mark_note_fx(marks, files[0], false) && marks.size() == 1);
+    // No file, one with a path alone on its line, and what is no line of it.
+    CHECK(note_fx_marks_in("", "/card").empty());
+    read = note_fx_marks_in("Melodee/Plugins/Plate.so\r\n\n../out.so\n/abs.so\nMelodee/Plugins/B.clap\tnot a number\n", "/card");
+    CHECK(read.size() == 2 && read[0].path == files[2].path && read[0].id == 0 && read[1].id == 0);
+    { // a path its line cannot hold is left out, whole; a file there that cannot be read is not the same as none
+        auto odd = files[2]; odd.path = "/card/Melodee/Plugins/Pla\tte.so";
+        auto some = marks;
+        CHECK(!mark_note_fx(some, odd, true) && some == marks);
+        some.push_back({"/card/Melodee/Plugins/a\nb.so", 0});
+        CHECK(note_fx_marks_text(some, "/card") == note_fx_marks_text(marks, "/card"));
+        CHECK(card_line_path("/other/x.so", "/card").empty() && card_line_path(files[2].path, "/card") == "Melodee/Plugins/Plate.so");
+        const auto folder = std::filesystem::temp_directory_path() / "melodee-unreadable";
+        std::filesystem::create_directories(folder);
+        std::string got = "x";
+        CHECK(!read_card_text(folder.string(), got) && read_card_text((folder / "none").string(), got) && got.empty());
+        std::filesystem::remove_all(folder);
+    }
+    // The row a Push means is the one that was seen there, wherever it is now.
+    {
+        PluginRowsSeen seen; // filled so, not from a list: g++ 12 takes a size it knows for an access past the end
+        for (const auto& f : files) if (f.id != 7) seen.emplace_back(f.path, f.id); // Arp, Plate.so
+        const std::vector<PluginFile> now {files[0], files[1], files[2]};
+        CHECK(seen_row(now, seen, 0, true) == 1 && seen_row(now, seen, 1, true) == 2 && seen_row(now, seen, 2, true) == -1);
+        CHECK(seen_row({files[0]}, seen, 1, true) == -1 && seen_row(now, {}, 1, true) == -1); // gone; not seen yet
+        CHECK(seen_row(now, {}, 1, false) == 1 && seen_row(now, {}, 3, false) == -1);          // the other lists: by place
+    }
+    // Why one cannot be picked yet.
+    for (PluginFormat format : {PluginFormat::Vst3, PluginFormat::Lv2, PluginFormat::Vst2Arm32}) {
+        const auto f = file("x", format, 0, -1);
+        CHECK(!note_fx_why(f).empty() && note_fx_why(f).size() < 20);
+        auto marked = marks;
+        mark_note_fx(marked, f, true);
+        CHECK(note_fx_rows({f}, marked, root).size() == 1); // never in the list itself
+    }
+    CHECK(note_fx_why(files[1]).empty() && note_fx_why(files[2]).empty());
+    { auto broken = files[2]; broken.why = "Windows and Mac builds only"; CHECK(note_fx_why(broken) == broken.why); }
+    { PluginFile folder; folder.folder = true; CHECK(note_fx_why(folder).empty()); }
+
+    auto owned = std::make_unique<Project>();
+    auto& project = *owned;
+    auto held = std::make_unique<UiState>();
+    auto& ui = *held;
+    const Pattern pattern;
+    load_sound(project.tracks[0], EngineKind::Midi, 0);
+    ui.page = PageId::Stage;
+    CHECK(stage_go(ui, EngineKind::Midi, StageKind::NoteFx));
+    auto& chain = project.tracks[0].note_fx;
+    auto cards = [&](bool shift) { return page_bindings(project, ui, pattern, shift); };
+    auto& panel = ui.plugin_panel;
+    chain.slots[0] = new_note_fx(NoteFxKind::Plugin);
+    chain.slots[0].params[0] = 5;
+    CHECK(note_fx_entry(project, ui) == 5);
+    // Loading: no cards, and the pots are still the slot's. Open: its row of three, under Shift too; none under the sheet.
+    panel.entry = 5; panel.status = PluginStatus::Loading; panel.programs = 3;
+    CHECK(!cards(false)[0].bound() && note_fx_pots(project, ui, pattern));
+    panel.status = PluginStatus::Ready; panel.rows = 4; panel.row = 1;
+    panel.params[0].used = panel.params[1].used = true; panel.params[0].value = 300;
+    const auto own = cards(false);
+    CHECK(own[0].kind == K::PluginParam && own[0].id == plugin_binding(5, 3) && own[0].value == 300 && own[1].bound() && !own[2].bound());
+    CHECK(cards(true)[0].id == own[0].id && cards(true)[1].id == own[1].id && !cards(true)[2].bound() && note_fx_pots(project, ui, pattern));
+    ui.sheet_open = true; CHECK(!cards(false)[0].bound()); ui.sheet_open = false;
+    { UiState levels = ui; levels.levels_held = true; CHECK(page_bindings(project, levels, pattern, false)[0].kind != K::PluginParam && !note_fx_pots(project, levels, pattern)); }
+    // The sheet: PRESETS for one with presets, TRANSPORT for any plug-in.
+    DeviceJobs jobs {};
+    CHECK(note_fx_jobs(project, ui, jobs) == 7 && jobs[1] == DeviceJob::Presets && jobs[2] == DeviceJob::Bypass && jobs[3] == DeviceJob::Transport);
+    panel.programs = 0;
+    CHECK(note_fx_jobs(project, ui, jobs) == 6 && jobs[1] == DeviceJob::Bypass && jobs[2] == DeviceJob::Transport);
+    // Its own screen: the strip under the slots, all of it on its full page; not under the sheet, and not bypassed.
+    CHECK(plugin_screen_place(project, ui).entry == -1);
+    panel.has_screen = true;
+    CHECK(plugin_screen_place(project, ui).entry == 5 && plugin_screen_place(project, ui).area == 1);
+    ui.note_fx_panel = true;
+    CHECK(plugin_screen_place(project, ui).entry == 5 && plugin_screen_place(project, ui).area == 0);
+    ui.sheet_open = true; CHECK(plugin_screen_place(project, ui).entry == -1); ui.sheet_open = false;
+    chain.slots[0].bypass = true; CHECK(plugin_screen_place(project, ui).entry == -1); chain.slots[0].bypass = false;
+    panel.entry = 6; CHECK(plugin_screen_place(project, ui).entry == -1); panel.entry = 5;
+    // Plug-ins opened for a slot (plugin_place_there()): there while the track is in hand and its slot is used as it was.
+    {
+        UiState list = ui;
+        list.page = PageId::Plugins; list.plugin_target = UiState::PluginTarget::NoteFx; list.plugin_track = 0; list.plugin_slot = 0; list.plugin_adds = false;
+        CHECK(plugin_place_there(project, list));
+        list.plugin_adds = true; CHECK(!plugin_place_there(project, list));                      // the + it was opened on holds one now
+        list.plugin_slot = 1; CHECK(plugin_place_there(project, list));
+        list.plugin_adds = false; CHECK(!plugin_place_there(project, list)); list.plugin_adds = true; // what it would replace is gone
+        list.track = 1; load_sound(project.tracks[1], EngineKind::Midi, 0); CHECK(!plugin_place_there(project, list));
+        list.track = 0; project.tracks[0].engine = EngineKind::Sampler; CHECK(plugin_place_there(project, list)); // a kit has a chain, an audio track none
+        project.tracks[0].engine = EngineKind::Audio; CHECK(!plugin_place_there(project, list)); project.tracks[0].engine = EngineKind::Midi;
+        // An effect: a track's own chain goes with the track, another's does not.
+        list.plugin_target = UiState::PluginTarget::Effect; list.plugin_chain = 0; list.plugin_slot = 0;
+        CHECK(plugin_place_there(project, list));
+        list.track = 1; CHECK(!plugin_place_there(project, list));
+        list.plugin_chain = uint8_t(master_chain); CHECK(plugin_place_there(project, list));
+        list.plugin_adds = false; CHECK(!plugin_place_there(project, list));
+        list.plugin_target = UiState::PluginTarget::Instrument; CHECK(plugin_place_there(project, list));
+    }
+    // Its pad colours: on its full page only.
+    auto bank = std::make_unique<PatternBank>();
+    auto host = std::make_unique<EngineHost>();
+    TrackTaps taps;
+    std::array<pad_light::Look, 16> looks;
+    ui.plugin_pads[2] = 0x00FF00; ui.plugin_pads_on = true;
+    auto lit = [&] {
+        PadScene scene {ui, project, *bank, *host, taps, PadFacts {}, 1000, nullptr, 0};
+        pad_looks(scene, looks);
+        return looks[2].colour == 0x00FF00 && !looks[0].lit();
+    };
+    CHECK(lit());
+    ui.note_fx_panel = false; CHECK(!lit()); ui.note_fx_panel = true;
+    chain.slots[0] = new_note_fx(NoteFxKind::Echo); CHECK(!lit());
+    chain.slots[0] = new_note_fx(NoteFxKind::Plugin); chain.slots[0].params[0] = 5;
+    // An app without MIDI FX: none of it.
+    app_profile().midi_fx = false;
+    CHECK(!lit() && note_fx_entry(project, ui) == -1 && plugin_screen_place(project, ui).entry == -1);
+    app_profile() = AppProfile {};
+}
+
+// What opening a plug-in found, kept on the card (plugin/plugin_index.h).
+void plugin_index() {
+    PluginKnown pack;
+    pack.path = "/card/Melodee/Plugins/Pack.clap"; pack.name = "Synth"; pack.instrument = 1; pack.stamp = {1234, 987654321012345};
+    pack.classes = {{7, "Synth", 1, 0}, {-8, "Arp\tOne\n", 0, 1}};
+    PluginKnown stopped;
+    stopped.path = "/card/Melodee/Plugins/Bad.so"; stopped.instrument = stopped.note_fx = -1; stopped.stopped = true; stopped.stamp = {5, -6};
+    const std::string text = plugin_index_text({pack, stopped}, "/card");
+    CHECK(text.find("/card") == std::string::npos);
+    auto read = plugin_index_in(text, "/media/other");
+    CHECK(read.size() == 2 && read[0].path == "/media/other/Melodee/Plugins/Pack.clap" && read[0].stamp == pack.stamp && read[0].name == "Synth"
+          && read[0].instrument == 1 && read[0].note_fx == 0 && !read[0].stopped);
+    CHECK(read.size() == 2 && read[0].classes.size() == 2 && read[0].classes[1].id == -8 && read[0].classes[1].note_fx == 1 && read[0].classes[1].name == "Arp One ");
+    CHECK(read.size() == 2 && read[1].stopped && read[1].instrument == -1 && read[1].stamp == stopped.stamp && read[1].classes.empty());
+    // A path its line cannot hold, or one off the card: left out with its plug-ins.
+    auto odd = pack; odd.path = "/card/a\tb.clap";
+    auto off = pack; off.path = "/elsewhere/b.clap";
+    CHECK(plugin_index_in(plugin_index_text({odd, off, stopped}, "/card"), "/card").size() == 1);
+    // No file, another version, lines that are none of it. A file whose plug-in's line is bad is looked at again.
+    CHECK(plugin_index_in("", "/card").empty());
+    CHECK(plugin_index_in("plug-ins 99" + text.substr(text.find('\n')), "/card").empty());
+    const std::string head = text.substr(0, text.find('\n') + 1), line = "file\tM/x.so\t1\t2\t0\t1\t0\t0\tX\n";
+    CHECK(plugin_index_in(head + line, "/card").size() == 1);
+    CHECK(plugin_index_in(head + "junk\nfile\tM/y.so\tz\t2\t0\t1\t0\t0\tY\nfile\t../y.so\t1\t2\t0\t1\t0\t0\tY\nfile\tM/y.so\t1\n" + line, "/card").size() == 1);
+    CHECK(plugin_index_in(head + "has\t1\t0\t0\tnone\nfile\tM/x.so\t1\t2\t0\t1\t0\t1\tX\nhas\tq\t0\t0\tBad\n", "/card").empty());
+    read = plugin_index_in(head + line + "file\tM/cut", "/card");
+    CHECK(read.size() == 1 && read[0].name == "X");
+    // Cut anywhere: a file is there with all its plug-ins and whole names, or not at all.
+    const std::string two = plugin_index_text({stopped, pack}, "/card");
+    for (size_t n = 0; n < two.size(); ++n) {
+        read = plugin_index_in(std::string_view(two).substr(0, n), "/card");
+        CHECK(read.size() <= 1 && (read.empty() || read[0].stopped));
+    }
+    CHECK(plugin_index_in(two, "/card").size() == 2);
+}
+
+// MIDI FX jobs (shell/note_fx_jobs.h), as Context runs them: what each does to the chain, its undo step and what the
+// audio thread is told, and every place that looks for a track's plug-ins (plugin/plugin_users.h, plugin_sleep.h).
+void note_fx_jobs() {
+    using K = NoteFxKind;
+    auto owned = std::make_unique<Project>();
+    auto& project = *owned;
+    auto bank = std::make_unique<PatternBank>();
+    auto ui = std::make_unique<UiState>();
+    load_sound(project.tracks[2], EngineKind::Plugin, 0);
+    put(bank->at[2][0], 0, 60, 100);
+    put(bank->at[2][5], 4, 64, 90);
+    const auto clips = bank->at[2];
+    auto& chain = project.tracks[2].note_fx;
+
+    // What the audio thread makes of the commands (engine_host.cpp NoteFx): the chain as it has it.
+    NoteFxChain heard;
+    auto play = [&](const std::vector<Command>& list) {
+        for (const auto& c : list) {
+            CHECK(c.type == Command::Type::NoteFx && c.track == 2 && c.index < note_fx_slots);
+            auto& s = heard.slots[c.index];
+            if (c.pattern == note_fx_kind) {
+                s = new_note_fx(K(c.value & 0xff)); s.bypass = c.value & note_fx_off;
+                if (s.kind == K::Plugin) s.params[0] = int16_t(c.position);
+            }
+            else if (c.pattern == note_fx_bypass) s.bypass = c.value != 0;
+            else s.params[c.pattern] = c.value;
+        }
+    };
+    // As Context::change_note_fx() and apply_edit(): the step kept, the chain changed, sent, every cursor within its chain.
+    History edits;
+    auto go = [&](const NoteFxChain& next) {
+        const auto list = note_fx_commands(2, chain, next);
+        chain = next;
+        play(list);
+        keep_note_fx_cursors(*ui, project);
+        CHECK(same_note_fx(heard, chain) && ui->note_fx_cursor[2] <= note_fx_last(chain));
+        for (unsigned k = chain.count(); k < note_fx_slots; ++k) CHECK(!chain.slots[k].used()); // packed
+        return list;
+    };
+    auto job = [&](auto&& change) {
+        NoteFxChain next = chain;
+        const bool done = change(next);
+        if (!done) { CHECK(same_note_fx(next, chain)); return false; }
+        Edit e;
+        e.track = 2;
+        e.note_fx_before = std::make_unique<NoteFxChain>(chain);
+        e.note_fx_after = std::make_unique<NoteFxChain>(next);
+        go(next);
+        edits.push(std::move(e));
+        CHECK(history_kind(*edits.last()) == HistoryKind::Effects);
+        const NoteFxChain before = *edits.last()->note_fx_before; // undone and done again, each the same chain
+        go(*edits.undo()->note_fx_before);
+        CHECK(same_note_fx(chain, before));
+        go(*edits.redo()->note_fx_after);
+        CHECK(same_note_fx(chain, next));
+        return true;
+    };
+    auto kinds = [&] { std::vector<K> out; for (unsigned k = 0; k < chain.count(); ++k) out.push_back(chain.slots[k].kind); return out; };
+    auto insert = [&](unsigned at, K kind) { return job([&](NoteFxChain& c) { return insert_note_fx(c, at, new_note_fx(kind)); }); };
+    CHECK(note_fx_last(chain) == 0);
+    CHECK(insert(0, K::Strum) && insert(1, K::Scale) && insert(1, K::Echo)); // at the cursor: the rest one along
+    CHECK(kinds() == std::vector<K>({K::Strum, K::Echo, K::Scale}) && note_fx_last(chain) == 3);
+    CHECK(chain.slots[1].params == new_note_fx(K::Echo).params && !chain.slots[1].bypass);
+    CHECK(insert(9, K::Random) && kinds().back() == K::Random && note_fx_last(chain) == 3); // full: no + to stand on
+    CHECK(!insert(0, K::Echo) && !insert(4, K::Echo) && chain.count() == 4);
+    CHECK(!job([](NoteFxChain& c) { return insert_note_fx(c, 0, NoteFxSlot {}); }));
+    CHECK(job([](NoteFxChain& c) { c.slots[1].params[3] = 7; c.slots[1].bypass = true; return true; }));
+    CHECK(job([](NoteFxChain& c) { return swap_note_fx(c, 1, -1); }) && kinds()[0] == K::Echo && chain.slots[0].params[3] == 7 && chain.slots[0].bypass);
+    CHECK(!job([](NoteFxChain& c) { return swap_note_fx(c, 0, -1); }) && !job([](NoteFxChain& c) { return swap_note_fx(c, 3, 1); }));
+    ui->note_fx_cursor[2] = 3;
+    CHECK(job([](NoteFxChain& c) { return take_note_fx(c, 1); }) && kinds() == std::vector<K>({K::Echo, K::Scale, K::Random}));
+    CHECK(ui->note_fx_cursor[2] == 3); // on the +
+    CHECK(!job([](NoteFxChain& c) { return take_note_fx(c, 3); }));
+    CHECK(!job([](NoteFxChain& c) { return swap_note_fx(c, 2, 1); })); // not into the empty slot
+    CHECK(job([](NoteFxChain& c) { return insert_note_fx(c, 1, c.slots[0]); }) && chain.slots[1].params[3] == 7 && chain.slots[1].bypass); // a copy
+    while (chain.count()) CHECK(job([](NoteFxChain& c) { return take_note_fx(c, 0); }));
+    CHECK(ui->note_fx_cursor[2] == 0);
+    CHECK(bank->at[2] == clips); // none of it touched a clip
+
+    { // a turn, and a bypass, send that alone: the chain does not start again and no note ends
+        CHECK(insert(0, K::Echo) && insert(1, K::Scale));
+        NoteFxChain next = chain;
+        next.slots[0].params[1] = 5;
+        auto list = go(next);
+        CHECK(list.size() == 1 && list[0].pattern == 1 && list[0].index == 0 && list[0].value == 5);
+        next.slots[1].bypass = true;
+        list = go(next);
+        CHECK(list.size() == 1 && list[0].pattern == note_fx_bypass && list[0].index == 1 && list[0].value == 1);
+        CHECK(note_fx_commands(2, chain, chain).empty());
+        next = chain; // a plug-in comes with its entry, in the one command; another one in its place is a value
+        next.slots[2] = new_note_fx(K::Plugin);
+        next.slots[2].params[0] = 5;
+        list = go(next);
+        CHECK(std::count_if(list.begin(), list.end(), [](const Command& c) { return c.index == 2; }) == 1);
+        CHECK(std::any_of(list.begin(), list.end(), [](const Command& c) { return c.index == 2 && c.pattern == note_fx_kind && c.position == 5; }));
+        next.slots[2].params[0] = 6;
+        list = go(next);
+        CHECK(list.size() == 1 && list[0].pattern == 0 && list[0].index == 2 && list[0].value == 6);
+        next.slots[2] = {};
+        go(next);
+    }
+
+    { // a frozen track whose print holds SCALE in the project's key or scale: what a new one asks about, the first such
+        auto p = std::make_unique<Project>();
+        std::array<TrackFreeze, track_count> freeze {};
+        for (unsigned n : {3u, 5u}) { load_sound(p->tracks[n], EngineKind::Plugin, 0); p->tracks[n].note_fx.slots[1] = p->tracks[n].note_fx.slots[0] = new_note_fx(K::Scale); }
+        p->tracks[3].note_fx.slots[0] = p->tracks[5].note_fx.slots[0] = new_note_fx(K::Echo);
+        auto& s = p->tracks[3].note_fx.slots[1];
+        auto asked = [&](bool key) { return key ? frozen_in_key(*p, freeze, 5, p->scale) : frozen_in_key(*p, freeze, p->root, 1); }; // F, or Minor
+        s.params[0] = p->tracks[5].note_fx.slots[1].params[0] = 2; // Nearest
+        CHECK(asked(true) == -1 && asked(false) == -1);
+        freeze[5].state = FreezeState::Frozen;
+        CHECK(asked(true) == 5);
+        freeze[3].state = FreezeState::Deep;
+        CHECK(asked(true) == 3 && asked(false) == 3);
+        s.params[1] = 4; // its own key, the project's scale
+        CHECK(asked(true) == 5 && asked(false) == 3);
+        s.params[1] = 0; s.params[2] = 4;
+        CHECK(asked(true) == 3 && asked(false) == 5);
+        // Steps counts from the project's root and Convert reads its key and scale, with KEY and SCALE set too.
+        s.params[1] = 4;
+        CHECK(asked(true) == 5 && asked(false) == 5);
+        s.params[0] = 0;
+        CHECK(asked(true) == 3 && asked(false) == 5);
+        s.params[0] = 1;
+        CHECK(asked(true) == 3 && asked(false) == 3);
+        s.params[1] = s.params[2] = 0; // Convert from the project's to the project's changes nothing: the other track's is asked about
+        CHECK(asked(true) == 5 && asked(false) == 5);
+        s.params[3] = 2; // but MOVE does along another scale
+        CHECK(asked(true) == 3 && asked(false) == 3);
+        s.params[3] = 0; s.bypass = true;
+        CHECK(asked(true) == 5);
+        s.bypass = false;
+        use_drum_pads(p->tracks[3]); // the Drums layout: SCALE leaves its notes
+        CHECK(asked(true) == 5);
+        p->tracks[5].engine = EngineKind::Sampler; // a kit: SCALE does nothing in its chain
+        CHECK(asked(true) == -1);
+        // a print made later is in the project's key as it is then
+        auto clips2 = std::make_unique<PatternBank>();
+        p->root = 7; p->scale = 2;
+        print_project(*p, *clips2, 3, 0);
+        CHECK(p->root == 7 && p->scale == 2 && p->tracks[3].note_fx.slots[1].kind == K::Scale);
+    }
+
+    { // a new SCALE: Steps in a Chromatic project, else Convert, HOME at the octave of the track's pads
+        auto p = std::make_unique<Project>();
+        p->scale = chromatic_scale;
+        p->tracks[4].octave = 3;
+        CHECK((start_note_fx(K::Scale, *p, 4).params == std::array<int16_t, 6> {0, 0, 0, 0, 3, 0}) && start_note_fx(K::Scale, *p, 5).params[4] == 2);
+        p->scale = 1; p->tracks[4].octave = -1;
+        CHECK((start_note_fx(K::Scale, *p, 4).params == std::array<int16_t, 6> {1, 0, 0, 0, -1, 0}));
+        for (auto kind : {K::Strum, K::Echo, K::Random}) CHECK(start_note_fx(kind, *p, 4).params == new_note_fx(kind).params);
+        p->root = 0; p->tracks[4].transpose = 3;
+        CHECK(start_note_fx(K::Scale, *p, 4).params[3] == 0); // Convert
+        for (int transpose : {0, 3, 12, -12}) { // Steps: pads 1-8 up the scale from the root, wherever the transpose has them
+            p->scale = chromatic_scale; p->tracks[4].transpose = int8_t(transpose); p->tracks[4].octave = 2;
+            auto steps = start_note_fx(K::Scale, *p, 4);
+            CHECK(steps.params[0] == 0 && steps.params[3] == -transpose && steps.params[4] == 2);
+            steps.params[2] = 2;
+            std::vector<int> keys;
+            for (unsigned pad = 0; pad < 8; ++pad) keys.push_back(scale_key(steps, pad_note(*p, p->tracks[4], pad).key, p->root, p->scale));
+            CHECK((keys == std::vector<int> {36, 38, 39, 41, 43, 44, 46, 48}));
+        }
+        p->tracks[4].transpose = 0;
+        // Pad 1 plays the root then, and each pad the next note.
+        p->scale = chromatic_scale; p->root = 9; p->tracks[4].octave = 3;
+        auto slot = start_note_fx(K::Scale, *p, 4);
+        slot.params[2] = 2;
+        const int pad1 = pad_note(*p, p->tracks[4], 0).key;
+        CHECK(pad1 == 57 && scale_key(slot, pad1, p->root, p->scale) == 57 && scale_key(slot, pad_note(*p, p->tracks[4], 1).key, p->root, p->scale) == 59);
+        // The audio thread gets all five values.
+        NoteFxChain had, has;
+        has.slots[0] = slot; has.slots[0].params = {1, 8, 3, -5, 6, 0};
+        heard = had;
+        play(note_fx_commands(2, had, has));
+        CHECK(same_note_fx(heard, has));
+        heard = chain;
+    }
+
+    { // the undo scope: its name three words at most, and a frozen track's print holds the chain, Pre FX too
+        const UndoScope scope {UndoScope::Kind::NoteFx, 2, 0};
+        CHECK(scope_name(project, *ui, scope) == "T3 MIDI FX" && notice_words(scope_name(project, *ui, scope)) <= 3);
+        std::array<TrackFreeze, track_count> freeze {};
+        CHECK(!print_covers(freeze, scope));
+        freeze[2].state = FreezeState::Frozen; freeze[2].tap = PrintTap::PreFx;
+        CHECK(print_covers(freeze, scope));
+        CHECK(note_fx_name(project, chain.slots[0]) == "ECHO");
+    }
+
+    { // a clip without a print: a normal freeze plays it live, a deep one not at all, so a change to it asks there too
+        std::array<TrackFreeze, track_count> freeze {};
+        const UndoScope printed {UndoScope::Kind::Pattern, 2, 0}, not_printed {UndoScope::Kind::Pattern, 2, 5}, other_track {UndoScope::Kind::Pattern, 3, 5};
+        freeze[2].set(0, true);
+        CHECK(!print_covers(freeze, printed) && !print_covers(freeze, not_printed));
+        freeze[2].state = FreezeState::Frozen;
+        CHECK(print_covers(freeze, printed) && !print_covers(freeze, not_printed));
+        freeze[2].state = FreezeState::Deep;
+        CHECK(print_covers(freeze, printed) && print_covers(freeze, not_printed) && !print_covers(freeze, other_track));
+    }
+
+    { // load_sound() and note_fx_commands(): a track made a kit has no chain, the audio thread told; a kit's goes on
+        Track made = project.tracks[2];
+        CHECK(made.note_fx.count() && same_note_fx(heard, made.note_fx));
+        load_sound(made, EngineKind::Sampler, 0);
+        CHECK(!made.note_fx.count());
+        play(note_fx_commands(2, heard, made.note_fx));
+        CHECK(same_note_fx(heard, made.note_fx));
+        made.note_fx = chain;
+        load_sound(made, EngineKind::Sampler, 0);
+        CHECK(same_note_fx(made.note_fx, chain));
+        play(note_fx_commands(2, heard, chain));
+    }
+
+    { // a track's copy carries the chain (TrackState), a move its cursor too, and a cleared track has none
+        auto p = std::make_unique<Project>(project);
+        TrackState copy {p->tracks[2], bank->at[2]};
+        p->tracks[4] = copy.track;
+        CHECK(same_note_fx(p->tracks[4].note_fx, chain) && !TrackState {}.track.note_fx.count());
+        auto moved = std::make_unique<PatternBank>(*bank);
+        auto view = std::make_unique<UiState>();
+        view->note_fx_cursor[2] = 1;
+        swap_tracks(*p, *moved, 2, 6);
+        swap_track_views(*view, 2, 6);
+        CHECK(same_note_fx(p->tracks[6].note_fx, chain) && !p->tracks[2].note_fx.count());
+        CHECK(view->note_fx_cursor[6] == 1 && view->note_fx_cursor[2] == 0);
+        view->note_fx_cursor.fill(3);
+        keep_note_fx_cursors(*view, *p);
+        CHECK(view->note_fx_cursor[6] == 2 && view->note_fx_cursor[2] == 0); // two effects: the +; none: the first place
+    }
+
+    auto name = [](Project& p, unsigned e) { std::snprintf(p.plugins[e].path, plugin_path_length, "Plugins/%u", e); };
+    NoteFxSlot plugin = new_note_fx(K::Plugin);
+    { // one instance plays one place: the second user of an entry gets one of its own, and the rack clones its state
+        auto p = std::make_unique<Project>();
+        name(*p, 0); name(*p, 1);
+        load_sound(p->tracks[1], EngineKind::Plugin, 0);
+        p->tracks[1].plugin = 0;
+        plugin.params[0] = 1;
+        p->tracks[1].note_fx.slots[0] = new_note_fx(K::Echo);
+        p->tracks[1].note_fx.slots[1] = plugin;
+        p->tracks[3] = p->tracks[1]; // the track copied
+        struct Moved { PluginUse use; unsigned from, to; };
+        std::vector<Moved> seen;
+        auto split = [&] { seen.clear(); split_plugin_users(*p, [&](const PluginUse& use, unsigned from, unsigned to) { seen.push_back({use, from, to}); }); };
+        split();
+        CHECK(seen.size() == 2 && seen[0].use.kind == PluginUse::Kind::Instrument && seen[0].use.at == 3 && seen[0].from == 0);
+        CHECK(seen[1].use.kind == PluginUse::Kind::NoteFx && seen[1].use.at == 3 && seen[1].use.slot == 1 && seen[1].from == 1);
+        const unsigned own = unsigned(p->tracks[3].note_fx.slots[1].params[0]);
+        CHECK(own == seen[1].to && own != 1 && own != p->tracks[3].plugin && p->tracks[1].note_fx.slots[1].params[0] == 1);
+        CHECK(std::string(p->plugins[own].path) == "Plugins/1");
+        split();
+        CHECK(seen.empty());
+        p->tracks[1].note_fx.slots[2] = plugin; // the effect copied on its own track
+        p->buses[0].fx.slots[0] = {plugin_effect_kind, false, {1, 0, 0, 0, 0, 0}}; // and a bus's effect on it: that one keeps the entry
+        split();
+        CHECK(seen.size() == 2 && seen[0].use.slot == 1 && seen[1].use.slot == 2 && seen[0].to != seen[1].to && p->buses[0].fx.slots[0].params[0] == 1);
+        // none free: shared as it was
+        for (unsigned e = 0; e < max_plugins; ++e) name(*p, e);
+        for (unsigned n = 0, e = 0; n < track_count && e < max_plugins; ++n)
+            for (unsigned k = 0; k < note_fx_slots && e < max_plugins; ++k, ++e) { plugin.params[0] = int16_t(e); p->tracks[n].note_fx.slots[k] = plugin; }
+        CHECK(free_plugin_entry(*p) == -1);
+        p->tracks[track_count - 1].note_fx.slots[0] = plugin;
+        split();
+        for (const auto& m : seen) CHECK(m.use.kind != PluginUse::Kind::NoteFx);
+    }
+
+    { // freeze plan F2d: asleep with its deep-frozen track, but where the track's clip still goes out as MIDI
+        auto p = std::make_unique<Project>();
+        name(*p, 0); name(*p, 1);
+        auto& t = p->tracks[1];
+        load_sound(t, EngineKind::Plugin, 0);
+        t.plugin = 0;
+        plugin.params[0] = 1;
+        t.note_fx.slots[0] = new_note_fx(K::Scale);
+        t.note_fx.slots[1] = plugin;
+        const uint32_t deep = 1u << 1;
+        MidiConfig config;
+        config.pad_out = PadMidiOut::Never;
+        config.out_channel = 0;
+        CHECK(plugin_used_awake(*p, 1, 0) && !plugin_used_awake(*p, 1, deep, midi_senders(*p, config)));
+        config.pad_out = PadMidiOut::Always;
+        CHECK(!plugin_used_awake(*p, 1, deep, midi_senders(*p, config))); // no channel to go out on
+        t.midi_channel = 3;
+        CHECK(plugin_used_awake(*p, 1, deep, midi_senders(*p, config)) && !plugin_used_awake(*p, 0, deep, midi_senders(*p, config))); // its sound still sleeps
+        config.pad_out = PadMidiOut::Empty; // only notes with no sound of their own: none of a plug-in's
+        CHECK(!plugin_used_awake(*p, 1, deep, midi_senders(*p, config)));
+        config.pad_out = PadMidiOut::Never;
+        t.engine = EngineKind::Midi;
+        CHECK(plugin_used_awake(*p, 1, deep, midi_senders(*p, config)));
+        // its thaw waits for its sound, its effects' plug-ins and its MIDI FX's
+        t.engine = EngineKind::Plugin;
+        t.fx.slots[0] = {plugin_effect_kind, false, {4, 0, 0, 0, 0, 0}};
+        CHECK(track_plugins(*p, 1) == ((1u << 0) | (1u << 1) | (1u << 4)) && track_plugins(*p, 0) == 0);
+        t.engine = EngineKind::Midi;
+        CHECK(track_plugins(*p, 1) == ((1u << 1) | (1u << 4)));
+    }
+
+    { // A change to a chain that is bypassed whole ends no note, a clip's or one held by hand; nor does its undo or redo.
+        struct Off { int key; uint64_t frame; bool operator==(const Off& o) const { return key == o.key && frame == o.frame; } };
+        auto play = [&](const std::vector<NoteFxChain>& steps) { // each from the one before, 64 blocks apart
+            auto p = std::make_unique<Project>();
+            auto b = std::make_unique<PatternBank>();
+            load_sound(p->tracks[0], EngineKind::Midi, 0);
+            p->tempo = 1200;
+            p->tracks[0].note_fx = steps[0];
+            Event e;
+            e.key = 60; e.length = 1920;
+            b->at[0][0].events.push_back(e);
+            auto host = std::make_unique<EngineHost>();
+            host->load(*p, *b);
+            host->set_audio_format(44100, 384);
+            std::vector<int32_t> out(256);
+            std::vector<Off> offs;
+            auto run = [&](unsigned blocks) {
+                while (blocks--) {
+                    host->render(out.data(), 128, 1.0f);
+                    MidiOutEvent m;
+                    while (host->take_midi(m)) if (m.kind == MidiOutEvent::Kind::NoteOff) offs.push_back({m.a, m.frame});
+                }
+            };
+            host->send({Command::Type::Play});
+            host->send({Command::Type::NoteOn, 0, 0, 64, 100});
+            run(60);
+            for (size_t n = 1; n < steps.size(); ++n) {
+                for (const auto& c : note_fx_commands(0, steps[n - 1], steps[n])) CHECK(host->send(c));
+                run(64);
+            }
+            run(300);
+            host->send({Command::Type::NoteOff, 0, 0, 64, 0});
+            run(8);
+            return offs;
+        };
+        auto fx = [](K kind, bool bypass) { auto s = new_note_fx(kind); s.bypass = bypass; return s; };
+        NoteFxChain two;
+        two.slots[0] = fx(K::Echo, true); two.slots[1] = fx(K::Scale, true);
+        NoteFxChain removed = two, moved = two, copied = two;
+        CHECK(take_note_fx(removed, 0) && swap_note_fx(moved, 0, 1) && insert_note_fx(copied, 1, two.slots[0]));
+        for (const auto& next : {removed, moved, copied}) { // made, undone, done again
+            const auto still = play({two, two, two, two}), changed = play({two, next, two, next});
+            CHECK(still.size() == 2 && still[0].key == 60 && still[0].frame > 60 * 128 + 4 * 64 * 128 && still[1].key == 64);
+            CHECK(changed == still);
+        }
+        // Bypassing the last effect that is on does end them.
+        NoteFxChain on = two, off = two;
+        on.slots[0].bypass = false;
+        const auto ended = play({on, off});
+        CHECK(ended.size() == 2 && ended[0].frame < 64 * 128 && ended[1].frame < 64 * 128);
+    }
+    { // Between any two chains, on the way there: never active where neither end is, never inactive where both are.
+        std::vector<NoteFxChain> all;
+        const std::array<NoteFxSlot, 4> kinds_of {new_note_fx(K::Echo), new_note_fx(K::Scale), [] { auto s = new_note_fx(K::Echo); s.bypass = true; return s; }(),
+                                                  [] { auto s = new_note_fx(K::Scale); s.bypass = true; return s; }()};
+        for (unsigned n = 0, count = 1; n <= note_fx_slots; ++n, count *= 4)
+            for (unsigned way = 0; way < count; ++way) {
+                NoteFxChain c;
+                for (unsigned k = 0, rest = way; k < n; ++k, rest /= 4) c.slots[k] = kinds_of[rest % 4];
+                all.push_back(c);
+            }
+        for (const auto& was : all) for (const auto& next : all) {
+            heard = was;
+            unsigned turns = 0;
+            for (const auto& c : note_fx_commands(2, was, next)) { const bool before = heard.active(); play({c}); turns += heard.active() != before; }
+            CHECK(same_note_fx(heard, next) && turns == unsigned(was.active() != next.active()));
+        }
+        heard = chain;
+    }
+
+    { // SCALE on Project follows a live key change: the key, the scale and the Drums layout, as Context::note_key_tick() sends them
+        auto p = std::make_unique<Project>();
+        auto clips2 = std::make_unique<PatternBank>();
+        load_sound(p->tracks[0], EngineKind::Midi, 0);
+        p->tracks[0].note_fx.slots[0] = new_note_fx(K::Scale);
+        p->tracks[0].note_fx.slots[0].params[0] = 2; // Nearest
+        p->root = 0; p->scale = 0;
+        auto host = std::make_unique<EngineHost>();
+        host->load(*p, *clips2);
+        std::vector<int32_t> out(EngineHost::block * 2);
+        auto note = [&](int key) { // what goes out for it
+            int got = -1;
+            MidiOutEvent m;
+            while (host->take_midi(m)) {}
+            host->send({Command::Type::NoteOn, 0, 0, uint16_t(key), 100});
+            for (unsigned n = 0; n < 4; ++n) host->render(out.data(), EngineHost::block, 1.0f);
+            host->send({Command::Type::NoteOff, 0, 0, uint16_t(key), 0});
+            for (unsigned n = 0; n < 4; ++n) host->render(out.data(), EngineHost::block, 1.0f);
+            while (host->take_midi(m)) if (m.kind == MidiOutEvent::Kind::NoteOn && got < 0) got = m.a;
+            return got;
+        };
+        CHECK(note(60) == 60);
+        p->root = 2; // D major: C is not in it
+        CHECK(host->send(note_key_command(*p)) && note(60) == 59);
+        p->root = 0;
+        CHECK(host->send(note_key_command(*p)) && note(60) == 60 && note(61) == 60);
+        p->tracks[0].note_fx.slots[0].params = {1, 1, 2, 0, 2, 0}; // Convert to C minor: from the project's key and scale as they change
+        host->load(*p, *clips2);
+        CHECK(note(64) == 63);
+        p->root = 4; p->scale = 1; // E minor
+        CHECK(host->send(note_key_command(*p)) && note(64) == 60 && note(67) == 63);
+        p->root = 0; p->scale = 0;
+        load_sound(p->tracks[0], EngineKind::Plugin, 0);
+        CHECK(note_key_command(*p).position == 0);
+        use_drum_pads(p->tracks[0]);
+        CHECK(note_key_command(*p).position == 1 && note_key_command(*p).index == 0 && note_key_command(*p).value == 0);
+    }
+}
+
+// Plug-ins in MIDI FX slots, as far as no plug-in is needed: what one sent in a block (plugin/note_output.h), what the
+// rack opens one for (plugin/plugin_sleep.h), and a project whose plug-in is not on the card.
+void note_fx_plugins() {
+    auto same = [](const RunnerNote& a, const RunnerNote& b) { return a.at == b.at && a.status == b.status && a.data1 == b.data1 && a.data2 == b.data2; };
+    { // as sent, in the order sent
+        NoteOutput out;
+        CHECK(out.size() == 0 && out.begin() == out.end());
+        CHECK(out.midi(5, 128, 0x93, 60, 100) && out.midi(3, 128, 0x83, 61, 64) && out.midi(127, 128, 0x9f, 62, 0) && out.midi(0, 128, 0xa1, 60, 33));
+        CHECK(out.size() == 4);
+        CHECK(same(out.begin()[0], {5, 0x90, 60, 100}) && same(out.begin()[1], {3, 0x80, 61, 64}));
+        CHECK(same(out.begin()[2], {127, 0x80, 62, 0}) && same(out.begin()[3], {0, 0xa0, 60, 33})); // a start without velocity is an end
+        for (int status : {0x00, 0x7f, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0xf8}) CHECK(!out.midi(0, 128, uint8_t(status), 60, 100)); // not a note's
+        CHECK(!out.midi(0, 128, 0x90, 200, 100) && !out.midi(0, 0, 0x90, 60, 100) && out.size() == 4);
+        out.clear();
+        CHECK(out.midi(-1, 100, 0x90, 60, 200) && out.midi(100, 100, 0x80, 60, 0) && out.midi(int64_t(1) << 40, 100, 0x80, 61, 0));
+        CHECK(out.size() == 3 && same(out.begin()[0], {0, 0x90, 60, 127}) && same(out.begin()[1], {99, 0x80, 60, 0}) && out.begin()[2].at == 99);
+    }
+    { // full: an off takes the last on's place, then the last pressure's
+        NoteOutput out;
+        for (unsigned n = 0; n < NoteOutput::room; ++n) CHECK(out.push({0, uint8_t(n == 100 || n == 400 ? 0xa0 : n % 2 ? 0x80 : 0x90), uint8_t(n % 128), 1}));
+        CHECK(out.size() == NoteOutput::room && !out.push({1, 0x90, 1, 1}) && !out.push({1, 0xa0, 1, 1}));
+        CHECK(out.push({1, 0x80, 1, 0}) && same(out.begin()[510], {1, 0x80, 1, 0}) && same(out.begin()[508], {0, 0x90, 508 % 128, 1}));
+        CHECK(out.push({2, 0x80, 2, 0}) && same(out.begin()[508], {2, 0x80, 2, 0}));
+        for (unsigned n = 0; n < 252; ++n) CHECK(out.push({3, 0x80, 3, 0}));
+        CHECK(same(out.begin()[0], {3, 0x80, 3, 0}) && out.begin()[400].status == 0xa0); // the ons are gone
+        CHECK(out.push({4, 0x80, 4, 0}) && same(out.begin()[400], {4, 0x80, 4, 0}) && out.begin()[100].status == 0xa0);
+        CHECK(out.push({5, 0x80, 5, 0}) && same(out.begin()[100], {5, 0x80, 5, 0}));
+        CHECK(!out.push({6, 0x80, 6, 0}) && out.size() == NoteOutput::room); // all offs
+        for (const auto& note : out) CHECK(note.status == 0x80);
+        out.clear();
+        CHECK(out.size() == 0 && out.push({0, 0x90, 1, 1}) && out.size() == 1);
+    }
+
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    std::snprintf(project->plugins[3].path, sizeof(project->plugins[3].path), "%s", "Melodee/Plugins/Not here.clap");
+    std::snprintf(project->plugins[3].name, sizeof(project->plugins[3].name), "%s", "Not here");
+    project->plugins[3].id = 77;
+    auto& track = project->tracks[2];
+    load_sound(track, EngineKind::Midi, 0);
+    track.note_fx.slots[0] = new_note_fx(NoteFxKind::Scale);
+    track.note_fx.slots[1] = new_note_fx(NoteFxKind::Plugin);
+    track.note_fx.slots[1].params[0] = 3;
+    put(bank->at[2][0], 0, 60, 100);
+
+    { // what an entry is opened for: notes only in a MIDI FX slot; its plug-in opened again, as it is, when that changes
+        CHECK(plugin_plays_notes(*project, 3) && !plugin_plays_notes(*project, 0) && !plugin_plays_notes(*project, 4));
+        auto p = std::make_unique<Project>(*project);
+        p->buses[0].fx.slots[0] = {plugin_effect_kind, false, {3, 0, 0, 0, 0, 0}};
+        CHECK(!plugin_plays_notes(*p, 3)); // shared: an effect's
+        *p = *project;
+        load_sound(p->tracks[5], EngineKind::Plugin, 0);
+        p->tracks[5].plugin = 3;
+        CHECK(!plugin_plays_notes(*p, 3)); // and an instrument's
+        PluginPlan plan;
+        CHECK(plan_plugin(plan, "Arp.clap", 0, false, 48000, false, true) == PluginStep::Load && plan.note_fx);
+        CHECK(plan_plugin(plan, "Arp.clap", 0, false, 48000, false, false) == PluginStep::Keep); // once it is open
+        plan.status = PluginStatus::Ready;
+        CHECK(plan_plugin(plan, "Arp.clap", 0, false, 48000, true, true) == PluginStep::Keep);
+        CHECK(plan_plugin(plan, "Arp.clap", 0, false, 48000, true, false) == PluginStep::Rerate && !plan.note_fx);
+        plan.status = PluginStatus::Ready;
+        CHECK(plan_plugin(plan, "Arp.clap", 0, false, 48000, true, false) == PluginStep::Keep);
+    }
+
+    // Not on the card: the slot, the entry and its state come back as they were, and the file is the same one again.
+    PluginStates states;
+    for (unsigned n = 0; n < 5000; ++n) states[3].push_back(uint8_t(n * 7 + n / 256));
+    const auto bytes = save_project(*project, *bank, &states);
+    auto back = std::make_unique<Project>();
+    auto back_bank = std::make_unique<PatternBank>();
+    PluginStates read;
+    CHECK(load_project(bytes, *back, *back_bank, nullptr, &read).empty());
+    CHECK(same_note_fx(back->tracks[2].note_fx, track.note_fx) && std::string(back->plugins[3].path) == project->plugins[3].path && back->plugins[3].id == 77);
+    CHECK(read == states && plugin_used_by(*back, 3));
+    // The rack's bookkeeping with it: what it opens with stays when it will not open (PluginRack::states() gives it).
+    PluginPlan plan;
+    plan.state = read[3]; plan.reload = true;
+    CHECK(plan_plugin(plan, back->plugins[3].path, back->plugins[3].id, false, 48000, false, true) == PluginStep::Load);
+    plan.status = PluginStatus::Failed;
+    for (unsigned n = 0; n < 3; ++n) CHECK(plan_plugin(plan, back->plugins[3].path, back->plugins[3].id, false, 48000, false, true) == PluginStep::Keep);
+    read[3] = plan.state;
+    CHECK(save_project(*back, *back_bank, &read) == bytes);
+
+    // And the track plays its clip and its pads as if the slot were empty.
+    auto played = [&](const Project& p) {
+        auto host = std::make_unique<EngineHost>();
+        host->load(p, *back_bank);
+        std::vector<int32_t> out(EngineHost::block * 2);
+        std::vector<std::array<int, 3>> sent;
+        auto run = [&](unsigned blocks) {
+            for (unsigned n = 0; n < blocks; ++n) {
+                host->render(out.data(), EngineHost::block, 1.0f);
+                MidiOutEvent m;
+                while (host->take_midi(m))
+                    if (m.kind == MidiOutEvent::Kind::NoteOn || m.kind == MidiOutEvent::Kind::NoteOff) sent.push_back({int(n), m.kind == MidiOutEvent::Kind::NoteOn, m.a});
+            }
+        };
+        host->send({Command::Type::NoteOn, 2, 0, 64, 100});
+        run(4);
+        host->send({Command::Type::NoteOff, 2, 0, 64, 0});
+        run(4);
+        host->send({Command::Type::Play});
+        run(200);
+        return sent;
+    };
+    auto without = std::make_unique<Project>(*back);
+    without->tracks[2].note_fx.slots[1] = {};
+    const auto notes = played(*back);
+    CHECK(notes.size() >= 4 && notes == played(*without));
+}
+
 // Freeze plan F2d: a deep freeze in the file and in the plug-in rack's bookkeeping (plugin/plugin_sleep.h). FRZN
 // keeps Deep; the plug-in states go and come back byte for byte. A project opened with a deep-frozen track never
 // loads that track's plug-ins (its own and its chain's), keeps their state as the file had it, and loads them with
 // it when the track thaws; one let go while loaded loads again with the state it had then. A plug-in a bus also uses
 // stays.
+// A plug-in on that plays notes of its own (shell/chain_notes.h): the clips a freeze prints and the pads of a song's stems.
+void chain_notes() {
+    auto p = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    constexpr unsigned t = 4;
+    auto& track = p->tracks[t];
+    auto clips = [&] {
+        const ClipSet set = clips_to_print(*p, *bank, t);
+        std::vector<unsigned> out;
+        for (unsigned n = 0; n < pattern_count; ++n) if (has_clip(set, n)) out.push_back(n);
+        return out;
+    };
+    using List = std::vector<unsigned>;
+    put(bank->at[t][70], 0, 60, 100);
+    track.pattern = 3;                                     // the one it is on
+    track.chain[0] = 70; track.chain[1] = 9; track.chain[2] = 11; track.chain_count = 2;
+    track.in_scene[0] = 21; track.in_scene[1] = scene_off; // a scene's
+    p->tracks[t + 1].in_scene[5] = 90;                     // another track's
+    Clip clip;
+    clip.track = t; clip.pattern = 100;
+    CHECK(p->song.place(clip));
+    clip.bar = 1; clip.pattern = 101; clip.muted = true;   // not heard
+    CHECK(p->song.place(clip));
+    clip.track = t + 1; clip.pattern = 102; clip.muted = false;
+    CHECK(p->song.place(clip));
+    for (auto engine : {EngineKind::Sampler, EngineKind::Plugin, EngineKind::Keygroup}) {
+        track.note_fx = NoteFxChain {};
+        load_sound(track, engine, 0);
+        CHECK(clips() == List {70});
+        track.note_fx.slots[0] = new_note_fx(NoteFxKind::Echo);
+        CHECK(clips() == List {70}); // plays what is played into it
+        track.note_fx.slots[1] = new_note_fx(NoteFxKind::Plugin);
+        CHECK((clips() == List {3, 9, 20, 70, 100}));
+        track.note_fx.slots[1].bypass = true;
+        CHECK(clips() == List {70});
+        track.note_fx.slots[1].bypass = false;
+    }
+
+    // A deep freeze plays nothing live: what it has no print of and plays now is printed too. One printed stays.
+    TrackFreeze f;
+    f.state = FreezeState::Deep;
+    for (unsigned n : {3u, 9u, 20u, 70u, 100u}) f.set(n, true);
+    CHECK(clips_to_add(*p, *bank, t, f, {}) == ClipSet {});
+    track.pattern = 8;
+    CHECK((clips_to_add(*p, *bank, t, f, {}) == ClipSet {uint64_t(1) << 8, 0}));
+    p->song.clips[1].muted = false; // the one of bar 1
+    CHECK((clips_to_add(*p, *bank, t, f, {}) == ClipSet {uint64_t(1) << 8, uint64_t(1) << (101 - 64)}));
+    put(bank->at[t][8], 0, 60, 100);  // notes put into a clip are the edit's to ask about
+    CHECK((clips_to_add(*p, *bank, t, f, {}) == ClipSet {0, uint64_t(1) << (101 - 64)}));
+    f.state = FreezeState::Frozen;    // plays it live
+    CHECK(clips_to_add(*p, *bank, t, f, {}) == ClipSet {});
+    f.state = FreezeState::Deep;
+    track.note_fx.slots[1].bypass = true;
+    CHECK(clips_to_add(*p, *bank, t, f, {}) == ClipSet {});
+    track.note_fx.slots[1].bypass = false;
+
+    {   // Another track's content put on a frozen one (a copy, an undo): a deep freeze holds its clips, not the last ones.
+        TrackFreeze deep, normal;
+        deep.state = FreezeState::Deep; normal.state = FreezeState::Frozen;
+        for (auto* each : {&deep, &normal}) each->set(50, true);
+        freeze_takes(deep, *p, *bank, t);
+        freeze_takes(normal, *p, *bank, t);
+        CHECK(deep.state == FreezeState::Deep && deep.patterns == clips_to_print(*p, *bank, t) && !deep.plays(50) && deep.plays(70));
+        CHECK(normal.plays(50) && !normal.plays(70)); // the others play live
+        Track other;
+        CHECK(!can_freeze(other));
+        load_sound(other, EngineKind::Midi, 0);
+        CHECK(!can_freeze(other));
+        load_sound(other, EngineKind::Plugin, 0);
+        CHECK(can_freeze(other));
+        load_sound(other, EngineKind::Sampler, 0);
+        other.pads[3].sample = 0;
+        CHECK(can_freeze(other));
+        other.pads[3].out = 1; // sent to a submix
+        CHECK(!can_freeze(other));
+    }
+
+    {   // They stay apart from the freeze until they are printed. Clips 9 and 101 are new, 3 and 70 were printed before.
+        auto bits = [](List clips) { ClipSet set {}; for (unsigned n : clips) set[n / 64] |= uint64_t(1) << (n % 64); return set; };
+        using Job = std::vector<uint8_t>;
+        TrackFreeze old;
+        old.state = FreezeState::Deep;
+        for (unsigned n : {3u, 8u, 20u, 70u, 100u}) old.set(n, true);
+        const TrackFreeze was = old;
+        AddedPrints more;
+        more.adding = clips_to_add(*p, *bank, t, old, more);
+        CHECK(more.adding == bits({9, 101}) && old == was);
+        CHECK(clips_to_add(*p, *bank, t, old, more) == ClipSet {}); // asked for once
+        Job job = clips_in_job(*p, *bank, t, old, more.adding);
+        CHECK((job == Job {3, 8, 20, 70, 100, 9, 101})); // the freeze's own first
+        // 101 fails: the pack holds the rest, 9 is in the freeze from then on and 101 is not asked for again.
+        const ClipSet added = more.adding;
+        CHECK(clips_in_pack(job, added, bits({3, 8, 9, 20, 70, 100})) && (job == Job {3, 8, 20, 70, 100, 9}));
+        CHECK(prints_landed(old, more, added, bits({3, 8, 9, 20, 70, 100})));
+        TrackFreeze with = was;
+        with.set(9, true);
+        CHECK(old == with && more.adding == ClipSet {} && more.failed == bits({101}));
+        CHECK(clips_to_add(*p, *bank, t, old, more) == ClipSet {});
+        // Both fail: the old prints make a pack all the same; the freeze stays as it was, and nothing has changed.
+        old = was; more = {};
+        job = clips_in_job(*p, *bank, t, old, added);
+        CHECK(clips_in_pack(job, added, was.patterns) && (job == Job {3, 8, 20, 70, 100}));
+        CHECK(!prints_landed(old, more, added, was.patterns) && old == was && more.failed == added);
+        // No pack came at all: the same.
+        old = was; more = {}; more.adding = added;
+        CHECK(!prints_landed(old, more, added, {}) && old == was && more.failed == added && more.adding == ClipSet {});
+        // The track printed again with a failed try behind it: the old prints alone.
+        CHECK((clips_in_job(*p, *bank, t, old, more.adding) == Job {3, 8, 20, 70, 100}));
+        // One of the freeze's own that fails leaves no pack, as ever.
+        job = {3, 8, 9};
+        CHECK(!clips_in_pack(job, added, bits({3, 9})));
+        // A pack of the old prints alone, landing while the new ones print, says nothing of those.
+        more = {}; more.adding = added;
+        CHECK(!prints_landed(old, more, {}, was.patterns) && old == was && more.adding == added && more.failed == ClipSet {});
+        // A job that plays nothing never leaves its track waiting for it. Track 4 of the tracks waiting, 1 waits already.
+        for (bool own : {true, false}) { // the freeze's own job; one with new clips
+            const ClipSet had = own ? ClipSet {} : added;
+            auto end = [&](PrintEnd how) {
+                more = {}; more.adding = had; more.failed = bits({60});
+                uint32_t waiting = 1u << 1;
+                print_lost(how, more, waiting, 4, had);
+                CHECK((waiting & ~(1u << 4)) == 1u << 1);
+                return (waiting >> 4) & 1;
+            };
+            CHECK(print_end(true, false, true) == PrintEnd::Renamed && print_end(true, false, false) == PrintEnd::Renamed); // Save As, a rename
+            CHECK(end(PrintEnd::Renamed) == own && more.adding == ClipSet {} && more.failed == bits({60}));
+            CHECK(clips_to_add(*p, *bank, t, old, more) == added); // the next tick asks again
+            CHECK(print_end(false, false, true) == PrintEnd::Replaced && print_end(false, true, true) == PrintEnd::Replaced); // another project opened; frozen again
+            CHECK(!end(PrintEnd::Replaced) && more.adding == had && more.failed == bits({60})); // the sets are the later ask's
+            CHECK(end(PrintEnd::NotSent) == own && more.adding == ClipSet {} && more.failed == bits({60})); // a full queue
+            CHECK(print_end(true, true, false) == PrintEnd::Failed && print_end(true, true, true) == PrintEnd::Ready);
+            CHECK(!end(PrintEnd::Failed) && more.adding == ClipSet {} && more.failed == (own ? bits({60}) : bits({9, 60, 101})));
+        }
+        // Of the tracks waiting, one with a freeze's own prints to check goes before one with new clips, which plays meanwhile.
+        auto tracks = std::make_unique<std::array<AddedPrints, track_count>>();
+        auto next = [&](List waiting) { uint32_t w = 0; for (unsigned n : waiting) w |= 1u << n; return next_to_print(w, *tracks); };
+        CHECK(next({}) == -1 && next({2, 5}) == 2);
+        (*tracks)[1].adding = added;
+        CHECK(next({1, 2}) == 2 && next({1}) == 1 && next({1, 15}) == 15);
+        (*tracks)[2].adding = added;
+        CHECK(next({1, 2}) == 1 && next({2}) == 2 && next({1, 2, 5}) == 5 && next({}) == -1);
+        (*tracks)[2] = {}; // frozen anew by hand
+        (*tracks)[5].failed = added;
+        CHECK(next({1, 2}) == 2 && next({1, 5}) == 5);
+        // The project opened again or a new freeze (AddedPrints {}): asked for again.
+        CHECK(clips_to_add(*p, *bank, t, old, {}) == added);
+    }
+    track.note_fx.slots[1].bypass = true;
+
+    // Heard: a kit's clip without notes, under a plug-in that plays A01, its track asleep in a deep freeze.
+    struct Plays final : PluginRunner {
+        unsigned calls = 0;
+        void midi(uint8_t, uint8_t, uint8_t) override {}
+        void silence() override {}
+        void render(float*, float*, unsigned) override {}
+        int render_notes(const RunnerNote*, unsigned, RunnerNote* out, unsigned, unsigned) override {
+            const unsigned at = calls++ % 64; // on for 32 of its calls in 64
+            if (at % 32) return 0;
+            out[0] = {0, uint8_t(at ? 0x80 : 0x90), uint8_t(sampler_first_note), 100};
+            return 1;
+        }
+    };
+    const SampleData tone = tone_sample();
+    for (bool own : {true, false}) {
+        auto frozen = std::make_unique<Project>();
+        auto empty = std::make_unique<PatternBank>();
+        auto& drums = frozen->tracks[0];
+        load_sound(drums, EngineKind::Sampler, 0);
+        std::snprintf(frozen->samples.edit(0).path, sizeof(SampleRef::path), "/media/card/Samples/Tone.wav");
+        frozen->samples.edit(0).frames = 44100;
+        drums.pads[0].sample = 0;
+        if (own) drums.note_fx.slots[0] = new_note_fx(NoteFxKind::Plugin);
+        const ClipSet set = clips_to_print(*frozen, *empty, 0);
+        CHECK((set == ClipSet {uint64_t(own), 0})); // without the plug-in there is nothing to freeze
+        Plays live, printing;
+        auto host = std::make_unique<EngineHost>();
+        host->load(*frozen, *empty);
+        CHECK(host->offer_sample(0, &tone) && host->offer_plugin(0, &live));
+        auto* pack = new FreezePack;
+        pack->deep = true;
+        if (has_clip(set, 0)) {
+            auto one = std::make_unique<Project>(*frozen);
+            auto bank1 = std::make_unique<PatternBank>(*empty);
+            print_project(*one, *bank1, 0, 0);
+            auto printer = std::make_unique<EngineHost>(EngineHost::Lean {2});
+            printer->load(*one, *bank1);
+            CHECK(printer->offer_sample(0, &tone) && printer->offer_plugin(0, &printing));
+            const auto made = render_print(*printer, 0, played_pattern(bank1->at[0][0], speed_normal).length, PrintTap::PostFx, PrintTail::Loop);
+            CHECK(made.error.empty());
+            std::vector<float> frames;
+            for (size_t n = 0; n < made.left.size(); ++n) { frames.push_back(made.left[n]); frames.push_back(made.right[n]); }
+            auto whole = std::make_unique<PrintClip>();
+            whole->hold_whole(std::move(frames), 44100, uint32_t(made.pass), PrintTail::Loop);
+            pack->owned.push_back(std::move(whole));
+            pack->clips[0] = pack->owned.back().get();
+        }
+        Command freeze {Command::Type::Freeze, 0};
+        freeze.freeze = pack;
+        CHECK(host->send(freeze) && host->send({Command::Type::Play}));
+        std::vector<int32_t> out(2 * EngineHost::block);
+        double peak = 0;
+        for (unsigned n = 0; n < 44100 / EngineHost::block; ++n) {
+            host->render(out.data(), EngineHost::block, 1);
+            for (auto v : out) peak = std::max(peak, std::fabs(double(v)) / 2147483648.0);
+        }
+        CHECK((peak > 0.05) == own && (own || peak < 1e-5));
+    }
+
+    // The song's pads: its clips', those an own plug-in can play (A01 to F12), and the pads either links to.
+    auto song = std::make_unique<Project>();
+    auto& kit = song->tracks[t];
+    load_sound(kit, EngineKind::Sampler, 0);
+    for (unsigned n : {2u, 5u, 7u, 30u, 91u, 92u, 94u, 95u, 100u, 101u}) kit.pads[n].sample = 0;
+    auto notes = std::make_unique<PatternBank>();
+    put(notes->at[t][0], 0, uint8_t(sampler_first_note + 2), 100);
+    put(notes->at[t][0], 1, uint8_t(sampler_first_note + 3), 100); // no sample on it
+    put(notes->at[t][1], 0, uint8_t(sampler_first_note + 7), 100);
+    kit.pads[2].link = 6;  // A06
+    kit.pads[91].link = 15; // F15, past MIDI's keys
+    Clip at;
+    at.track = t;
+    CHECK(song->song.place(at));
+    at.bar = 1; at.pattern = 1; at.muted = true;
+    CHECK(song->song.place(at));
+    auto pads = [&] {
+        const auto set = song_pads(*song, *notes, t);
+        List out;
+        for (unsigned n = 0; n < sampler_pads; ++n) if (set[n]) out.push_back(n);
+        return out;
+    };
+    CHECK((pads() == List {2, 5}));
+    kit.note_fx.slots[0] = new_note_fx(NoteFxKind::Random);
+    CHECK((pads() == List {2, 5}));
+    kit.note_fx.slots[2] = new_note_fx(NoteFxKind::Plugin);
+    CHECK((pads() == List {2, 5, 7, 30, 91, 94}));
+    kit.note_fx.slots[2].bypass = true;
+    CHECK((pads() == List {2, 5}));
+}
+
 void deep_freeze_f2d() {
     auto project = std::make_unique<Project>();
     auto bank = std::make_unique<PatternBank>();
@@ -14134,6 +15627,37 @@ void pad_colours() {
     CHECK(pad_light::led(0xFF7A5C) == 0xFF3A21 && pad_light::led(0x46D9B0) == 0x1BFFA8 && pad_light::led(0xFFFFFF) == 0xFFFFFF);
     CHECK(pad_light::led(0xFF0000) == 0xFF0000 && pad_light::led(0) == 0);
     CHECK(pad_light::pad_led(ui::track_shades[0][0]) == 0xFF3A21 && pad_light::pad_led(0x7F3F00) == 0x7F3F00);
+    { // Issue 145, Pad colours at Vivid: no white left in the sixteen, each still its own; Grey as it was.
+        std::set<uint32_t> strong;
+        for (unsigned n = 0; n < ui::track_shades.size(); ++n) {
+            const uint32_t was = pad_light::led(ui::track_shades[n][0]), now = pad_light::vivid(was);
+            const uint32_t r = now >> 16 & 255, g = now >> 8 & 255, l = now & 255;
+            CHECK(std::max({r, g, l}) == 255 && (n == 15 ? now == was : std::min({r, g, l}) == 0));
+            strong.insert(now);
+        }
+        CHECK(strong.size() == ui::track_shades.size() && pad_light::vivid(0xFFFFFF) == 0xFFFFFF && pad_light::vivid(0) == 0 && pad_light::vivid(0xFF0000) == 0xFF0000);
+        pad_light::vivid_lights().store(true);
+        CHECK(pad_light::colour_slot(0, 1).colour == 0xFF1D00 && pad_light::pad_led(ui::track_shades[0][0]) == 0xFF1D00 && pad_light::pad_led(0x7F3F00) == 0x7F3F00);
+        pad_light::vivid_lights().store(false);
+        CHECK(pad_light::colour_slot(0, 1).colour == 0xFF3A21);
+        Settings s; CHECK(!s.pad_vivid && s.value_text(Settings::PadColours) == "Normal");
+        s.step(Settings::PadColours, 1); Settings back; back.read(s.text());
+        CHECK(back.pad_vivid && back.value_text(Settings::PadColours) == "Vivid" && back.choice(Settings::PadColours) == 1);
+    }
+    { // Issue 187: the track a project was saved on, in a section older builds skip.
+        auto saved = std::make_unique<Project>(), again = std::make_unique<Project>();
+        auto clips = std::make_unique<PatternBank>();
+        auto file = save_project(*saved, *clips);
+        CHECK(read_selected_track(file) == 0); // a file without it
+        CHECK(!read_seq_mode(file));
+        auto seq = file; write_selected_track(seq, 9, true); // issue 201: and whether SEQ was open
+        CHECK(read_selected_track(seq) == 9 && read_seq_mode(seq) && load_project(seq, *again, *clips).empty());
+        write_selected_track(file, 9, false);
+        CHECK(read_selected_track(file) == 9 && !read_seq_mode(file) && load_project(file, *again, *clips).empty());
+        auto before = file; before.pop_back(); before[before.size() - 5] = 1; // a file of 0.18: the track alone
+        CHECK(read_selected_track(before) == 9 && !read_seq_mode(before));
+        file.pop_back(); CHECK(read_selected_track(file) == 0 && read_selected_track({}) == 0 && !read_seq_mode({})); // cut short
+    }
     CHECK(pad_light::track(0, pad_light::full).rgb.g == 29 && pad_light::track(2, pad_light::full).rgb.g == 127);
 
     auto project = std::make_unique<Project>();
@@ -14361,22 +15885,30 @@ void free_length() {
         CHECK(column_fit(*project, *bank, 0).length == 6 * bar && column_fit(*project, *bank, 0).track == 2);
         project->tracks[1].pattern = 4; project->tracks[2].pattern = 4;
         CHECK(column_fit(*project, *bank, 0).length == 0);
-        // K1: Free below 1 bar on an empty pattern of an empty sequence; a Free pattern shows the sequence's length.
+        // K1: Free below 1 bar on an empty pattern; a new one shows the sequence's length, one picked Free stays Free.
         UiState ui;
         Pattern empty;
         auto card = length_card(*project, ui, empty);
         CHECK(card.kind == Binding::Kind::PatternLength && card.min == -1 && card.value == -1 && free_shown(empty, 0) == 0);
         ui.column_ticks = 2 * bar;
         card = length_card(*project, ui, empty);
-        CHECK(card.min == 0 && pattern_lengths[card.value] == 2 && free_shown(empty, ui.column_ticks) == 2 * bar);
+        CHECK(card.min == -1 && pattern_lengths[card.value] == 2 && free_shown(empty, ui.column_ticks) == 2 * bar);
+        CHECK(audio_take_kind(empty, 2 * bar) == AudioTakeKind::Pass);
+        Pattern picked; // issue 204: Free beside other tracks' notes
+        picked.free_alone = true;
+        card = length_card(*project, ui, picked);
+        CHECK(card.min == -1 && card.value == -1 && free_shown(picked, ui.column_ticks) == 0 && picked != empty);
+        CHECK(audio_take_kind(picked, 2 * bar) == AudioTakeKind::Free);
+        picked.free = false; picked.length = 4 * bar; // a length set by hand
+        CHECK(!picked.grows_alone() && free_shown(picked, ui.column_ticks) == 4 * bar);
         Pattern fixed;
         fixed.free = false; fixed.length = 4 * bar;
         ui.column_ticks = 0;
         card = length_card(*project, ui, fixed);
-        CHECK(card.min == -1 && pattern_lengths[card.value] == 4 && free_offered(fixed, 0));
+        CHECK(card.min == -1 && pattern_lengths[card.value] == 4 && free_offered(fixed));
         fixed.add(note(0, 60));
         card = length_card(*project, ui, fixed);
-        CHECK(card.min == 0 && pattern_lengths[card.value] == 4 && !free_offered(fixed, 0));
+        CHECK(card.min == 0 && pattern_lengths[card.value] == 4 && !free_offered(fixed));
     }
     {   // The file: an empty Free pattern of a bar is not written and loads Free; an empty fixed one, a Free one
         // with its own Q, and one with notes keep what they were.
@@ -14388,6 +15920,7 @@ void free_length() {
         bank->at[0][3].free = false; bank->at[0][3].length = 4 * bar;     // empty, 4 bars, fixed
         bank->at[0][4].add(note(0, 60));                             // notes
         bank->at[0][5].follow.action = uint8_t(FollowAction::Next);       // empty, Free, a bar, its follow action set (issue 173)
+        bank->at[0][6].free_alone = true;                                 // empty, Free picked by hand (issue 204)
         auto bytes = save_project(*project, *bank);
         auto back = std::make_unique<Project>();
         auto back_bank = std::make_unique<PatternBank>();
@@ -14396,7 +15929,8 @@ void free_length() {
         CHECK(back_bank->at[0][2].is_free() && back_bank->at[0][2].division == Division::Eighth);
         CHECK(!back_bank->at[0][3].free && back_bank->at[0][3].length == 4 * bar);
         CHECK(!back_bank->at[0][4].free && back_bank->at[0][4] == bank->at[0][4]);
-        for (unsigned p = 0; p < 6; ++p) CHECK(back_bank->at[0][p] == bank->at[0][p]);
+        for (unsigned p = 0; p < 7; ++p) CHECK(back_bank->at[0][p] == bank->at[0][p]);
+        CHECK(back_bank->at[0][6].grows_alone() && !back_bank->at[0][2].free_alone);
         CHECK(back_bank->at[0][5].is_free() && back_bank->at[0][5].follow.on());
     }
     {   // The audio thread: Rebase counts a pattern from the bar playing, so a longer copy goes on from there; with
@@ -16577,6 +18111,49 @@ void expansion_covers() {
 }
 
 
+// What a sample file sounds like (shell/sample_sound.h): the same for a copy of it, with slices written into it or not.
+void sample_sounds_of_files() {
+    namespace fs = std::filesystem;
+    const auto top = fs::temp_directory_path() / "melodee-sound-test";
+    fs::remove_all(top);
+    fs::create_directories(top / "Copy");
+    auto u32 = [](uint32_t v) { return std::string {char(v), char(v >> 8), char(v >> 16), char(v >> 24)}; };
+    auto wav = [&](const fs::path& path, const std::string& frames, const std::string& after, char rate = 1) {
+        const std::string body = "WAVEfmt " + u32(16) + std::string(16, rate) + "data" + u32(uint32_t(frames.size())) + frames + after;
+        std::ofstream(path, std::ios::binary) << "RIFF" << u32(uint32_t(body.size())) << body;
+        return sample_sound(path.string());
+    };
+    std::string frames(300000, 'a');
+    for (size_t n = 0; n < frames.size(); ++n) frames[n] = char(n * 7 + n / 256);
+    const uint64_t kick = wav(top / "Kick.wav", frames, "");
+    CHECK(kick && wav(top / "Copy" / "Kick 2.wav", frames, "") == kick);
+    CHECK(wav(top / "Copy" / "Kick 2.wav", frames, "atem" + u32(4) + "1234") == kick); // Chop's slices
+    CHECK(wav(top / "Rate.wav", frames, "", 2) != kick);
+    for (size_t at : {size_t(0), size_t(150001), frames.size() - 1}) { // any frame counts
+        auto other = frames;
+        other[at] = char(other[at] + 1);
+        CHECK(wav(top / "Other.wav", other, "") != kick);
+    }
+    CHECK(wav(top / "Short.wav", frames.substr(0, frames.size() - 4), "") != kick);
+    CHECK(sample_sound((top / "None.wav").string()) == 0 && sample_sound(top.string()) == 0);
+    std::ofstream(top / "Empty.wav");
+    CHECK(sample_sound((top / "Empty.wav").string()) == 0);
+    std::ofstream(top / "A.flac", std::ios::binary) << frames; // not a WAV: the whole file
+    std::ofstream(top / "B.flac", std::ios::binary) << frames;
+    CHECK(sample_sound((top / "A.flac").string()) && sample_sound((top / "A.flac").string()) == sample_sound((top / "B.flac").string()));
+    // A long one read in pieces: its ends and its length count.
+    const std::string a = (top / "A.flac").string(), c = (top / "C.flac").string();
+    const uint64_t pieces = sample_sound(a, 1000);
+    CHECK(pieces && pieces != 1);
+    auto last = frames;
+    last.back() = char(last.back() + 1);
+    std::ofstream(c, std::ios::binary) << last;
+    CHECK(sample_sound(c, 1000) != pieces);
+    std::ofstream(c, std::ios::binary) << frames << 'x';
+    CHECK(sample_sound(c, 1000) != pieces);
+    fs::remove_all(top);
+}
+
 // Issue 90: a project's samples copied into "<name> Samples" beside it, the file naming the copies; a copy found there
 // once the project moved; the open project's copies named where a rename took them.
 void project_sample_copies() {
@@ -16609,6 +18186,24 @@ void project_sample_copies() {
     CHECK(std::string(project.samples[1].path) == to(1));
     name_copies(project, plan, true);
     CHECK(std::string(project.samples[1].path) == kick_b && std::string(project.samples[5].path) == to(5));
+    // Issue 185: a trimmed pad's older files, which only an undo could bring back, are not copied and not named in the
+    // file; one already in the project's folder stays there. The name an older file had is not given to another.
+    {
+        std::array<bool, sample_slots> played {};
+        played[1] = played[4] = played[6] = true;
+        auto kept = plan;
+        leave_unplayed(kept, played);
+        CHECK(kept.size() == 3); // 1, 6, and 5 in the folder already
+        for (const auto& c : kept) CHECK(c.slot == 1 || c.slot == 5 || c.slot == 6);
+        for (const auto& c : kept) if (c.slot == 1) CHECK(c.to == (folder / "kick 2.wav").string());
+        project.chops.edit(0).slices.count = 3;
+        const auto left = take_unplayed(project, played);
+        CHECK(left.size() == 4 && !project.samples[0].used() && !project.samples[5].used() && !project.chops[0].used());
+        CHECK(project.samples[1].used() && project.samples[4].used() && project.samples[6].used());
+        give_back(project, left);
+        CHECK(std::string(project.samples[0].path) == kick_a && project.samples[5].used() && project.chops[0].slices.count == 3);
+        project.chops.edit(0) = SampleChop {};
+    }
     // Opened after it moved with its folder: a sample not where the file names it is played from its own folder.
     fs::create_directories(top / "Moved" / "Song Samples");
     std::ofstream(top / "Moved" / "Song Samples" / "Kick.wav") << "RIFF";
@@ -16773,6 +18368,7 @@ int main() {
     pad_tuner_maths();
     short_names();
     expansion_covers();
+    sample_sounds_of_files();
     project_sample_copies();
     stock_sequencer_cards();
     step_sound_cards();
@@ -16804,6 +18400,12 @@ int main() {
     jam_list();
     banks_f1();
     deep_freeze_f2d();
+    chain_notes();
+    note_fx_plugins();
+    note_fx_jobs();
+    note_fx_page();
+    note_fx_picker();
+    plugin_index();
     plugin_file_watch();
     midi_tracks_p4();
     mix_motion_p4();
@@ -16881,6 +18483,8 @@ int main() {
     history();
     names();
     settings();
+    note_settings();
+    note_cards();
     sampler_kit();
     bindings();
     mpc_chop_hits();

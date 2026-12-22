@@ -2,8 +2,11 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/track_copy.h"
 #include "melodee/engine/engine_host.h"
+#include "melodee/shell/chain_notes.h"
 #include "melodee/shell/context.h"
 #include "melodee/shell/mod_jobs.h"
+#include "melodee/shell/note_fx_jobs.h"
+#include "melodee/shell/note_fx_view.h"
 #include "melodee/shell/track_swap.h"
 #include <cstring>
 
@@ -17,6 +20,7 @@ void send_track(Context& c, unsigned t) {
     Command load {Command::Type::TrackLoad, uint8_t(t)};
     load.track_pack = pack;
     if (!c.host.send(load)) delete pack;
+    c.note_key_sent.reset(); // the pack brings the track's pad layout as it is now: told again (note_key_tick())
     c.refreeze(t); // freeze plan F2b: the audio thread's new track plays live until its prints are checked again
     c.audio_stale |= 1u << (t % track_count); // freeze plan F3: and an audio track's takes are sent again
 }
@@ -31,8 +35,13 @@ void restore_track(Context& c, unsigned t, const TrackState& state) {
     t %= track_count;
     c.project.tracks[t] = state.track;
     c.patterns.at[t] = state.patterns;
+    if (t == c.ui.track % track_count) { close_note_fx(c.ui); release_pots(c.ui); } // what was open on its MIDI FX; its values are picked up again
+    keep_note_fx_cursors(c.ui, c.project); // its MIDI FX came with it
+    c.added_prints[t] = {}; // the clips that failed to print were the last content's
     c.free_retired();
+    freeze_takes(c.prints.freeze[t], c.project, c.patterns, t);
     send_track(c, t);
+    if (c.frozen(t) && !can_freeze(c.project.tracks[t])) c.go_live(t);
     c.dirty = true;
 }
 
@@ -57,6 +66,7 @@ void copy_track(Context& c, unsigned from, unsigned to) {
 std::string swap_waits(const Context& c, unsigned a, unsigned b) {
     a %= track_count; b %= track_count;
     if (c.ui.recording) return "Not in take";
+    if (c.audio_take_track == int(a) || c.audio_take_track == int(b)) return "Still writing"; // its file goes to the track it was recorded on
     for (unsigned l = 0; l < loop_tracks; ++l) {
         uint8_t source = c.project.looper.loops[l].source;
         if (!looper::source_is_track(source) || (source - 1u != a && source - 1u != b)) continue;
@@ -77,10 +87,12 @@ void trade_tracks(Context& c, unsigned a, unsigned b) {
     swap_track_views(c.ui, a, b);
     { // freeze plan F2b: a frozen track stays frozen where it goes; its prints are made again under its new number
         std::swap(c.prints.freeze[a], c.prints.freeze[b]);
+        std::swap(c.added_prints[a], c.added_prints[b]);
         auto& records = c.prints.records;
         records.erase(std::remove_if(records.begin(), records.end(), [&](const PrintRecord& r) { return r.track == a || r.track == b; }),
                       records.end());
     }
+    for (auto* t : {&c.note_target.track, &c.ui.note_track}) *t = uint8_t(swapped(*t, a, b)); // a take's notes go with its track
     std::swap(c.chain_queued[a], c.chain_queued[b]);
     std::swap(c.chain_queued_start[a], c.chain_queued_start[b]);
     c.free_retired();

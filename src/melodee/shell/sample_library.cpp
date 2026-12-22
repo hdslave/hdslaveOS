@@ -20,6 +20,7 @@
 #include "drivers/platform.h"
 #include "runtime/app.h"
 #include "melodee/engine/engine_host.h"
+#include "melodee/engine/quantum_find.h"
 #include "melodee/engine/root_find.h"
 #include <algorithm>
 #include <cctype>
@@ -107,32 +108,67 @@ bool SampleLibrary::find_part_note(unsigned n, uint32_t from, uint32_t to) {
     pool.post([this] {
         auto& out = part_found;
         const uint32_t most = out.from + 8 * 44100; // what find_root() hears of it
-        const uint32_t last = out.to ? std::min(out.to, most) : most;
-        SampleData part;
-        std::shared_ptr<ZonePart> stream;
         uint32_t first = 0;
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            const SampleData* data = data_of[out.slot];
-            if (data && !data->multi && !data->growth) {
-                out.path = shown_at(out.slot).path;
-                first = data->own(out.from);
-                const uint32_t end = std::max(data->own(last), first);
-                part.rate = data->rate; part.frames = end - first;
-                if (data->stream) stream = data->stream;
-                else if (end <= data->left.size() && end <= data->right.size()) {
-                    part.left.assign(data->left.begin() + first, data->left.begin() + end);
-                    part.right.assign(data->right.begin() + first, data->right.begin() + end);
-                } else part.frames = 0;
-            }
-        }
-        if (stream && part.frames) { // off the lock: the card's time
-            part.left.resize(part.frames); part.right.resize(part.frames);
-            if (!read_frames(*stream, first, part.frames, part.left.data(), part.right.data())) part.frames = 0;
-        }
+        const SampleData part = part_of(out.slot, out.from, out.to ? std::min(out.to, most) : most, first, out.path);
         if (part.frames) found_root(model_mono(part), out.root, out.cents, true);
         part_search.store(PartSearch::Done, std::memory_order_release);
     });
+    return true;
+}
+SampleData SampleLibrary::part_of(unsigned n, uint32_t from, uint32_t to, uint32_t& first, std::string& path) {
+    SampleData part;
+    std::shared_ptr<ZonePart> stream;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        const SampleData* data = data_of[n % sample_slots];
+        if (data && !data->multi && !data->growth) {
+            path = shown_at(n).path;
+            first = data->own(from);
+            const uint32_t end = std::max(data->own(to), first);
+            part.rate = data->rate; part.frames = end - first;
+            if (data->stream) stream = data->stream;
+            else if (end <= data->left.size() && end <= data->right.size()) {
+                part.left.assign(data->left.begin() + first, data->left.begin() + end);
+                part.right.assign(data->right.begin() + first, data->right.begin() + end);
+            } else part.frames = 0;
+        }
+    }
+    if (stream && part.frames) { // off the lock: the card's time
+        part.left.resize(part.frames); part.right.resize(part.frames);
+        if (!read_frames(*stream, first, part.frames, part.left.data(), part.right.data())) part.frames = 0;
+    }
+    return part;
+}
+bool SampleLibrary::find_pad_tail(unsigned n, uint32_t from, uint32_t to) {
+    if (tail_search.load(std::memory_order_acquire) != PartSearch::Idle) return false;
+    tail_found = {};
+    tail_found.tail.sample = uint16_t(n % sample_slots);
+    tail_found.tail.from = from; tail_found.tail.to = to;
+    tail_search.store(PartSearch::Running, std::memory_order_release);
+    pool.post([this] {
+        auto& tail = tail_found.tail;
+        uint32_t last = tail.to, first = 0;
+        if (!last) last = slot(tail.sample).frames;
+        const uint32_t most = tail_seconds * 44100;
+        const uint32_t heard_from = last > most ? std::max(tail.from, last - most) : tail.from;
+        SampleData part = part_of(tail.sample, heard_from, last, first, tail_found.path);
+        if (part.frames) {
+            const double model = 44100.0 / double(part.rate);
+            const QuantumFound found = find_quantum(std::move(part.left), std::move(part.right), float(part.rate));
+            tail.is = found.found() ? QuantumLoop::Is::Found : QuantumLoop::Is::None;
+            tail.start = (double(first) + found.start) * model; tail.end = (double(first) + found.end) * model;
+            tail.fade = uint16_t(std::min<long>(std::lround(found.fade * model), 65535));
+            tail.gain = int16_t(std::lround(found.gain * 100));
+            tail.equal = found.equal;
+        }
+        tail_search.store(PartSearch::Done, std::memory_order_release);
+    });
+    return true;
+}
+bool SampleLibrary::pad_tail(TailFound& out) {
+    if (tail_search.load(std::memory_order_acquire) != PartSearch::Done) return false;
+    out = std::move(tail_found);
+    tail_search.store(PartSearch::Idle, std::memory_order_release);
     return true;
 }
 bool SampleLibrary::part_note(PartFound& out) {
@@ -629,8 +665,9 @@ struct ShelfOrder {
 ShelfOrder shelf_order;
 } // namespace
 
-void SampleLibrary::service(Hardware& hardware) {
-    const Platform& platform = hardware.platform;
+void SampleLibrary::service(Hardware& hardware) { service(hardware.platform); }
+
+void SampleLibrary::service(const Platform& platform) {
     take_service(); // Sample Record's take: drained to the card as it comes, or copied out once done
     drain_render(); // a render's frames, as they come, every pass
     keep_recall(); // the ring for Settings' Recall length
@@ -960,7 +997,7 @@ void SampleLibrary::make(const SampleJob& job) {
     }
     if (stock_save && !stock_folder.empty()) {
         std::error_code made;
-        fs::create_directories(stock_folder, made);
+        std::filesystem::create_directories(stock_folder, made);
         path = free_name(stock_folder, name);
         error = path.empty() ? std::string("no free name") : write_wav(path, *data);
         if (!error.empty()) path.clear();
@@ -1025,7 +1062,7 @@ void SampleLibrary::make_streamed(const SampleJob& job, const SampleData& source
     const WavLayout layout = in.layout();
     const std::string folder = stock_save ? stock_folder : job.folder[0] ? root + "/" + job.folder : root;
     std::error_code made;
-    fs::create_directories(folder, made);
+    std::filesystem::create_directories(folder, made);
     const std::string path = free_name(folder, job.name);
     if (path.empty()) { fail("no free name"); return; }
     WavStream out;
@@ -1152,6 +1189,7 @@ void SampleLibrary::take_service() {
         take_seen = false;
         return;
     }
+    if (recorder.slot() == TakeRecorder::note_slot) return; // heard as notes out of the buffer, no file (shell/note_job.h)
     if (state == TakeRecorder::State::Recording && !take_seen) { // its file, once, as it begins
         take_seen = true;
         take_failed = false;

@@ -5,6 +5,7 @@
 #include "melodee/engine/engine_host.h"
 #include "melodee/model/print.h"
 #include "melodee/shell/auto_sample.h"
+#include "melodee/shell/chain_notes.h"
 #include "melodee/model/project.h"
 #include <algorithm>
 #include <array>
@@ -41,6 +42,7 @@ struct PrintJob {
     std::string card_top;                // the card's top folder, where the plug-ins are
     unsigned track = 0;
     std::vector<uint8_t> patterns;       // to print, in this order
+    ClipSet added {};                    // those of them the freeze does not hold yet: one that fails is left out of its pack
     PrintTap tap = PrintTap::PostFx;
     PrintTail tail = PrintTail::Loop;
     std::unique_ptr<Project> project;    // copies, as they are now
@@ -51,6 +53,7 @@ struct PrintJob {
     bool freeze = false;
     bool deep = false;                   // freeze plan F2d: its pack plays as a deep freeze (FreezePack::deep)
     uint32_t serial = 0;                 // the freeze it is for (the shell drops one a later freeze replaced)
+    bool opening = false;                // its project's samples are still loading: a print that has to be made waits for them
     // The auto sampler: the track's instrument played a note at a time into `sample_folder` as `sample_name`.xpm
     // and its WAVs, not its patterns printed.
     bool autosample = false;
@@ -104,6 +107,7 @@ struct FreezeReady {
     unsigned track = 0;
     uint32_t serial = 0;
     FreezePack* pack = nullptr; // the caller's to send or give back (discard()); nullptr: failed
+    ClipSet added {}, in_pack {}; // PrintJob::added, and the patterns `pack` holds
     std::string error;
     std::vector<std::pair<uint8_t, PrintPeaks>> peaks; // freeze plan F2c: each pattern's print, in small
     // Patterns without notes whose prints are silent (their plug-in plays nothing by itself there): left out of the
@@ -163,6 +167,10 @@ public:
     // MIDI thread: false while a job runs.
     bool start(PrintJob job);
     void cancel(); // the job under way stops after the block it is on
+    // Another project is about to be opened, before any of its samples is asked for: a print still waiting for the last
+    // one's samples (PrintJob::opening) is not made. One being made goes on with those it holds.
+    void leave_project() { left_project.store(true); project_loading.store(true); }
+    void set_loading(bool on) { project_loading.store(on); } // whether the open project's samples are still on their way
     bool busy() const { return running.load(std::memory_order_acquire); }
     // Whether a print may be mapped from the card: a job running, or a freeze's pack not freed yet (card_tick()).
     bool holding() const;
@@ -195,7 +203,8 @@ public:
 
 private:
     void run();
-    PrintResult print_one(const PrintJob& job, unsigned pattern, const std::array<const SampleData*, sample_slots>& samples);
+    std::array<uint64_t, sample_slots> sample_sounds(const Project& project);
+    PrintResult print_one(const PrintJob& job, unsigned pattern, std::array<const SampleData*, sample_slots>& samples);
     // `heard_by`: the check's own notes, opened already (an instrument outside, checked in the same job); none: opened here.
     AutoSampleResult sample_track(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples,
                                   std::unique_ptr<NoteSource> heard_by = nullptr);
@@ -216,6 +225,8 @@ private:
     std::unordered_map<std::string, MappedPrint> mapped_prints; // print thread, one entry per active file
     SampleLibrary* library;
     StreamPager* pager = nullptr;
+    bool samples_in = true; // print thread: the job's samples are those of its project
+    std::unordered_map<std::string, uint64_t> sounds_read; // print thread: the job's sample files and their sounds
     std::deque<FreezeReady> ready;   // under lock
     std::vector<FreezePack*> trash;  // under lock
     int packs = 0;                   // under lock: made and not freed yet
@@ -231,7 +242,7 @@ private:
     std::string doing;                 // under lock
     PrintProgress shown;               // under lock
     bool stopping = false;             // under lock
-    std::atomic<bool> running {false}, cancelled {false};
+    std::atomic<bool> running {false}, cancelled {false}, left_project {false}, project_loading {false};
     std::thread thread;
 };
 

@@ -42,7 +42,7 @@ struct Settings {
                          Screen, PlaceBarRow, SampleRate,
                          AudioBuffer, RecallGrabRow, RecallGap, RecallTrimEnd, TakeAutoEnd, AutoEndAfter, SilenceBelow, Mirror, MirrorSize, MirrorRate, PadFade, TapLight, RepeatVelocity, SeqFollow, Font, RecQuantize, UsbVolume,
                          CpuSpeed, Refresh, DimAfter, PadLevel, // hdslaveOS's power rows, after USB volume as before the merge (melodee-hdslave; optimization.md)
-                         UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, ScreensaverRow, SeqPads, MuteQuantize, FaderLock, RecallLength, ScreensaverArt, Launch, Sequences, ShelfOrder, UsbPort, UsbDevOut, UsbDevLevel, UsbDevGain, SliceFade, StickGesture, KeyRepeat, HintBar, MetronomeSound,
+                         UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, ScreensaverRow, SeqPads, MuteQuantize, FaderLock, RecallLength, ScreensaverArt, Launch, Sequences, ShelfOrder, UsbPort, UsbDevOut, UsbDevLevel, UsbDevGain, SliceFade, StickGesture, KeyRepeat, HintBar, MetronomeSound, PadColours,
                          FindMovedRow, Rows }; // FindMovedRow: hdslaveOS's own (shell/find_moved.h)
     // FEATURES (shell/features.h; Settings' K1): Full shows every page, Basic the stock app's pages plus tracks,
     // plug-ins, the mixer and Song. Full unless the file says Basic: a first install, and a file without the row
@@ -50,7 +50,7 @@ struct Settings {
     bool full_features = true;
     uint8_t lessons_done = 0; // a bit a lesson finished (shell/lesson.h): its check on LEARN
     bool usage_log = false;   // Settings' doors, K2 USAGE LOG: what the hands do, kept in Melodee/Usage (shell/usage_log.h)
-    uint8_t pad_response = 1; // 0 soft, 1 medium, 2 hard, 3 full level (127, Shift + Pad 1)
+    uint8_t pad_response = 1; // 0 soft, 1 medium, 2 hard, 3 full level (127, Shift + Pad 1), 4 light; light is the list's first (choice())
     uint8_t response_before = 1; // what Shift + Pad 1 goes back to
     bool count_in = false;    // a bar before Seq Record records (phase 2)
     bool rec_quantize = true; // recorded notes onto the pattern's Q, as the MPC (Shift + Pad 10, or SEQ's Rec quantize row)
@@ -63,6 +63,7 @@ struct Settings {
     uint8_t stems_make = 0;   // STEMS' K1 MAKE: which stems land, and which of them mixed (shell/stems.h StemsMake; issue 144)
     bool preview = false;     // the sample browser's B3 PREVIEW: each file plays as the cursor lands on it
     std::array<char, 512> name_words {}; // the words of names typed and kept, the last one last, spaces between: first on the Name sheet's keys (shell/t9.h)
+    bool name_abc = false;    // the Name sheet's pad 8 as last used: T9 off (kept with the next name saved)
     uint8_t project_sort = 0; // the Project list's K2 SORT: 0 newest first, 1 by name; kept through loads and restarts (issue 152)
     uint8_t preview_level = 100; // and how loud: the fader while Samples is in view, 0..127, 100 as the file is (+6 dB at 127)
     // The main volume's place, 0..127 (surface/controls.h's square taper; 106 about the 0.7 a first start has): kept
@@ -93,6 +94,7 @@ struct Settings {
     bool repeat_pressure = false;
     bool repeats_by_pressure() const { return repeat_pressure && pressure && !full_level(); }
     uint8_t pad_lights = 0;   // 0 track colours, 1 white, 2 off
+    bool pad_vivid = false;   // Pad colours: the sixteen without their white (issue 145; shell/pad_light.h vivid)
     // How fast a pad's light fades when its sound stops or it is let go (shell/pad_lights.cpp): ms, one of fades.
     static constexpr std::array<uint16_t, 4> fades {{60, 100, 150, 250}};
     uint8_t pad_fade = 1;
@@ -238,8 +240,10 @@ struct Settings {
     // (base drivers/mirror_stream.h), shown at melodee.local/mirror (web/web_app.h); no rebind.
     bool mirror = false;
     // File sharing: the card as a network drive (SMB) for the computer on USB-C, at smb://melodee.local, while it is
-    // the MPC's (base drivers/file_share.h). On unless turned off; off closes the computer's connection.
-    bool file_sharing = true;
+    // the MPC's (base drivers/file_share.h). Off until turned on: a guest may write the whole card; off closes the
+    // computer's connection. Kept as file_sharing_on: the file_sharing line before 1.0.0 was written whether or not
+    // anyone chose it, so it is not read and sharing starts off once.
+    bool file_sharing = false;
     // Screensaver (shell/screensaver.h): the minutes the controls rest before the logo bounces over the screen, one
     // of screensaver::minutes; 0 Off.
     uint8_t screensaver = 0;
@@ -295,12 +299,12 @@ struct Settings {
                                     "Pad fade", "Tap Tempo light", "Repeat velocity", "Follow", "Font", "Rec quantize", "USB volume",
                                     "CPU speed", "Display refresh", "Dim after", "Pad brightness",
                                     "USB-C in", "Direct level", "Autosave", "Note preview", "Mute", "Plug-in screens", "USB out", "File sharing", "Screensaver", "Seq + pad", "Mute quantize", "Fader lock", "Recall length", "Screensaver art", "Launch", "Scenes", "Expansions", "USB host", "Out to", "Out level", "In gain", "Slice fade",
-                                    "Right stick", "Key repeat", "Hint bar", "Metronome",
+                                    "Right stick", "Key repeat", "Hint bar", "Metronome", "Pad colours",
                                     "Find moved files"};
         return names[row % Rows];
     }
     std::string value_text(unsigned row) const {
-        static const char* responses[] {"Soft", "Medium", "Hard", "Full level"};
+        static const char* responses[] {"Light", "Soft", "Medium", "Hard", "Full level"};
         static const char* lights[] {"Track colours", "White", "Off"};
         switch (row) {
         case Palette: return ui::palettes[palette % ui::palettes.size()].name;
@@ -308,9 +312,10 @@ struct Settings {
             int own = ui::palettes[palette % ui::palettes.size()].face;
             return ui::faces[own >= 0 ? unsigned(own) : font % ui::face_choices].name;
         }
-        case PadResponse: return responses[pad_response % 4];
+        case PadResponse: return responses[choice(PadResponse)];
         case PadPressure: return pressure ? "On" : "Off";
         case PadLights: return lights[pad_lights % 3];
+        case PadColours: return pad_vivid ? "Vivid" : "Normal";
         case KnobTakeover: return takeover_name(knob_takeover);
         case KnobFxTakeover: return takeover_name(knob_fx_takeover);
         case FaderTakeover: return takeover_name(fader_takeover);
@@ -382,9 +387,10 @@ struct Settings {
         switch (row) {
         case Palette: palette = uint8_t(step_in(palette % ui::palettes.size(), unsigned(ui::palettes.size()), way)); break;
         case Font: font = uint8_t(step_in(font % ui::face_choices, ui::face_choices, way)); break;
-        case PadResponse: pad_response = uint8_t((pad_response + 4 + way) % 4); break;
+        case PadResponse: set_choice(row, unsigned(int(choice(row)) + 5 + way) % 5); break;
         case PadPressure: pressure = !pressure; break;
         case PadLights: pad_lights = uint8_t((pad_lights + 3 + way) % 3); break;
+        case PadColours: pad_vivid = !pad_vivid; break;
         case KnobTakeover: knob_takeover = step_takeover(knob_takeover, way); break;
         case KnobFxTakeover: knob_fx_takeover = step_takeover(knob_fx_takeover, way); break;
         case FaderTakeover: fader_takeover = step_takeover(fader_takeover, way); break;
@@ -455,7 +461,7 @@ struct Settings {
         switch (row) {
         case Palette: return unsigned(ui::palettes.size());
         case Font: return ui::face_choices;
-        case PadResponse: return 4;
+        case PadResponse: return 5;
         case PadLights: case CaptureQuantize: case SeqFollow: case ShelfOrder: case FindMovedRow: return 3;
         case KnobTakeover: case KnobFxTakeover: case FaderTakeover: return unsigned(Takeover::Count);
         case CaptureBars: return unsigned(capture_lengths.size());
@@ -490,9 +496,10 @@ struct Settings {
         switch (row) {
         case Palette: return palette % ui::palettes.size();
         case Font: return font % ui::face_choices;
-        case PadResponse: return pad_response % 4u;
+        case PadResponse: return (pad_response + 1u) % 5;
         case PadPressure: return pressure;
         case PadLights: return pad_lights % 3u;
+        case PadColours: return pad_vivid;
         case KnobTakeover: return unsigned(knob_takeover);
         case KnobFxTakeover: return unsigned(knob_fx_takeover);
         case FaderTakeover: return unsigned(fader_takeover);
@@ -557,9 +564,10 @@ struct Settings {
         switch (row) {
         case Palette: palette = uint8_t(n); break;
         case Font: font = uint8_t(n); break;
-        case PadResponse: pad_response = uint8_t(n); break;
+        case PadResponse: pad_response = uint8_t((n + 4) % 5); break;
         case PadPressure: pressure = n; break;
         case PadLights: pad_lights = uint8_t(n); break;
+        case PadColours: pad_vivid = n; break;
         case KnobTakeover: knob_takeover = Takeover(n); break;
         case KnobFxTakeover: knob_fx_takeover = Takeover(n); break;
         case FaderTakeover: fader_takeover = Takeover(n); break;
@@ -642,17 +650,21 @@ struct Settings {
         return Takeover((int(t) + count + (way < 0 ? -1 : 1)) % count);
     }
     // A pad's velocity through the response curve.
-    uint8_t velocity(uint8_t v) const {
-        if (pad_response == 3) return 127; // Full Level, as on the MPC
-        if (pad_response == 1 || v == 0) return v;
-        float x = v / 127.0f, curved = std::pow(x, pad_response == 0 ? 0.6f : 1.7f);
-        return uint8_t(std::clamp(int(curved * 127 + 0.5f), 1, 127));
+    uint8_t velocity(uint8_t v) const { return response_velocity(pad_response, v); }
+    // The same for a response given: the Move's audio thread has only that (move/direct_pads.cpp).
+    static uint8_t response_velocity(uint8_t response, uint8_t v) {
+        if (response == 3) return 127; // Full Level, as on the MPC
+        if (response == 1 || v == 0) return v;
+        const float x = v / 127.0f;
+        // Light starts at 24, so the faintest tap is heard (about -12 dB on a kit pad).
+        const float curved = response == 4 ? 24 + 103 * std::sqrt(x) : 127 * std::pow(x, response == 0 ? 0.6f : 1.7f);
+        return uint8_t(std::clamp(int(curved + 0.5f), 1, 127));
     }
 
     std::string text() const {
         std::ostringstream out;
         // pickup= stays for the builds before parity phase 8, which know only that.
-        out << "features=" << int(full_features) << "\nlessons=" << int(lessons_done) << "\nusage_log=" << int(usage_log) << "\npad_response=" << int(pad_response) << "\npad_lights=" << int(pad_lights) << "\npad_fade=" << int(pad_fade) << "\nslice_fade=" << int(slice_fade) << "\ntap_light=" << int(tap_light) << "\nautosave=" << int(autosave)
+        out << "features=" << int(full_features) << "\nlessons=" << int(lessons_done) << "\nusage_log=" << int(usage_log) << "\npad_response=" << int(pad_response) << "\npad_lights=" << int(pad_lights) << "\npad_vivid=" << int(pad_vivid) << "\npad_fade=" << int(pad_fade) << "\nslice_fade=" << int(slice_fade) << "\ntap_light=" << int(tap_light) << "\nautosave=" << int(autosave)
             << "\npickup=" << int(knob_takeover != Takeover::Instant) << "\nknob_takeover=" << int(knob_takeover)
             << "\nknob_fx_takeover=" << int(knob_fx_takeover) << "\nfader_takeover=" << int(fader_takeover) << "\nfader_lock=" << int(fader_lock)
             << "\nscreen=" << int(screen) << "\npalette=" << int(palette) << "\nhdslave_palette=" << int(palette)
@@ -662,13 +674,15 @@ struct Settings {
             << "\nresponse_before=" << int(response_before) << "\npressure=" << int(pressure) << "\nrepeat_pressure=" << int(repeat_pressure) << "\nseq_follow=" << int(seq_follow) << "\nnote_preview=" << int(note_preview) << "\nnote_mutes=" << int(note_mutes) << "\nmute_quantize=" << int(mute_quantize) << "\nlaunch_end=" << int(launch_at_end) << "\nsequences=" << int(sequences) << "\nstick_gesture=" << int(stick_gesture) << "\nkey_repeat=" << int(key_repeat) << "\nhint_bar=" << int(hint_bar) << "\nseq_pads=" << int(seq_pads_sequences) << "\nplugin_skins=" << int(plugin_skins)
             << "\ninput_source=" << int(input.source) << "\nmonitor=" << int(input.monitor) << "\nmonitor_before_mic=" << int(input.before_mic) << "\nthreshold=" << int(input.threshold)
             << "\nrec_length=" << int(input.length) << "\nrec_fx=" << int(input.fx) << "\nrec_gain=" << int(input.gain)
+            << "\nnote_sound=" << int(input.notes.sound) << "\nnote_poly=" << int(input.notes.poly) << "\nnote_bends=" << int(input.notes.bends)
+            << "\nnote_range=" << int(input.notes.range) << "\nnote_sensitivity=" << int(input.notes.sensitivity)
             << "\ninput_track=" << int(input.track) << "\ninput_tap=" << int(input.post)
             << "\nrecall_length=" << int(sampling.length) << "\nrecall_grab=" << int(sampling.grab) << "\nrecall_gap=" << int(sampling.gap) << "\nrecall_trim=" << int(sampling.trim_end)
             << "\nauto_end=" << int(sampling.auto_end) << "\nauto_end_after=" << int(sampling.end_after)
             << "\nsilence_db=" << sampling.silence_db()
             << "\naudio_rate=" << audio_rate << "\naudio_periods=" << int(audio_periods) << "\nusb_volume=" << int(usb_full) << "\nusb_direct=" << int(usb_direct) << "\nusb_out=" << int(usb_submixes) << "\ndirect_level=" << int(direct_level)
             << "\nscreen_mirror=" << int(mirror) << "\nmirror_size=" << int(mirror_size) << "\nmirror_fps=" << int(mirror_fps)
-            << "\nfile_sharing=" << int(file_sharing) << "\nscreensaver=" << int(screensaver) << "\nscreensaver_art=" << int(saver_cover) << "\nshelf_order=" << int(shelf_order)
+            << "\nfile_sharing_on=" << int(file_sharing) << "\nscreensaver=" << int(screensaver) << "\nscreensaver_art=" << int(saver_cover) << "\nshelf_order=" << int(shelf_order)
             << "\nfind_moved=" << int(find_moved) << "\nscale_keys=" << int(scale_keys)
             << "\ncpu_speed=" << int(cpu_speed) << "\nrefresh=" << int(refresh_fps()) << "\ndim_after=" << int(dim_minutes[dim_after % dim_minutes.size()])
             << "\npad_level=" << int(pad_percent()) << '\n';
@@ -679,6 +693,7 @@ struct Settings {
         for (const auto& k : usb_dev_kept) // usb_device=OUT,LEVEL,GAIN,NAME (the name last: it may hold commas)
             if (k.name[0]) out << "usb_device=" << int(k.out) << ',' << int(k.level) << ',' << int(k.gain) << ',' << k.name.data() << '\n';
         if (name_words[0]) out << "name_words=" << name_words.data() << '\n';
+        if (name_abc) out << "name_abc=1\n";
         write_midi_config(out, midi);
         for (unsigned e = 0; e < engines; ++e) {
             if (favourites[e].none()) continue;
@@ -707,8 +722,9 @@ struct Settings {
             if (key == "features") { full_features = value != 0; features = true; }
             else if (key == "lessons") lessons_done = uint8_t(std::clamp(value, 0, 255));
             else if (key == "usage_log") usage_log = value != 0;
-            else if (key == "pad_response") pad_response = uint8_t(std::clamp(value, 0, 3));
+            else if (key == "pad_response") pad_response = uint8_t(std::clamp(value, 0, 4));
             else if (key == "pad_lights") pad_lights = uint8_t(std::clamp(value, 0, 2));
+            else if (key == "pad_vivid") pad_vivid = value != 0;
             else if (key == "slice_fade") slice_fade = uint8_t(std::clamp(value, 0, int(slice_fades.size()) - 1));
             else if (key == "pad_fade") pad_fade = uint8_t(std::clamp(value, 0, int(fades.size()) - 1));
             else if (key == "tap_light") tap_light = value != 0;
@@ -748,6 +764,7 @@ struct Settings {
             else if (key == "stems_make") stems_make = uint8_t(std::clamp(value, 0, 4)); // StemsMake
             else if (key == "preview") preview = value != 0;
             else if (key == "name_words") { name_words.fill(0); line.copy(name_words.data(), name_words.size() - 1, eq + 1); }
+            else if (key == "name_abc") name_abc = value != 0;
             else if (key == "project_sort") project_sort = uint8_t(std::clamp(value, 0, 1));
             else if (key == "preview_level") preview_level = uint8_t(std::clamp(value, 0, 127));
             else if (key == "main_volume") main_volume = uint8_t(std::clamp(value, 0, 127));
@@ -757,7 +774,7 @@ struct Settings {
             else if (key == "click") click = uint8_t(std::clamp(value, 0, 2));
             else if (key == "click_sound") click_sound = uint8_t(value >= 0 && value < int(click_sound_count) ? value : 0);
             else if (key == "click_level") click_level = uint8_t(std::clamp(value, 0, 100));
-            else if (key == "response_before") response_before = uint8_t(std::clamp(value, 0, 2));
+            else if (key == "response_before") response_before = uint8_t(std::clamp(value, 0, 4)); // 3, never written: medium (toggle_full_level())
             else if (key == "input_source") input.source = InputSource(std::clamp(value, 0, int(InputSource::Count) - 1));
             else if (key == "monitor") input.monitor = Monitor(std::clamp(value, 0, int(Monitor::Count) - 1));
             else if (key == "monitor_before_mic") input.before_mic = int8_t(std::clamp(value, -1, int(Monitor::Count) - 1));
@@ -765,6 +782,11 @@ struct Settings {
             else if (key == "rec_length") input.length = uint8_t(std::clamp(value, 0, int(rec_lengths) - 1));
             else if (key == "rec_fx") input.fx = value != 0;
             else if (key == "rec_gain") input.gain = int8_t(std::clamp(value, -12, 24));
+            else if (key == "note_sound") input.notes.sound = NoteSound(std::clamp(value, 0, int(NoteSound::Count) - 1));
+            else if (key == "note_poly") input.notes.poly = value != 0;
+            else if (key == "note_bends") input.notes.bends = NoteBends(std::clamp(value, 0, int(NoteBends::Count) - 1));
+            else if (key == "note_range") input.notes.range = uint8_t(std::clamp(value, 0, int(note_ranges.size()) - 1));
+            else if (key == "note_sensitivity") input.notes.sensitivity = uint8_t(std::clamp(value, 0, 100));
             else if (key == "input_track") input.track = uint8_t(std::clamp(value, 0, 15));
             else if (key == "input_tap") input.post = value != 0;
             else if (key == "recall_length") sampling.length = uint8_t(std::clamp(value, 0, int(SamplingPrefs::length_count) - 1));
@@ -781,7 +803,7 @@ struct Settings {
             else if (key == "direct_level") direct_level = uint8_t(std::clamp(value, 0, int(direct_levels.size()) - 1));
             else if (key == "audio_periods") { audio_periods = uint8_t(std::clamp(value, 2, 8)); audio_periods = buffers[size_t(buffer_index())]; }
             else if (key == "screen_mirror") mirror = value != 0;
-            else if (key == "file_sharing") file_sharing = value != 0;
+            else if (key == "file_sharing_on") file_sharing = value != 0; // the old file_sharing line is not read: sharing starts off once (1.0.0)
             else if (key == "find_moved") find_moved = uint8_t(std::clamp(value, 0, int(FindCount) - 1));
             else if (key == "usb_device") { // usb_device=OUT,LEVEL,GAIN,NAME, newest first
                 int o = 2, l = 0, g = 0, used = 0;

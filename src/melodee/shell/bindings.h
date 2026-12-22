@@ -47,11 +47,12 @@ struct Binding {
         EventVelocity, EventLength,                // Step Edit: the selected event (length in steps of Q)
         EventChance,                               // Roll, K3: the note in focus, percent
         // Sample Mode (parity phase 4), the last pad hit; TrimZoom's id is the handle it closes in on (0 start, 1 end, 2 loop)
-        PadLoopPoint, PadLoop, PadMono, PadLink, PadOffset, PadVelSense, PadDecayFrom,
+        PadLoopPoint, PadLoop /* id 1: 0-3, LoopWay */, PadMono, PadLink, PadOffset, PadVelSense, PadDecayFrom,
         PadFilterType, PadCutoff, PadResonance, PadFAttack, PadFDecay, PadFSustain, PadFRelease, PadFAmount,
         PadWarp, PadBeats,                         // PadWarp: 0 Off, 1..151 50..200 %, 152 Seq
         ChopEnd, ChopZoom,                         // Chop (parity phase 5): K2 the slice's end (ms); Shift + K1 / K2 zoom (id 0 start, 1 end)
         RecSource,                                 // Record and Input Config (parity phase 6): index into input_choices()
+        NoteSound, NotePlay, NoteBends, NoteRange, NoteSensitivity, // Record to notes (UiState::note_knobs)
         RecTap,                                    // Shift + K1 there, the Track source: 0 Pre FX, 1 Post FX
         KnobParam,                                 // Knob FX (parity phase 7), id: the effect's parameter 0..5
         CompAttack, CompRelease, CompAmount, CompBoost, // the master compressor (parity phase 7)
@@ -68,6 +69,10 @@ struct Binding {
         // shares; on MIX the loop track's strip (id: the loop).
         LoopPick, LoopLength, LoopLevel, LoopFeedback, LoopQuantize, LoopThen, LoopPan, LoopSend, LoopBus,
         PluginParam,                               // a plug-in's parameter (docs/MELODEE.md), id: plugin_binding(), 0..plugin_param_max
+        // A knob of a plug-in's own page that is none of its parameters (a Schwung module's list, file list, drawn
+        // page: plugin/plugin_screen.h ScreenKnobs), turned by the pot's detents (Context::plugin_screen_pot()); never
+        // applied as a value. id: plugin_binding(entry, plugin_screen_slot + k).
+        PluginTurn,
         // Ratchets (roadmap P1), on the TRIG row of Steps (B1 again) and Roll (B2 again): Steps' step in hand (on a
         // kit its lane's notes), Roll's note in focus; the pitch ramp a kit pad's (Shift + K2).
         StepRatchet, StepRamp, StepPitchRamp, EventRatchet, EventRamp, EventPitchRamp,
@@ -161,6 +166,7 @@ struct Binding {
         // time signature, one of the stock app's thirteen (model/project.h stock_signatures); RT Swing 0-100 %.
         StockLength, StockBars, StockDivision, StockSignature, RtSwing,
         RollZoom, // Roll's Shift + K3: the view's width, a stop of roll_zoom_stops() (shell/roll.h)
+        NoteFxValue, // MIDI FX: a value of an effect on the selected track, id note_fx_binding() (shell/note_fx_view.h). The last: key() checks it
     };
     Kind kind = Kind::None;
     int32_t id = 0;      // Param: the parameter
@@ -168,7 +174,9 @@ struct Binding {
     // Which control this is, for pickup; a song clip's index may move as clips change, so it is left out.
     uint32_t key(unsigned track) const {
         bool clip = kind == Kind::SongPattern || kind == Kind::SongLength;
-        return uint32_t(kind) << 24 | uint32_t(clip ? 0 : uint16_t(id)) << 8 | track;
+        // The kind's low eight bits at the top, its next four over the track's: never kept in a file, so free to change.
+        static_assert(unsigned(Kind::NoteFxValue) < 4096 && track_count <= 16, "a kind and a track have their own bits in a key");
+        return uint32_t(uint8_t(kind)) << 24 | uint32_t(clip ? 0 : uint16_t(id)) << 8 | (uint32_t(kind) >> 8) << 4 | track;
     }
     bool bound() const { return kind != Kind::None && max > min; }
     float fraction() const { return max > min ? float(value - min) / float(max - min) : 0; }
@@ -192,6 +200,11 @@ Binding stock_card(const Track& track, const Binding& b);
 // turns that one instead, as on the MPC; the card shows a Shift mark.
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern, bool shift);
+// Stage's PLAY page of a kit pad on a device with eight knobs (melodee/move/): all it has, a knob each: Mono, mute group,
+// offset, Pad Link, Note On, Reverse, the loop (Off, On, Ping-pong, Quantum) and its crossfade. `on` false on any other
+// page, with no sample, a step held (its locks) or Knob FX holding the knobs: the cards then.
+struct PlayKnobs { bool on = false; std::array<Binding, 8> knobs {}; };
+PlayKnobs pad_play_knobs(const Project& project, const UiState& ui);
 // The page's own cards, and its Shift row (unbound where a card has none).
 std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
 std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
@@ -275,6 +288,9 @@ inline void fx_door_step(UiState& ui, const Chain& chain, unsigned n, int way) {
 // The effect in hand's three on K1-K3 on any door, its FX page's row (fx_row); `shift_row` its other one. A plug-in's
 // own three (none on Shift); none on the plus.
 std::array<Binding, 3> door_effect_cards(const Project& project, const UiState& ui, unsigned chain, bool shift_row);
+// A plug-in's row of three, as the shell last read it into the panel (plugin/plugin_panel.h), or the three its own
+// screen names; none while another plug-in's panel is up or it is still loading.
+std::array<Binding, 3> plugin_cards(const UiState& ui, unsigned entry);
 // The parameter a knob position of an effect holds (row * 3 + knob): as stored, but the Compressor's knobs keep the
 // mixer strip COMP's order ((b) step 7): THRESH, RATIO, ATTACK; Shift RELEASE, MIX, MAKEUP (KEY its own row after).
 unsigned fx_knob_param(uint8_t kind, unsigned position);
@@ -289,8 +305,8 @@ inline unsigned pattern_bars(const Project& project, const Pattern& pattern, uns
     const unsigned bar = std::max(1u, project.bar_ticks(n));
     return std::max(1u, unsigned((pattern.length + bar - 1) / bar));
 }
-// K1's pattern length card: 1, 2, 3 .. 16, 24 .. 128 bars by index, and -1 Free below them on an empty pattern whose sequence
-// has no notes on another track (shell/free_length.h). A Free pattern shows the length a take on it would get.
+// K1's pattern length card: 1, 2, 3 .. 16, 24 .. 128 bars by index, and -1 Free below them on an empty pattern
+// (shell/free_length.h). A new one beside other tracks' notes shows the length a take on it would get.
 Binding length_card(const Project& project, const UiState& ui, const Pattern& pattern);
 // Warp on its card: 0 Off, 1..151 for 50..200 %, 152 Seq; and back.
 constexpr int warp_card_seq = 152;

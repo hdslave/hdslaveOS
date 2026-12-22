@@ -3,6 +3,7 @@
 #include "melodee/move/move_layer.h"
 #include "melodee/move/move_lights.h"
 #include "melodee/shell/context.h"
+#include "melodee/shell/options_sheet.h"
 #include "melodee/shell/screen_view.h"
 #include "melodee/shell/shell.h"
 #include "melodee/shell/undo_scope.h"
@@ -72,6 +73,7 @@ void MoveLayer::edit(uint32_t now, const std::function<void(Context&)>& job) {
     shell.console(now, [&](Context& c) {
         PageEdit step(c, B::WheelPush, false);
         job(c);
+        options_follow(c);
         step.finish();
     });
 }
@@ -80,17 +82,17 @@ void MoveLayer::edit_steps(uint32_t now, const std::function<void(Context&)>& jo
     if (!deliver) return;
     shell.console(now, [&](Context& c) {
         const UndoScope scope = pattern_scope(c.project, c.ui);
-        if (c.held(scope) || c.ui.recording) { job(c); return; } // the held step's (or a take's) step takes it in
+        if (c.held(scope) || c.take_keeps(scope)) { job(c); return; } // the held step's (or a take's) step takes it in
         c.close_gesture();
         auto step = c.scope_edit(scope, scope_name(c.project, c.ui, scope));
         const unsigned pushes = c.edits.pushes;
         job(c);
-        if (step && c.edits.pushes == pushes && !c.ui.recording && c.finish_scope(*step)) { c.edits.push(std::move(*step)); c.dirty = true; }
+        if (step && c.edits.pushes == pushes && !c.take_keeps(scope) && c.finish_scope(*step)) { c.edits.push(std::move(*step)); c.dirty = true; }
     });
 }
 
 void MoveLayer::look(uint32_t now, const std::function<void(Context&)>& job) {
-    if (deliver) shell.console(now, [&](Context& c) { job(c); });
+    if (deliver) shell.console(now, [&](Context& c) { job(c); options_follow(c); });
 }
 
 // ---------------------------------------------------------------- where the app is
@@ -148,7 +150,9 @@ Where MoveLayer::where_in(const Context& c) {
 // ---------------------------------------------------------------- input
 
 void MoveLayer::input(const MoveInput& e, uint32_t now) {
+    const uint32_t played = e.kind == MoveInput::Kind::Pad && e.down && e.index < handed.size() ? handed[e.index].exchange(0, std::memory_order_relaxed) : 0;
     if (page_input(e, now)) {
+        end_handed(played, now);
         processed_ns.store(e.timestamp_ns, std::memory_order_release);
         return;
     }
@@ -191,8 +195,8 @@ void MoveLayer::input(const MoveInput& e, uint32_t now) {
         if (pad < 16) mpc_pad(pad, false, 0, now);
         else look(now, [&](Context& c) { c.play_pad(pad, 0, false); });
     }
-    // Loop let go ends Fill.
-    if (filling && e.kind == MoveInput::Kind::Button && e.button() == move_surface::Button::Loop && !e.down) {
+    // Capture let go ends Fill.
+    if (filling && e.kind == MoveInput::Kind::Button && e.button() == move_surface::Button::Capture && !e.down) {
         filling = false;
         look(now, [](Context& c) { c.fill(false); });
     }
@@ -212,7 +216,8 @@ void MoveLayer::input(const MoveInput& e, uint32_t now) {
 // A module's own page (Canvas: a Schwung module's, entered from the Device View), as Schwung's shim hands the Move to
 // its shadow UI: the knobs' touches to it (its knob overlay), the pads too, and while its keyboard has them
 // (screen_key_pads) to it alone, playing nothing; their pressure then too. True: the page took it alone. A press it
-// took alone has its let-go and pressure go to it alone, wherever the app is by then.
+// took alone has its let-go and pressure go to it alone, wherever the app is by then; a let-go whose press it did not
+// take (it played the track, or came before the page opened) is never its alone, so the track's note ends.
 bool MoveLayer::page_input(const MoveInput& e, uint32_t now) {
     using Kind = MoveInput::Kind;
     const bool knob_touch = e.kind == Kind::Touch && e.index < move_surface::knobs;
@@ -231,6 +236,7 @@ bool MoveLayer::page_input(const MoveInput& e, uint32_t now) {
         if (e.kind == Kind::Pad && !e.down) page_pads &= ~bit;
         return true;
     }
+    if (e.kind == Kind::Pad && !e.down) return false;
     return taken;
 }
 
@@ -293,7 +299,7 @@ void MoveLayer::use(const Use& u, uint32_t now) {
 }
 
 bool MoveLayer::run(Job job, const Use& u, const Where& w, uint32_t now) {
-    return pad_job(job, u, w, now) || step_job(job, u, w, now) || door_job(job, u, w, now) || track_job(job, u, w, now)
+    return new_track_job(job, u, w, now) || pad_job(job, u, w, now) || step_job(job, u, w, now) || door_job(job, u, w, now) || track_job(job, u, w, now)
         || knob_job(job, u, w, now) || wheel_job(job, u, w, now) || key_job(job, u, w, now) || more_job(job, u, w, now)
         || rest_job(job, u, w, now);
 }

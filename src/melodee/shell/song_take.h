@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "melodee/model/project.h"
+#include "melodee/shell/history.h"
 #include <algorithm>
 #include <cstdint>
 
@@ -9,6 +10,18 @@
 // playing makes a clip where the take starts, of the track's first empty pattern no clip plays. The song keeps only
 // the bars reached by the take. The copy the engine plays adds one extra bar so recording can cross the next bar line.
 namespace melodee {
+
+// From the end of a song's take until its file is whole, its clip has this mark for a region, which plays as none. Whatever
+// is done meanwhile takes the mark along, in the clips and in the history's copies of them, and the take goes in wherever
+// the mark is found (Context::land_song_take()). One take at a time.
+inline AudioRegion song_take_mark() { AudioRegion r; r.take_frames = UINT32_MAX; return r; }
+inline bool awaits_take(const Pattern& p) { return !p.audio.take && p.audio.take_frames == UINT32_MAX; }
+// The take in place of each mark an edit keeps; how many there were.
+inline unsigned fill_take(Edit& edit, const AudioRegion& region) {
+    unsigned count = 0;
+    edit_patterns(edit, [&](Pattern& p) { if (awaits_take(p)) { p.audio = region; ++count; } });
+    return count;
+}
 
 // The track's first pattern with nothing in it that no clip on its lane plays (-1: none).
 inline int song_take_pattern(const Song& song, const PatternBank& bank, unsigned track) {

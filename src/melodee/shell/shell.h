@@ -26,7 +26,9 @@
 #include "melodee/shell/ui_state.h"
 #include "runtime/app.h"
 #include "surface/leds.h"
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -79,6 +81,10 @@ public:
     // down, Trim's handles by the view). The knob's own position is let go: it picks the value up again.
     Binding console_card(unsigned n, bool shift);
     void console_turn(unsigned n, bool shift, int steps, bool fine, uint32_t now_ms);
+    // A page where each of a device's eight knobs has a value of its own (pad_play_knobs()): knob `n`'s, `on` false on
+    // the pages of cards; turned, false there too.
+    Binding console_knob(unsigned n, bool& on);
+    bool console_knob_turn(unsigned n, int steps, bool fine, uint32_t now_ms);
     // MIDI thread (parity phase 9, shell/midi_io.cpp): MIDI in from an external port, its loss, and the timed output.
     void midi(const MidiPortInfo& port, const MidiPacket& packet, uint32_t now_ms);
     void midi_lost();
@@ -98,6 +104,8 @@ public:
     unsigned usb_dev_out() const { return dev_out.load(std::memory_order_relaxed); }
     float usb_dev_out_gain() const { return dev_out_gain.load(std::memory_order_relaxed); }
     float usb_dev_in_gain() const { return dev_in_gain.load(std::memory_order_relaxed); }
+    // Any thread: Input Config's gain as a factor, as the engine applies it to the input source (Command RecordGain).
+    float input_gain() const { return in_gain.load(std::memory_order_relaxed); }
     // MIDI thread: the USB audio devices on the port, from the service thread.
     void usb_cards(const std::vector<std::string>& names, uint32_t now_ms);
     unsigned screen() const { return screen_wanted.load(std::memory_order_relaxed); } // brightness %, 0: leave it
@@ -162,6 +170,8 @@ public:
     void set_store(ProjectStore* store) { store_ = store; context_.store = store; ui_.starting = store != nullptr; }
     void set_input(InputRoute* input) { input_ = input; context_.input = input; }
     void set_plugins(PluginRack* plugins) { context_.plugins = plugins; } // the app's plug-in rack (plugin/plugin_rack.h)
+    void set_modules(schwung::Manager* modules) { context_.modules = modules; } // the app's Schwung manager, where it installs (schwung/manager.h)
+    void set_plugin_store(store::Store* store) { context_.plugin_store = store; } // and its plug-in store (store/store.h)
     void set_printer(PrintEngine* printer) { context_.printer = printer; } // the app's print engine (shell/print_engine.h)
     void print(const Context::PrintAsk& ask) { // MIDI thread: `melodee-print`
         std::lock_guard<std::mutex> guard(lock);
@@ -243,14 +253,14 @@ private:
     std::atomic<uint32_t> audio_wanted {44100u | 3u << 20}; // rate | periods << 20
     uint32_t screen_lead_us = 0; // set_screen_lead()
     std::atomic<uint32_t> mirror_wanted {3u << 1}; // on | size << 1 | 60 fps << 4: off, 1280 x 960, 30 fps
-    std::atomic<bool> usb_full {true}, usb_direct {true}, usb_submixes {false}, file_sharing_wanted {true};
+    std::atomic<bool> usb_full {true}, usb_direct {true}, usb_submixes {false}, file_sharing_wanted {false};
     std::atomic<float> direct_gain {1.0f};
     std::atomic<bool> dimmed_ {false}, working_ {true}; // working until the first pass says otherwise: the start is at full speed
     std::atomic<uint32_t> quiet_since_ {0};
     std::atomic<uint8_t> cpu_wanted {Settings::CpuFull}, refresh_wanted {30};
     uint32_t last_busy_ = 0; // MIDI thread: when something last played, recorded or worked (power_tick())
     std::atomic<uint8_t> dev_out {2};
-    std::atomic<float> dev_out_gain {1.0f}, dev_in_gain {1.0f};
+    std::atomic<float> dev_out_gain {1.0f}, dev_in_gain {1.0f}, in_gain {1.0f};
     void want_audio_format() {
         audio_wanted.store(ui_.settings.audio_rate | uint32_t(ui_.settings.audio_periods) << 20, std::memory_order_relaxed);
         mirror_wanted.store(uint32_t(ui_.settings.mirror) | uint32_t(ui_.settings.mirror_size & 7) << 1 | uint32_t(ui_.settings.mirror_fps == 60) << 4,
@@ -263,6 +273,7 @@ private:
         dev_out.store(ui_.settings.usb_dev_out % 3, std::memory_order_relaxed);
         dev_out_gain.store(ui_.settings.usb_dev_level_gain(), std::memory_order_relaxed);
         dev_in_gain.store(ui_.settings.usb_dev_in_gain(), std::memory_order_relaxed);
+        in_gain.store(std::pow(10.0f, std::clamp<int>(ui_.settings.input.gain, -24, 24) / 20.0f), std::memory_order_relaxed);
     }
     std::atomic<unsigned> power {0};
     unsigned power_seen = 0;
@@ -304,7 +315,8 @@ private:
     MidiIo midi_io;
     unsigned store_seen = ~0u, settings_seen = ~0u, sounds_seen = ~0u;
     bool settings_loaded = false;
-    int leave_after_save = -1; // the saves count to wait for before leaving
+    bool open_seq_ = false; // the project just loaded was saved in SEQ (issue 201)
+    int leave_after_save = -1; // the save (its number, Context::save_state(); 0 none) to wait for before leaving; -1 not leaving
     bool off_after_save = false; // and then turn the MPC off instead of starting the stock app
     uint32_t off_saved_at = 0;   // when the save to turn off after landed (ms): the MPC turns off a second later
     std::atomic<uint32_t> page_track {0}, pad_sample {0}, pad_frames {0}, tempo_now {0}; // copies for summary()

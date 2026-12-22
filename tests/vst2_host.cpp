@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // Melodee's VST2 host (plugin/vst2_instance.h) against tests/vst2_fixture.cpp: opening it, its parameters and output,
 // and its own screen (sdk/melodee-screen/melodee_screen.h, answered through the SDK host): the two-step handshake, drawing, inputs, redraws, the
-// block it asks for, and K1-K3. Built and run by tests/test_plugin_hosts.py on aarch64 Linux, with Melodee's objects.
+// block it asks for, and K1-K3; and the notes a plug-in sends. Built and run by tests/test_plugin_hosts.py on aarch64
+// Linux, with Melodee's objects.
 // With a bridge folder (vst2_bridge32 and armhf/, as the support pack has them) and an armv7 build of the fixture,
 // the same through the 32-bit bridge (plugin/vst2_bridge_instance.h); that needs a machine that runs armv7 (the MPC).
 #include "melodee/plugin/vst2_bridge_instance.h"
@@ -14,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <tuple>
+#include <vector>
 
 using namespace melodee;
 
@@ -31,6 +34,32 @@ float run(juce::AudioPluginInstance& p) {
     p.processBlock(buffer, midi);
     return buffer.getMagnitude(0, 0, block);
 }
+// One block of a plug-in with no audio: what is in the MidiBuffer after it, as (frame, status, data, data).
+using Sent = std::tuple<int, int, int, int>;
+std::vector<Sent> notes(juce::AudioPluginInstance& p, std::initializer_list<std::pair<int, juce::MidiMessage>> midi = {}) {
+    juce::AudioBuffer<float> buffer(2, block);
+    buffer.clear();
+    juce::MidiBuffer events;
+    for (auto& [at, m] : midi) events.addEvent(m, at);
+    p.processBlock(buffer, events);
+    CHECK(buffer.getMagnitude(0, 0, block) == 0.0f);
+    std::vector<Sent> out;
+    for (const auto m : events) out.emplace_back(m.samplePosition, m.data[0], m.numBytes > 1 ? m.data[1] : 0, m.numBytes > 2 ? m.data[2] : 0);
+    return out;
+}
+// The song plays at 100 BPM from quarter note 9, in a loop of 8 to 12 or in none.
+struct Head final : juce::AudioPlayHead {
+    bool looping = false;
+    juce::Optional<PositionInfo> getPosition() const override {
+        PositionInfo at;
+        at.setIsPlaying(true);
+        at.setBpm(100.0);
+        at.setPpqPosition(9.0);
+        at.setIsLooping(looping);
+        if (looping) at.setLoopPoints(LoopPoints {8.0, 12.0});
+        return at;
+    }
+};
 } // namespace
 
 int main(int argc, char** argv) {
@@ -94,6 +123,22 @@ int main(int argc, char** argv) {
         CHECK(screen->screenInput(mute, used) && used && screen->screenKeys() == 0);
         std::array<int, 3> controls {};
         CHECK(screen->screenControls(controls) && controls[0] == 0 && controls[1] == 1 && controls[2] == -1);
+        if (!bridged) { // the song's loop, in quarter notes, with its two flags; none: both clear
+            auto time = reinterpret_cast<void (*)(vst2::TimeInfo*)>(dlsym(dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD), "fixture_time"));
+            CHECK(time != nullptr);
+            Head head;
+            tone->setPlayHead(&head);
+            for (const bool looping : {true, false}) {
+                head.looping = looping;
+                run(*tone);
+                vst2::TimeInfo heard {};
+                if (time) time(&heard);
+                constexpr int32_t loop = 1 << 2 | 1 << 12; // VST 2.4: kVstTransportCycleActive, kVstCyclePosValid
+                CHECK(heard.ppqPos == 9 && (heard.flags & loop) == (looping ? loop : 0));
+                CHECK(heard.cycleStartPos == (looping ? 8 : 0) && heard.cycleEndPos == (looping ? 12 : 0));
+            }
+            tone->setPlayHead(nullptr);
+        }
         tone->releaseResources();
     }
     { // A plug-in that says it has no screen, though it answers the vendor call: none taken.
@@ -105,6 +150,34 @@ int main(int argc, char** argv) {
         sample_screen_frame_t frame {};
         CHECK(screen && !screen->screenDraw(frame, changed));
         unsetenv("FIXTURE_NO_SCREEN");
+    }
+    if (!bridged) { // Notes it sends (design: MIDI FX, The plug-in slot): no audio, and the MidiBuffer holds what it sent.
+        using M = juce::MidiMessage;
+        using V = std::vector<Sent>;
+        setenv("FIXTURE_NOTES", "1", 1);
+        auto p = load(error);
+        unsetenv("FIXTURE_NOTES");
+        CHECK(p != nullptr);
+        if (!p) return 1;
+        CHECK(p->getName() == "Test Notes" && p->acceptsMidi() && p->producesMidi());
+        CHECK(p->getTotalNumInputChannels() == 0 && p->getTotalNumOutputChannels() == 0);
+        p->prepareToPlay(rate, block);
+        CHECK((notes(*p, {{0, M::noteOn(1, 60, juce::uint8(100))}, {17, M::noteOn(1, 64, juce::uint8(1))}, {127, M::noteOff(1, 60)}}) // block 1: processEvents
+               == V {{0, 0x90, 67, 100}, {17, 0x90, 71, 1}, {127, 0x80, 67, 0}}));
+        CHECK((notes(*p, {{5, M::noteOn(2, 60, juce::uint8(90))}, {9, M::noteOff(2, 60)}}) == V {{5, 0x90, 67, 90}, {9, 0x80, 67, 0}})); // processReplacing
+        CHECK(notes(*p, {{5, M::noteOn(3, 60, juce::uint8(90))}}).empty());                                                 // another thread
+        CHECK((notes(*p, {{6, M::aftertouchChange(1, 67, 33)}, {7, M::controllerEvent(1, 1, 5)}}) == V {{6, 0xa0, 67, 33}})); // no controllers
+        CHECK((notes(*p, {{0, M::controllerEvent(1, 21, 0)}}) == V {{0, 0x90, 51, 127}, {127, 0x90, 50, 127}})); // out of the block: its nearest end
+        auto many = notes(*p, {{0, M::controllerEvent(1, 20, 0)}});                                            // full: the end is kept
+        CHECK(many.size() == 512 && many.back() == Sent(3, 0x80, 0, 0) && many[510] == Sent(0, 0x90, 10, 127));
+        for (int n = 0; n < 3; ++n) CHECK(notes(*p).empty());
+        // Block 10: one of its own, sent before the one of processReplacing at an earlier frame.
+        CHECK((notes(*p, {{40, M::noteOn(2, 61, juce::uint8(100))}, {101, M::noteOn(1, 60, juce::uint8(100))}})
+               == V {{40, 0x90, 68, 100}, {100, 0x90, 100, 64}, {101, 0x90, 67, 100}}));
+        CHECK((notes(*p) == V {{0, 0x80, 100, 0}}));
+        p->releaseResources();
+        auto tone = load(error);
+        CHECK(tone && !tone->producesMidi());
     }
     if (failures) return 1;
     std::puts(bridged ? "vst2 bridge ok" : "vst2 ok");

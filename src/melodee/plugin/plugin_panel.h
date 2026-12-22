@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "melodee/model/limits.h"
+#include "melodee/plugin/plugin_screen.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -18,6 +19,9 @@
 namespace melodee {
 
 enum class PluginStatus : uint8_t { None, Loading, Ready, Failed, Crashed };
+// A Failed plug-in's error when its file is not on the card (a plug-in or a Schwung module removed, the project
+// kept): any kind, as the rack looks before it opens one. Shown NOT INSTALLED (pages/common.h plugin_trouble()).
+inline constexpr char plugin_not_on_card[] = "Not on the card";
 
 struct PluginPanelParam {
     bool used = false;
@@ -47,8 +51,12 @@ struct PluginPanel {
     // drawn at least once, and `params` hold the three it puts on K1-K3 (bound as plugin_screen_slot + k).
     bool has_screen = false;
     bool screen = false;
+    std::array<int, 3> screen_params {-1, -1, -1}; // while `screen`: which parameters of the plug-in K1-K3 are, by index
     uint8_t screen_keys = 0;       // the printed buttons that screen's page takes (screen_key_mute, screen_key_erase)
     uint64_t screen_given = 0;     // inputs its screen had been handed when this was read (PluginRack::set_screen_param)
+    // Its page's knobs three at a time where it has more than K1-K3 (a Schwung module's on the MPC): the set in hand,
+    // `screen_set.sets` 0 none. A cell turned by detents is bound as a turn (Binding::Kind::PluginTurn).
+    ScreenKnobs screen_set {};
     // That page's own lights (plugin/plugin_screen.h ScreenLights, 0xRRGGBB, ScreenLights::none where it lights none),
     // `page_lit` it lights any; and its words for a screen reader, the latest (`said_serial` a new number each, 0 none).
     bool page_lit = false;
@@ -174,6 +182,8 @@ constexpr unsigned plugin_index_slot = 0x4000;
 constexpr bool plugin_binding_indexed(int32_t id) {
     return plugin_binding_shown(id) >= plugin_index_slot && plugin_binding_shown(id) < plugin_screen_slot;
 }
+// Its own screen takes its knobs three at a time (screen_key_sets): Shift + K1-K3 turn them too.
+inline bool plugin_takes_shift(const PluginPanel& panel) { return panel.screen && (panel.screen_keys & screen_key_sets); }
 // Which of K1-K3 a binding id is on.
 constexpr unsigned plugin_binding_k(int32_t id) {
     return plugin_binding_shown(id) >= plugin_screen_slot ? (plugin_binding_shown(id) - plugin_screen_slot) % 3 : plugin_binding_shown(id) % 3;

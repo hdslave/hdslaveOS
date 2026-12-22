@@ -27,6 +27,7 @@
 #include "melodee/pages/common.h"
 #include "melodee/pages/pages.h"
 #include "melodee/shell/bindings.h"
+#include "melodee/shell/device_jobs.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/screen_view.h"
 #include "melodee/ui/app_look.h"
@@ -37,20 +38,8 @@
 namespace melodee {
 namespace {
 using namespace ui;
-// A device's sheet: Presets only on a plug-in that has some (its programs, PRESETS); Transport on a plug-in, after
-// Bypass (whether it hears Play and Stop).
-enum class Action : uint8_t { Change, Presets, Bypass, Transport, Left, Right, Remove };
-using Actions = std::array<Action, 7>;
-unsigned device_actions(const UiState& ui, const EffectSlot& slot, Actions& out) {
-    unsigned n = 0;
-    bool plugin = slot.kind == plugin_effect_kind;
-    out[n++] = Action::Change;
-    if (plugin && ui.plugin_panel.entry == unsigned(slot.params[0]) && ui.plugin_panel.programs > 0) out[n++] = Action::Presets;
-    out[n++] = Action::Bypass;
-    if (plugin) out[n++] = Action::Transport;
-    for (Action a : {Action::Left, Action::Right, Action::Remove}) out[n++] = a;
-    return n;
-}
+int plugin_entry(const EffectSlot& slot) { return slot.kind == plugin_effect_kind ? int(slot.params[0]) : -1; }
+unsigned device_actions(const UiState& ui, const EffectSlot& slot, DeviceJobs& out) { return device_jobs(ui.plugin_panel, plugin_entry(slot), out); }
 
 juce::String bus_name(unsigned bus) { return juce::String("BUS ") + char('A' + bus % bus_count); }
 // The picker's families: every one, but a sampler pad's own chain takes no plug-ins.
@@ -61,41 +50,25 @@ unsigned bus_of(const UiState& ui) { return ui.sends_bus % bus_count; } // the b
 // The picker: the families down the left, each with the glyph the strip uses for it and how many it holds; the
 // family in hand's effects in two columns on the right, names in Title Case; Plug-ins the card's folder.
 void picker(Paint& p, const Snapshot& s, juce::Colour c) {
-    constexpr float x = zone::pad, y = zone::picture_y + 4, w = zone::width - 2 * zone::pad, h = zone::picture_h - 8;
-    p.fill(x, y, w, h, colour::panel, 4);
-    p.fill(x + 106, y + 6, 1, h - 12, colour::line);
+    picker_panel(p);
     unsigned shown = families(s.ui.page);
     Family in_hand = Family(s.ui.picker_family % unsigned(Family::Count));
     for (unsigned f = 0; f < shown; ++f) {
         FamilyList list {};
         unsigned count = family_effects(Family(f), list);
         bool on = f == s.ui.picker_family, focus = on && !s.ui.picker_items;
-        float fy = y + 4 + f * 19.5f;
-        if (on) p.fill(x + 4, fy, 98, 18, focus ? colour::raised : colour::surf, 3);
-        icon(p, family_icon(Family(f)), x + 9, fy + 3.5f, 11, on ? c : colour::mid, 1.4f);
-        p.text(family_name(Family(f)), x + 26, fy, 60, 18, plain(on ? colour::text : colour::mid, type::small, on ? Weight::SemiBold : Weight::Medium));
-        juce::String n = Family(f) == Family::Plugins ? (s.plugins.root.empty() ? juce::String() : juce::String(int(s.plugins.files.size()))) : juce::String(count);
-        p.text(n, x + 4, fy, 94, 18, plain(on ? c : colour::dim, type::small, Weight::SemiBold), juce::Justification::centredRight);
+        juce::String n = Family(f) == Family::Plugins ? (s.plugins.root.empty() || s.plugins.note_fx || s.plugins.looking ? juce::String() : juce::String(int(s.plugins.files.size()))) : juce::String(count);
+        picker_family(p, f, family_icon(Family(f)), family_name(Family(f)), n, on, focus, c);
     }
-    float cx = x + 114, cw = (w - 114 - 8 - 4) / 2;
     if (in_hand == Family::Plugins) { // the card's Plugins folder, one Push away
-        bool on = s.ui.picker_items;
-        if (on) p.fill(cx, y + 6, cw * 2 + 4, 20, c, 3);
-        icon(p, Icon::Folder, cx + 6, y + 10, 12, on ? colour::bg : colour::sec, 1.4f);
-        p.text("Plugins", cx + 24, y + 6, cw * 2 - 30, 20, plain(on ? colour::bg : colour::sec, type::body, Weight::Medium));
-        icon(p, Icon::ChevronRight, cx + cw * 2 - 12, y + 11, 10, on ? colour::bg : colour::dim, 1.6f);
+        picker_plugins(p, s.ui.picker_items, c);
         return;
     }
     FamilyList list {};
     unsigned count = family_effects(in_hand, list);
     for (unsigned n = 0; n < count; ++n) {
         const auto& info = effect_info(list[n]);
-        bool on = s.ui.picker_items && n == s.ui.picker_item;
-        float ix = cx + (n / 6) * (cw + 4), iy = y + 6 + (n % 6) * 22;
-        if (on) p.fill(ix, iy, cw, 20, info.built ? c : colour::raised, 3);
-        juce::String name = name_case(juce::String(info.name).toUpperCase()); // Title Case: "Tape Echo"
-        auto style = plain(on && info.built ? colour::bg : info.built ? colour::sec : colour::dim, type::body, on ? Weight::SemiBold : Weight::Regular);
-        p.text(name, ix + 6, iy, cw - 8, 20, p.fit(name, style, cw - 8, type::floor));
+        picker_effect(p, n, name_case(juce::String(info.name).toUpperCase()), info.built, s.ui.picker_items && n == s.ui.picker_item, c); // Title Case: "Tape Echo"
     }
 }
 
@@ -166,7 +139,7 @@ void draw(Paint& p, const Snapshot& s) {
         const unsigned last = s.track().last_pad % sampler_pads;
         const auto& sound = s.track().pads[last];
         const bool flattening = s.ui.flatten_track == int8_t(s.ui.track % track_count) && s.ui.flatten_pad == last;
-        if (s.ui.flatten_track >= 0) h.left.push_back(pill(Icon::Wav, flattening ? "FLATTEN" : "FLATTEN T" + juce::String(s.ui.flatten_track + 1), colour::amber));
+        if (s.ui.flatten_track >= 0) h.left.push_back(pill(Icon::Wav, s.ui.flatten_saves ? juce::String("SAVE") : flattening ? juce::String("FLATTEN") : "FLATTEN T" + juce::String(s.ui.flatten_track + 1), colour::amber));
         auto shift_b1 = [&](const char* job) { // B3 steps FX with Shift held too: it stays
             shift = own_marks() ? keys : SoftKeys {{"", "", ""}, -1, c};
             shift->labels[0] = job;
@@ -195,9 +168,10 @@ void draw(Paint& p, const Snapshot& s) {
         h.left.push_back(pill("SLOT " + juce::String(cursor + 1), c));
         keys.glyphs = {}; keys.after = {};
     }
-    if (s.ui.fx_panel && plugin_screen_shown(s)) { // the plug-in's full page under the hub's keys
+    if (s.ui.fx_panel && plugin_screen_shown(s)) { // the plug-in's full page under the hub's keys (below its top: B1 BACK)
+        plugin_up_key(keys, s);
         frame_keys(p, s, keys);
-        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::height) - float(s.plugin_picture->height));
+        draw_plugin_screen(p, s);
         return;
     }
     frame(p, s, keys, h);
@@ -212,26 +186,13 @@ void draw(Paint& p, const Snapshot& s) {
 
     if (s.ui.sheet_open && cursor < count) {
         const auto& slot = chain.slots[cursor];
-        Actions actions {};
-        unsigned rows = device_actions(s.ui, slot, actions);
+        DeviceJobs jobs {};
+        unsigned rows = device_actions(s.ui, slot, jobs);
         CardSheet m;
         m.chip = "SLOT " + juce::String(cursor + 1); m.chip_colour = c; m.accent = c;
         m.title = effect_info(EffectKind(slot.kind)).name;
         if (plugin_slot(slot)) m.title = plugin_name(s, unsigned(slot.params[0])); // its own name, as the strip says it
-        for (unsigned r = 0; r < rows; ++r)
-            switch (actions[r]) {
-            case Action::Change: m.items[r] = card_item(Icon::Swap, "CHANGE", ""); break;
-            case Action::Presets: m.items[r] = card_item(Icon::Star, "PRESETS", juce::String(int(s.ui.plugin_panel.programs))); break;
-            case Action::Bypass: m.items[r] = card_toggle(Icon::Power, "BYPASS", bool(slot.bypass)); break;
-            case Action::Transport: {
-                bool on = unsigned(slot.params[0]) < max_plugins && s.project.plugins[unsigned(slot.params[0])].transport;
-                m.items[r] = card_toggle(Icon::Play, "TRANSPORT", on);
-                break;
-            }
-            case Action::Left: m.items[r] = card_item(Icon::ArrowLeft, "MOVE LEFT", "", false, false, cursor == 0); break;
-            case Action::Right: m.items[r] = card_item(Icon::ArrowRight, "MOVE RIGHT", "", false, false, cursor + 1 >= count); break;
-            case Action::Remove: m.items[r] = card_item(Icon::Trash, "REMOVE", "", false, true); break;
-            }
+        for (unsigned r = 0; r < rows; ++r) m.items[r] = device_card(s, jobs[r], plugin_entry(slot), slot.bypass, cursor, count);
         m.count = rows; m.current = s.ui.sheet_row % rows;
         card_sheet(p, m);
     }
@@ -264,13 +225,7 @@ void row_step(Context& c, int way) {
     const auto& chain = c.project.chain(n);
     unsigned cursor = c.ui.fx_cursor[at];
     if (cursor < chain.count() && plugin_slot(chain.slots[cursor])) {
-        unsigned entry = unsigned(chain.slots[cursor].params[0]);
-        const auto& panel = c.ui.plugin_panel;
-        if (entry >= max_plugins || panel.entry != entry || !panel.rows) return;
-        auto& row = c.ui.plugin_row[entry];
-        row = uint16_t(std::clamp<int>(row + way, 0, panel.rows - 1));
-        c.ui.plugin_panel.row = row;
-        c.plugin_panel_at = 0;
+        step_plugin_rows(c, unsigned(chain.slots[cursor].params[0]), way);
         return;
     }
     if (cursor >= chain.count()) return; // the plus: none
@@ -295,7 +250,7 @@ void wheel(Context& c, int delta) {
     if (ui.sheet_open) {
         const auto& chain = c.project.chain(n);
         unsigned k = std::min<unsigned>(ui.fx_cursor[at], chain.size - 1);
-        Actions actions {};
+        DeviceJobs actions {};
         unsigned rows = device_actions(ui, chain.slots[k], actions);
         ui.sheet_row = uint8_t(std::clamp<int>(ui.sheet_row + delta, 0, int(rows) - 1));
         return;
@@ -317,25 +272,22 @@ void push(Context& c) {
         return;
     }
     if (ui.sheet_open && cursor < chain.count()) {
-        Actions actions {};
+        DeviceJobs actions {};
         unsigned rows = device_actions(ui, chain.slots[cursor], actions);
         switch (actions[ui.sheet_row % rows]) {
-        case Action::Change: ui.picker_open = true; ui.picker_items = false; ui.picker_replaces = true; break;
-        case Action::Presets: ui.sheet_open = false; c.open_plugin_presets(unsigned(chain.slots[cursor].params[0])); return;
-        case Action::Bypass: c.toggle_bypass(n, cursor); return; // stays open to see it change
-        case Action::Transport: c.toggle_plugin_transport(unsigned(chain.slots[cursor].params[0])); return; // and this
-        case Action::Left: c.move_effect(n, cursor, -1); if (cursor) ui.fx_cursor[at] = uint8_t(cursor - 1); break;
-        case Action::Right: c.move_effect(n, cursor, 1); if (cursor + 1 < chain.count()) ui.fx_cursor[at] = uint8_t(cursor + 1); break;
-        case Action::Remove: c.set_effect(n, cursor, EffectKind::None); break;
+        case DeviceJob::Change: ui.picker_open = true; ui.picker_items = false; ui.picker_replaces = true; break;
+        case DeviceJob::Presets: ui.sheet_open = false; c.open_plugin_presets(unsigned(chain.slots[cursor].params[0])); return;
+        case DeviceJob::Bypass: c.toggle_bypass(n, cursor); return; // stays open to see it change
+        case DeviceJob::Transport: c.toggle_plugin_transport(unsigned(chain.slots[cursor].params[0])); return; // and this
+        case DeviceJob::Left: c.move_effect(n, cursor, -1); if (cursor) ui.fx_cursor[at] = uint8_t(cursor - 1); break;
+        case DeviceJob::Right: c.move_effect(n, cursor, 1); if (cursor + 1 < chain.count()) ui.fx_cursor[at] = uint8_t(cursor + 1); break;
+        case DeviceJob::Remove: c.set_effect(n, cursor, EffectKind::None); break;
         }
         ui.sheet_open = false;
         return;
     }
     if (cursor < chain.count()) { // the cards, Bypass lit (the likely job)
-        Actions actions {};
-        unsigned rows = device_actions(ui, chain.slots[cursor], actions);
-        ui.sheet_open = true; ui.sheet_row = 0;
-        for (unsigned r = 0; r < rows; ++r) if (actions[r] == Action::Bypass) ui.sheet_row = uint8_t(r);
+        ui.sheet_open = true; ui.sheet_row = device_bypass_row(ui.plugin_panel, plugin_entry(chain.slots[cursor]));
         return;
     }
     if (cursor < chain.size) { ui.picker_open = true; ui.picker_items = false; ui.picker_replaces = false; }
@@ -352,6 +304,7 @@ void soft(Context& c, int key) {
         if (key == 0) ui.sheet_open = false;
         return;
     }
+    if (ui.fx_panel && key == 0 && !ui.shift && c.plugin_screen_up()) return; // a module's page below its top: B1 BACK, up a level
     if (key == 0 && ui.shift && ui.page == PageId::PadFx && c.track().engine == EngineKind::Sampler) { // Shift + B1 FLATTEN
         c.flatten_pad();
         return;
@@ -360,11 +313,8 @@ void soft(Context& c, int key) {
         unsigned n = chain_here(c), cursor = ui.fx_cursor[UiState::cursor_of(n)];
         const auto& chain = c.project.chain(n);
         if (cursor < chain.count()) {
-            Actions actions {};
-            unsigned rows = device_actions(ui, chain.slots[cursor], actions);
             ui.fx_panel = false;
-            ui.sheet_open = true; ui.sheet_row = 0;
-            for (unsigned r = 0; r < rows; ++r) if (actions[r] == Action::Bypass) ui.sheet_row = uint8_t(r);
+            ui.sheet_open = true; ui.sheet_row = device_bypass_row(ui.plugin_panel, plugin_entry(chain.slots[cursor]));
         }
         return;
     }
@@ -398,6 +348,50 @@ void nudge(Context& c, int way) {
     fx_door_step(c.ui, c.project.chain(n), n, way);
 }
 } // namespace
+
+void picker_panel(Paint& p) {
+    constexpr float x = zone::pad, y = zone::picture_y + 4, w = zone::width - 2 * zone::pad, h = zone::picture_h - 8;
+    p.fill(x, y, w, h, colour::panel, 4);
+    p.fill(x + 106, y + 6, 1, h - 12, colour::line);
+}
+
+void picker_family(Paint& p, unsigned row, Icon glyph, const juce::String& name, const juce::String& count, bool on, bool focus, juce::Colour c) {
+    constexpr float x = zone::pad;
+    const float fy = zone::picture_y + 8 + row * 19.5f;
+    if (on) p.fill(x + 4, fy, 98, 18, focus ? colour::raised : colour::surf, 3);
+    icon(p, glyph, x + 9, fy + 3.5f, 11, on ? c : colour::mid, 1.4f);
+    p.text(name, x + 26, fy, 60, 18, plain(on ? colour::text : colour::mid, type::small, on ? Weight::SemiBold : Weight::Medium));
+    p.text(count, x + 4, fy, 94, 18, plain(on ? c : colour::dim, type::small, Weight::SemiBold), juce::Justification::centredRight);
+}
+
+void picker_effect(Paint& p, unsigned n, const juce::String& name, bool built, bool on, juce::Colour c) {
+    constexpr float cx = zone::pad + 114, cw = (zone::width - 2 * zone::pad - 114 - 8 - 4) / 2;
+    const float ix = cx + (n / 6) * (cw + 4), iy = zone::picture_y + 10 + (n % 6) * 22;
+    if (on) p.fill(ix, iy, cw, 20, built ? c : colour::raised, 3);
+    auto style = plain(on && built ? colour::bg : built ? colour::sec : colour::dim, type::body, on ? Weight::SemiBold : Weight::Regular);
+    p.text(name, ix + 6, iy, cw - 8, 20, p.fit(name, style, cw - 8, type::floor));
+}
+
+void picker_plugins(Paint& p, bool on, juce::Colour c) {
+    constexpr float cx = zone::pad + 114, cw = (zone::width - 2 * zone::pad - 114 - 8 - 4) / 2, y = zone::picture_y + 4;
+    if (on) p.fill(cx, y + 6, cw * 2 + 4, 20, c, 3);
+    icon(p, Icon::Folder, cx + 6, y + 10, 12, on ? colour::bg : colour::sec, 1.4f);
+    p.text("Plugins", cx + 24, y + 6, cw * 2 - 30, 20, plain(on ? colour::bg : colour::sec, type::body, Weight::Medium));
+    icon(p, Icon::ChevronRight, cx + cw * 2 - 12, y + 11, 10, on ? colour::bg : colour::dim, 1.6f);
+}
+
+CardItem device_card(const Snapshot& s, DeviceJob job, int entry, bool bypass, unsigned at, unsigned count) {
+    switch (job) {
+    case DeviceJob::Change: return card_item(Icon::Swap, "CHANGE", "");
+    case DeviceJob::Presets: return card_item(Icon::Star, "PRESETS", juce::String(int(s.ui.plugin_panel.programs)));
+    case DeviceJob::Bypass: return card_toggle(Icon::Power, "BYPASS", bypass);
+    case DeviceJob::Transport: return card_toggle(Icon::Play, "TRANSPORT", unsigned(entry) < max_plugins && s.project.plugins[unsigned(entry)].transport);
+    case DeviceJob::Left: return card_item(Icon::ArrowLeft, "MOVE LEFT", "", false, false, at == 0);
+    case DeviceJob::Right: return card_item(Icon::ArrowRight, "MOVE RIGHT", "", false, false, at + 1 >= count);
+    case DeviceJob::Remove: break;
+    }
+    return card_item(Icon::Trash, "REMOVE", "", false, true);
+}
 
 // Erase tapped on a door to a chain (shell/erase_copy.h; a chain page, the mixer's FX block, Stage's FX): the effect
 // in focus out, as REMOVE. False on an empty slot or with the picker open.

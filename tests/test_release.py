@@ -32,7 +32,19 @@ class ReleaseTests(unittest.TestCase):
             (stems / "melodee-stems").write_bytes(b"\x7fELF nor this")
             (stems / "spleeter-4stems.f16").write_bytes(b"MLST and no weights")
             (stems / "licenses/README.txt").write_text("where its sources are\n")
-            return make_release.collect(binary, "v0.1.0-alpha.1", "0123456789ab", stems)
+            notes = Path(temp) / "notes" # as tools/notes/build.py leaves it
+            (notes / "licenses").mkdir(parents=True)
+            (notes / "melodee-notes").write_bytes(b"\x7fELF of notes")
+            (notes / "libonnxruntime.so.1").write_bytes(b"\x7fELF of the runtime")
+            (notes / "guitar.onnx").write_bytes(b"no weights here")
+            (notes / "piano.onnx").write_bytes(b"nor here")
+            (notes / "licenses/README.txt").write_text("where the network is from\n")
+            iphone = Path(temp) / "iphone" # as tools/iphone/build.py leaves it
+            (iphone / "licenses").mkdir(parents=True)
+            (iphone / "usbmuxd").write_bytes(b"\x7fELF of usbmuxd")
+            (iphone / "iphone-link").write_bytes(b"\x7fELF of the link")
+            (iphone / "licenses/README.txt").write_text("where its sources are\n")
+            return make_release.collect(binary, "v0.1.0-alpha.1", "0123456789ab", stems, notes, iphone)
 
     def test_autorun_is_signed_and_starts_the_melodee_folder(self):
         files = self.collect()
@@ -66,6 +78,41 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(b"section 7", files["autorun/melodee/licenses/NOTICE.txt"])
         self.assertIn(b"MIT License", files["autorun/melodee/licenses/ellic-core-LICENSE.txt"])
         self.assertIn(b"MIT License", files["autorun/melodee/licenses/sample-plugin-sdk-LICENSE.txt"])
+
+    def test_schwung_and_quickjs_licences_ship(self):
+        # A module's pages run Schwung's screen code, carried in the binary (tools/schwung_pack.py), on QuickJS, linked
+        # in: both MIT, each licence as its pinned source has it (THIRD_PARTY.md, "Schwung's modules").
+        files = self.collect()
+        licenses = "autorun/melodee/licenses/"
+        self.assertEqual(files[licenses + "Schwung-LICENSE.txt"], (ROOT / "build/deps/schwung/LICENSE").read_bytes())
+        self.assertEqual(files[licenses + "QuickJS-LICENSE.txt"], (ROOT / "build/deps/quickjs/LICENSE").read_bytes())
+        self.assertIn(b"Copyright (c) 2025-2026 Charles Vestal", files[licenses + "Schwung-LICENSE.txt"])
+        self.assertIn(b"Fabrice Bellard", files[licenses + "QuickJS-LICENSE.txt"])
+
+    def test_the_font_of_schwungs_pages_ships_its_licence(self):
+        # Schwung's 5x7 font, carried with its screen code, is adapted from oled-font-5x7 (Schwung's
+        # scripts/generate_font.py): MIT, its LICENSE as the npm package 1.0.3 has it, kept in release/licenses/.
+        files = self.collect()
+        kept = (ROOT / "release/licenses/oled-font-5x7-LICENSE.txt").read_bytes()
+        self.assertEqual(hashlib.sha256(kept).hexdigest(), "0fe6de53277ab92801c85a53585187c02a6e0684348ae238e9568ef8916e5947")
+        self.assertEqual(files["autorun/melodee/licenses/oled-font-5x7-LICENSE.txt"], kept)
+        self.assertIn(b"Copyright (c) 2014 Suz Hinton", kept)
+
+    def test_the_note_program_ships_in_a_folder_of_its_own(self):
+        files = self.collect()
+        self.assertEqual(files["autorun/melodee/notes/melodee-notes"], b"\x7fELF of notes") # where Melodee looks for it
+        self.assertEqual(files["autorun/melodee/notes/libonnxruntime.so.1"], b"\x7fELF of the runtime") # beside it, where it looks
+        self.assertEqual(files["autorun/melodee/notes/guitar.onnx"], b"no weights here")
+        self.assertEqual(files["autorun/melodee/notes/piano.onnx"], b"nor here")
+        self.assertIn("autorun/melodee/licenses/notes/README.txt", files)
+        self.assertNotIn("melodee-notes", files["autorun/melodee/SHA256SUMS"].decode())
+
+    def test_the_iphones_programs_ship_in_a_folder_of_their_own(self):
+        files = self.collect()
+        self.assertEqual(files["autorun/melodee/iphone/usbmuxd"], b"\x7fELF of usbmuxd") # where Melodee looks for them
+        self.assertEqual(files["autorun/melodee/iphone/iphone-link"], b"\x7fELF of the link")
+        self.assertIn("autorun/melodee/licenses/iphone/README.txt", files)
+        self.assertNotIn("usbmuxd", files["autorun/melodee/SHA256SUMS"].decode())
 
     def test_the_stem_separator_ships_in_a_folder_of_its_own(self):
         files = self.collect()

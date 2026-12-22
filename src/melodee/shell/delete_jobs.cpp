@@ -7,11 +7,13 @@
 #include "melodee/shell/context.h"
 #include "melodee/shell/device_places.h"
 #include "melodee/shell/files_view.h"
+#include "melodee/shell/project_samples.h"
 #include "melodee/shell/sample_library.h"
 #include "melodee/shell/sample_lists.h"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <vector>
 
 namespace melodee {
 namespace fs = std::filesystem;
@@ -26,17 +28,17 @@ std::string owned_folder(const std::string& path) {
     return tail ? (file.parent_path() / (file.stem().string() + tail)).string() : std::string();
 }
 
-// A sample slot of the open project plays `path`, something in it, or something in its data folder.
-bool sample_in_use(const Context& c, const std::string& path) {
-    const std::string data = owned_folder(path);
+// A sample slot of the open project plays one of these paths, or something in one.
+bool slot_plays(const Context& c, const std::vector<std::string>& paths) {
     for (const auto& ref : c.project.samples) {
         if (!ref.used()) continue;
         std::string file = ref.path;
         part_of_file(ref.path, &file); // "<file>#<pad>": a pad of a program (shell/sample_lists.h)
-        if (path_within(file, path) || (!data.empty() && path_within(file, data))) return true;
+        for (const auto& path : paths) if (!path.empty() && within_on_card(file, path)) return true;
     }
     return false;
 }
+bool sample_in_use(const Context& c, const std::string& path) { return slot_plays(c, {path, owned_folder(path)}); }
 
 bool plugin_in_use(const Context& c, const std::string& path) {
     for (const auto& ref : c.project.plugins)
@@ -50,6 +52,12 @@ void ask_delete(Context& c, const std::string& path, const std::string& name, De
     ask(c, UiState::Ask::DeleteFile, int(what));
 }
 } // namespace
+
+bool project_in_use(const Context& c, const std::string& path) {
+    std::vector<std::string> folders;
+    for (const char* tail : project_tails) folders.push_back(project_folder_of(path, tail).string());
+    return slot_plays(c, folders);
+}
 
 bool samples_erase(Context& c) {
     if (!c.library) return false;
@@ -82,12 +90,22 @@ bool samples_erase(Context& c) {
 }
 
 bool plugins_erase(Context& c) {
-    if (!c.plugins || !c.library) return false;
-    const auto& view = c.plugin_view; // the row the page draws under the cursor
+    if (!c.plugins) return false;
+    const auto view = c.plugins->view(); // the row the page draws under the cursor
+    if (view.looking) return true; // its rows are not there yet
     if (view.files.empty()) return false;
-    const auto& file = view.files[std::min<size_t>(c.ui.plugins_cursor, view.files.size() - 1)];
+    const int row = c.plugin_row_seen(view.files, view.note_fx);
+    if (row < 0) return true; // that row is gone
+    const auto& file = view.files[size_t(row)];
+    if (view.note_fx && file.marked) { // in the MIDI FX list by hand: off it, the file kept (as STARRED's)
+        c.plugins->mark_note_fx(file, false);
+        c.plugins->relist();
+        c.notice(ui::Icon::Minus, "Off the list");
+        return true;
+    }
+    if (!c.library) return false;
     if (view.root.empty() || !path_within(file.path, view.root) || file.path == view.root) { c.notice(ui::Icon::Ban, "Card plug-ins only"); return true; }
-    if (file.path == view.folder) { c.notice(ui::Icon::Ban, "Part of bundle"); return true; } // a bundle's plug-ins, listed
+    if (file.path == view.folder || (view.note_fx && file.id)) { c.notice(ui::Icon::Ban, "Part of bundle"); return true; } // a bundle's plug-ins, listed
     if (plugin_in_use(c, file.path)) { c.notice(ui::Icon::Ban, "In use"); return true; }
     ask_delete(c, file.path, file.name.empty() ? fs::path(file.path).filename().string() : file.name,
                file.folder ? DeleteWhat::PluginFolder : DeleteWhat::Plugin);

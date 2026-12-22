@@ -3,19 +3,24 @@
 // Melodee's CLAP host (plugin/clap_instance.h) against tests/clap_fixture.cpp:
 // listing a library, notes as CLAP notes and CCs as MIDI, parameters both ways,
 // state, latency, the main-thread callback, presets found (with their folders,
-// kept in a cache) and loaded, a plug-in's own screen, and every call on the right
-// thread.
+// kept in a cache) and loaded, a plug-in's own screen, the notes a plug-in sends,
+// and every call on the right thread.
 // Built and run by tests/test_plugin_hosts.py on aarch64 Linux, with Melodee's objects.
 #include "melodee/plugin/clap_instance.h"
 #include "melodee/plugin/plugin_files.h"
 #include "melodee/plugin/screen_ids.h"
 
+#include <clap/clap.h>
+
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <future>
+#include <tuple>
+#include <vector>
 
 using namespace melodee;
 
@@ -35,6 +40,19 @@ juce::AudioBuffer<float> run(juce::AudioPluginInstance& p, std::initializer_list
     p.processBlock(buffer, events);
     return buffer;
 }
+// One block of a plug-in with no audio: what is in the MidiBuffer after it, as (frame, status, data, data).
+using Sent = std::tuple<int, int, int, int>;
+std::vector<Sent> notes(juce::AudioPluginInstance& p, std::initializer_list<std::pair<int, juce::MidiMessage>> midi = {}) {
+    juce::AudioBuffer<float> buffer(2, block);
+    buffer.clear();
+    juce::MidiBuffer events;
+    for (auto& [at, m] : midi) events.addEvent(m, at);
+    p.processBlock(buffer, events);
+    CHECK(buffer.getMagnitude(0, 0, block) == 0.0f);
+    std::vector<Sent> out;
+    for (const auto m : events) out.emplace_back(m.samplePosition, m.data[0], m.numBytes > 1 ? m.data[1] : 0, m.numBytes > 2 ? m.data[2] : 0);
+    return out;
+}
 float peak(const juce::AudioBuffer<float>& b) { return b.getMagnitude(0, 0, b.getNumSamples()); }
 juce::AudioProcessorParameter* param(juce::AudioPluginInstance& p, const char* name) {
     for (auto* x : p.getParameters()) if (x->getName(64) == name) return x;
@@ -44,6 +62,19 @@ void write(const juce::File& f, const char* text) {
     f.getParentDirectory().createDirectory();
     f.replaceWithText(text, false, false, "\n"); // JUCE writes \r\n by default
 }
+// The song plays at 100 BPM from quarter note 9, in a loop of 8 to 12 or in none.
+struct Head final : juce::AudioPlayHead {
+    bool looping = false;
+    juce::Optional<PositionInfo> getPosition() const override {
+        PositionInfo at;
+        at.setIsPlaying(true);
+        at.setBpm(100.0);
+        at.setPpqPosition(9.0);
+        at.setIsLooping(looping);
+        if (looping) at.setLoopPoints(LoopPoints {8.0, 12.0});
+        return at;
+    }
+};
 } // namespace
 
 int main(int argc, char** argv) {
@@ -78,8 +109,8 @@ int main(int argc, char** argv) {
 
     juce::String error;
     auto list = ClapInstance::list(file, error);
-    CHECK(list.size() == 2);
-    CHECK(list.size() == 2 && list[0].name == "Test Sine" && list[0].instrument && list[1].name == "Test Gain" && !list[1].instrument);
+    CHECK(list.size() == 3 && list[2].name == "Test Notes" && !list[2].instrument);
+    CHECK(list.size() == 3 && list[0].name == "Test Sine" && list[0].instrument && list[1].name == "Test Gain" && !list[1].instrument);
     counts(&wrong, &callbacks, &inits);
     CHECK(inits == 0); // listed, then let go
 
@@ -120,6 +151,24 @@ int main(int argc, char** argv) {
         for (int f = 0; f < block; ++f) after = after && sine->keyChannel(0)[f] == 0.0f;
         CHECK(after && sine->keyFrames() == block);
 
+        { // the song's loop, in quarter notes and seconds, with its flag; none: clear
+            auto transport = reinterpret_cast<void (*)(clap_event_transport*)>(dlsym(fixture, "fixture_transport"));
+            CHECK(transport != nullptr);
+            Head head;
+            sine->setPlayHead(&head);
+            for (const bool looping : {true, false}) {
+                head.looping = looping;
+                run(*sine);
+                clap_event_transport t {};
+                if (transport) transport(&t);
+                CHECK(t.song_pos_beats == 9 * CLAP_BEATTIME_FACTOR && ((t.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE) != 0) == looping);
+                CHECK(t.loop_start_beats == (looping ? 8 * CLAP_BEATTIME_FACTOR : 0) && t.loop_end_beats == (looping ? 12 * CLAP_BEATTIME_FACTOR : 0));
+                // 100 BPM: 0.6 seconds a quarter note.
+                CHECK(std::abs(double(t.loop_start_seconds) / CLAP_SECTIME_FACTOR - (looping ? 4.8 : 0)) < 1e-6);
+                CHECK(std::abs(double(t.loop_end_seconds) / CLAP_SECTIME_FACTOR - (looping ? 7.2 : 0)) < 1e-6);
+            }
+            sine->setPlayHead(nullptr);
+        }
         level->setValue(1.0f); // the next block hears it
         CHECK(level->getValue() == 1.0f);
         CHECK(sine->wantsProcess()); // a value waits for it: the rack runs it even asleep
@@ -423,6 +472,57 @@ int main(int argc, char** argv) {
         CHECK(level->getValue() == 0.75f && wave->getValue() == 1.0f);
         sine->releaseResources();
         unsetenv("MELODEE_TEST_PARAMETER_ONLY");
+    }
+    { // Notes it sends (design: MIDI FX, The plug-in slot): no audio ports, and the MidiBuffer holds what it sent.
+        using M = juce::MidiMessage;
+        auto p = ClapInstance::load(file, clap_id_hash("org.melodee.test.notes"), rate, block, error);
+        CHECK(p != nullptr);
+        if (!p) return 1;
+        CHECK(p->acceptsMidi() && p->producesMidi() && p->getTotalNumInputChannels() == 0 && p->getTotalNumOutputChannels() == 0);
+        p->prepareToPlay(rate, block);
+        using V = std::vector<Sent>;
+        CHECK((notes(*p, {{0, M::noteOn(1, 60, juce::uint8(100))}, {17, M::noteOn(1, 64, juce::uint8(1))}, {127, M::noteOff(1, 60)}}) // block 1
+               == V {{0, 0x90, 67, 100}, {17, 0x90, 71, 1}, {127, 0x80, 67, 0}}));
+        CHECK((notes(*p, {{5, M::noteOn(2, 60, juce::uint8(90))}, {9, M::noteOff(2, 60)}}) == V {{5, 0x90, 67, 90}, {9, 0x80, 67, 0}})); // as MIDI, any channel
+        CHECK((notes(*p, {{5, M::noteOn(3, 60, juce::uint8(90))}, {9, M::noteOff(3, 60)}}) == V {{5, 0x90, 67, 90}, {9, 0x80, 67, 0}})); // a choke
+        // An end with no key: the key its id started, and no other.
+        CHECK((notes(*p, {{1, M::noteOn(4, 61, juce::uint8(90))}, {2, M::noteOn(4, 62, juce::uint8(90))}, {9, M::noteOff(4, 61)}})
+               == V {{1, 0x90, 68, 90}, {2, 0x90, 69, 90}, {9, 0x80, 68, 0}}));
+        CHECK(notes(*p, {{5, M::noteOn(5, 60, juce::uint8(90))}}).empty());                         // not its processBlock()'s thread
+        CHECK((notes(*p, {{6, M::aftertouchChange(1, 67, 33)}, {7, M::controllerEvent(1, 1, 5)}}) == V {{6, 0xa0, 67, 33}})); // no controllers
+        CHECK((notes(*p, {{0, M::controllerEvent(1, 21, 0)}}) == V {{127, 0x90, 50, 127}}));       // past the block: its last frame
+        auto many = notes(*p, {{0, M::controllerEvent(1, 20, 0)}});                                // full: the end is kept
+        CHECK(many.size() == 512 && many.back() == Sent(3, 0x80, 0, 0) && many[510] == Sent(0, 0x90, 10, 127));
+        // An end that names its key and another note's id or channel is not that note's; its own still ends it.
+        auto overlap = ClapInstance::load(file, clap_id_hash("org.melodee.test.notes"), rate, block, error);
+        CHECK(overlap != nullptr);
+        if (!overlap) return 1;
+        overlap->prepareToPlay(rate, block);
+        CHECK((notes(*overlap, {{0, M::controllerEvent(1, 22, 0)}})
+               == V {{0, 0x90, 40, 127}, {10, 0x90, 40, 127}, {30, 0x80, 40, 0}, {40, 0x90, 41, 127}, {41, 0x80, 41, 0},
+                     {42, 0x90, 42, 127}, {43, 0x80, 42, 0}, {50, 0x90, 43, 127}, {51, 0x90, 43, 127}, {53, 0x80, 43, 0}}));
+        // Started as MIDI, ended by a CLAP end with no key: one channel's, then (none left on channel 1) any channel's.
+        CHECK((notes(*overlap, {{0, M::controllerEvent(1, 23, 0)}})
+               == V {{0, 0x90, 44, 127}, {1, 0x90, 45, 127}, {10, 0x80, 44, 0}, {12, 0x80, 45, 0}}));
+        overlap->releaseResources();
+        setenv("FIXTURE_NO_START", "/", 1); // one that will not start: it says so, and nothing is left in the MidiBuffer
+        overlap->prepareToPlay(rate, block);
+        CHECK(notes(*overlap, {{5, M::noteOn(1, 60, juce::uint8(90))}}).empty() && !overlap->ran());
+        unsetenv("FIXTURE_NO_START");
+        CHECK(notes(*overlap, {{5, M::noteOn(1, 60, juce::uint8(90))}}).size() == 1 && overlap->ran());
+        auto* played = param(*p, "Played");
+        CHECK(notes(*p).empty() && played && played->getValue() == 0.0f);
+        CHECK((notes(*p, {{101, M::noteOn(1, 60, juce::uint8(100))}, {100, M::noteOn(1, 61, juce::uint8(100))}}) // block 10: one of its own too
+               == V {{100, 0x90, 68, 100}, {100, 0x90, 100, 64}, {101, 0x90, 67, 100}}));
+        CHECK(played && std::abs(played->getValue() - 0.01f) < 1e-6f);                             // its values still read
+        CHECK((notes(*p) == V {{0, 0x80, 100, 0}}));
+        for (int n = 0; n < 8; ++n) CHECK(notes(*p).empty());
+        CHECK((notes(*p) == V {{100, 0x90, 100, 64}}));
+        p->releaseResources();
+    }
+    { // Test Sine says it sends none: nothing of what went in is left, and its sound is as before.
+        auto sine = ClapInstance::load(file, 0, rate, block, error);
+        CHECK(sine && !sine->producesMidi());
     }
     CHECK(ClapInstance::load(file, 12345, rate, block, error) == nullptr && error == "No longer in its library");
 

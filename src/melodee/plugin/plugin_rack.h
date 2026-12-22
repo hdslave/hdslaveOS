@@ -2,13 +2,16 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "melodee/model/project.h"
+#include "melodee/plugin/note_fx_files.h"
 #include "melodee/plugin/plugin_files.h"
 #include "melodee/plugin/plugin_panel.h"
 #include "melodee/plugin/plugin_screen.h"
 #include "melodee/plugin/plugin_sleep.h"
 #include "melodee/plugin/plugin_watch.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -83,16 +86,23 @@ public:
     // state). Cheap when nothing changed. Freeze plan F2d: `asleep`, a bit a
     // deep-frozen track: an entry used by those tracks alone is not loaded, or
     // is let go with its state kept as it was (saved with the project
-    // untouched), and loads with that state once its track wakes.
-    void sync(const Project& project, uint32_t asleep = 0);
+    // untouched), and loads with that state once its track wakes. `senders`:
+    // the tracks whose clip goes out as MIDI (midi_senders()), whose MIDI FX
+    // plug-ins stay awake.
+    void sync(const Project& project, uint32_t asleep = 0, uint32_t senders = 0);
     bool asleep(unsigned entry) const;
+    // Whether the plug-in of `entry` slept through its last render (plugin/idle_gate.h): not run at all. Any thread.
+    bool idle(unsigned entry) const;
     // A project's file was read: the states it carried, each used the next
     // time its entry loads (sync() right after).
     void set_states(PluginStates states);
     // Saving: each entry's state as it is now (a plug-in still loading: what
-    // it will load with; one that gives none now, a dead bridge's: the last
-    // it gave). Any thread but audio.
-    PluginStates states();
+    // it will load with). Any thread but audio; 200 ms at most, each plug-in
+    // its share of what is left, so that one that does not answer does not
+    // use up the others' time. `late`, where given: a bit for each entry whose
+    // state could not be read whole in time, given as its last with its values
+    // as they are now (plugin/timed_state.h): to be read again.
+    PluginStates states(uint32_t* late = nullptr);
     // A copy of `entry` onto `copy` (a track copy): the same plug-in and state.
     void clone(unsigned entry, unsigned copy);
     // The same plug-in opened again at the next sync() (picked again after it failed or stopped working), with the
@@ -115,15 +125,24 @@ public:
     void panel(unsigned entry, unsigned row, PluginPanel& out) const;
     void set_param(unsigned entry, unsigned shown, int value);
     // A plug-in's own screen (plugin/plugin_screen.h). MIDI thread: screen_view() each tick, the page in view (entry
-    // no_plugin: none); screen_input() an input on that page, handed to the plug-in by the screen thread;
+    // no_plugin: none); screen_input() an input on that page (told first with screen_view()), handed to the plug-in by
+    // the screen thread once that page's first whole frame is drawn, in order, and dropped if another page comes into
+    // view first; false when not taken (not the page in view, or a flood), so the shell may use it.
     // set_screen_param() a value for the parameter its screen puts on K`k`. screen_picture(): the newest picture of
     // the screen in view, null none (any thread). panel() gives `screen` once the plug-in has drawn and named K1-K3.
+    // screen_settled(): every input and name handed on (or dropped) and a frame drawn after them; screen_frames():
+    // the frames drawn so far, changed or not (any thread; for tests, to know a page has gone on).
     void screen_view(const ScreenView& view);
-    void screen_input(unsigned entry, const ScreenInput& input);
+    bool screen_input(unsigned entry, const ScreenInput& input);
+    bool screen_settled() const;
+    uint64_t screen_frames() const { return screen_frames_drawn.load(std::memory_order_acquire); }
+    // The answer to the name `entry`'s page asked for (ScreenAction::Kind::Name): handed to it by the screen thread
+    // while its page is the one in view, else dropped.
+    void screen_text(unsigned entry, const std::string& text, bool cancelled);
     // The printed buttons the page of `entry`'s screen takes now (screen_key_mute, screen_key_erase), and whether it
-    // takes Back and the knobs (screen_key_back, screen_key_knobs); 0 none. Any thread.
+    // takes Back and the knobs (screen_key_back, screen_key_knobs) and is below its top (screen_key_up); 0 none. Any
+    // thread.
     uint8_t screen_keys(unsigned entry) const;
-    bool set_screen_param(const PluginPanel& panel, unsigned k, int value, bool relative); // false when its card went stale
     // An instrument bypassed (the Move's Mute + push on its module, as Schwung's bypass): it still takes its notes and
     // plays, so a tail rings on and nothing jumps when it comes back, but none of it is heard. Not kept with the
     // project. Any thread but audio.
@@ -138,6 +157,9 @@ public:
     // Issue 99: the pad colours `entry` set (pad 1 first, 0xRRGGBB, 0 dark); false while it leaves the pads to
     // Melodee, or it is not open. Any thread.
     bool screen_pads(unsigned entry, std::array<uint32_t, 16>& out) const;
+    // hdslaveOS: a value for a parameter a plug-in's own page puts on K`k` (PluginPanel::targets), `relative` a turn
+    // by detents; false when its card went stale.
+    bool set_screen_param(const PluginPanel& panel, unsigned k, int value, bool relative);
     ScreenPicturePtr screen_picture() const;
     // Companion screens (plugin/companion_screen.h, sdk/sample-plugin-sdk/include/sample_companion.h). MIDI thread:
     // take_screen_requests() what the screens asked for since, to make as a pot turn does; set_param_index() one
@@ -161,7 +183,8 @@ public:
     // presets are files: listed once the rack has looked for them (`finding`).
     PluginPrograms programs(unsigned entry) const;
     void select_program(unsigned entry, int program);
-    // The name sheet binds the instrument generation so a project change cannot target another synth.
+    // hdslaveOS: user presets (plugin/user_presets.h) made from the stage: the name sheet binds the generation so a
+    // project change cannot target another synth.
     uint32_t preset_generation(unsigned entry) const;
     void save_user_preset(unsigned entry, uint32_t generation, const std::string& name);
     void load_user_preset(unsigned entry, const std::string& name);
@@ -178,8 +201,8 @@ public:
     // "Not on the card", and a notice). MIDI thread.
     struct FileNote { unsigned entry = 0; std::string from, to; };
     bool take_file_note(FileNote& note);
+    bool idling(unsigned entry) const; // hdslaveOS: last render skipped as silent
     PluginStatus status(unsigned entry) const;
-    bool idling(unsigned entry) const; // last render skipped as silent (plugin/idle_gate.h)
     int instrument(unsigned entry) const; // 1, 0, or -1 while not known
     // A drum plug-in's voices (plugin/drum_map.h) on `entry`; none for any other.
     void drum_voices(unsigned entry, DrumVoices& out) const;
@@ -188,25 +211,50 @@ public:
     // library; the picker starts in its Plugins folder and goes up as far as
     // the card's top, so a plug-in anywhere on the card can be picked.
     void set_card(const std::string& top);
-    // "" the Plugins folder itself. With `row` (a listed plug-in's path, and its id in a bundle of several, or the
-    // folder a listing goes up from), the listing's came_from is where that row is now. A folder no longer there
-    // lists the Plugins folder. Returns the request's number, which the listing made for it carries (View::request),
-    // so a listing made before it is told apart. relist(): the folder asked for last, listed again (the card
-    // changed under it), whether or not that listing is in yet.
+    // Another list than the one in view: its rows go at once, and view() is `looking` until the new ones are there.
+    // "" the Plugins folder itself. With `row` (a listed plug-in's path, and its id in a bundle of several), the
+    // listing's came_from is where that row is now. A folder no longer there lists the Plugins folder. What it returns is
+    // this listing's number: the same folder's rows stay in view until View::listing is that one, or a later one.
     uint32_t browse(const std::string& folder, const std::string& row = {}, int32_t row_id = 0);
-    uint32_t relist(const std::string& row = {}, int32_t row_id = 0);
-    // Whether the picker is open (the shell, each tick): only then do listed plug-ins whose kind a listing left for
-    // later get opened once the rack is idle.
-    void set_browsing(bool open) { browsing.store(open, std::memory_order_relaxed); }
-    using View = PluginListing; // plugin/plugin_files.h
+    void browse_up();
+    // The MIDI FX picker's list (plugin/note_fx_files.h): the plug-ins in the Plugins folder and the folders in it that
+    // are MIDI FX or marked as one, filled in as each is opened once, and ALL PLUG-INS. `from_all`: came_from is its row.
+    void browse_note_fx(bool from_all = false);
+    // The list in view again, whichever it is, its came_from the row asked for as in browse().
+    void relist(const std::string& row = {}, int32_t row_id = 0);
+    // Marked by hand as a MIDI FX, or no longer; kept on the card. take_mark_failed(): once, after one was not.
+    void mark_note_fx(const PluginFile& file, bool on);
+    bool take_mark_failed() { return mark_failed.exchange(false, std::memory_order_acq_rel); }
+    // PLUG-INS is the page in view (each tick): only then are the plug-ins listed opened to see what they are, one at a
+    // time; that ends once the page is left and goes on from there when it is back.
+    void picker_shown(bool on);
+    // The app's own rack, once, before set_card(): what its looks find is kept on the card (plugin/plugin_index.h).
+    // Any other (a print's beside it) neither reads nor writes those files.
+    void keep_index() { keeps_index.store(true, std::memory_order_release); }
+    // Before browse(): whether the Plugins folder ends with Get more for Ellic Studio's list (PluginFile::store), the
+    // slot the picker opens for taking what it has. Off until told.
+    void offer_store(bool on) { offers_store.store(on, std::memory_order_release); }
+    struct View {
+        std::string root;   // the card's Melodee/Plugins folder; empty: no card
+        std::string folder; // the folder listed
+        bool top = true;    // the card's top: nothing above it to go back to
+        bool home = true;   // the Plugins folder itself
+        bool note_fx = false; // the MIDI FX list: `folder` is where the other lists were left
+        bool looking = false; // asked for, not listed yet: no rows, the folder and where it is as asked
+        int came_from = -1; // after going up: the row of the folder it came out of; after browse() with a row: that row
+        std::string name;   // a device's own folder (plugin/plugin_kinds.h): as it is listed ("Schwung"); else empty
+        std::string up;     // where BACK goes: the folder above, or from a device's folder at the top, Plugins
+        std::vector<PluginFile> files;
+        uint32_t listing = 0; // the listing (browse()) its rows are of; 0: none yet
+    };
     View view() const;
     unsigned changes() const { return change_count.load(std::memory_order_acquire); } // the view or a status moved
     // The web page installed, replaced or deleted something on the card (any thread). What opening a plug-in found is
     // forgotten for one gone or changed since, and card_changes() counts up: an open picker lists again.
     void card_changed();
     unsigned card_changes() const { return card_count.load(std::memory_order_acquire); }
-    // For `status`: each entry in use as entry:state:name:format:load (tenths of a percent), comma separated,
-    // with :dropped-N after the load when events for it had nowhere to go.
+    // For `status`: each entry in use as entry:state:name:format:load (tenths of a percent), comma separated; then
+    // :dropped-N, the notes its full queue did not take, when there were any.
     std::string summary() const;
     // About (round 2): how many plug-ins are loaded and running, and their share of the audio time together.
     struct Usage { unsigned loaded = 0; float load = 0; };
@@ -215,62 +263,93 @@ public:
 private:
     struct Entry : PluginPlan {           // its bookkeeping (plugin/plugin_sleep.h), and:
         PluginHandle* live = nullptr;     // offered to the host (owned in `handles`)
-        // `live` is this entry's own plug-in, its state the entry's: false once set_states() (another project) or
-        // restore() (an undo) has given the entry a state, until the plug-in loaded with it is in place (load()).
-        bool live_own = false;
         bool transport = true;            // the project's TRANSPORT for it (PluginRef::transport), for the next one too
         bool unheard = false;             // an instrument bypassed (set_unheard()), for the next one too
         std::string preset;               // the preset picked last (PluginRef::preset), named again when it reopens
-        uint32_t selection = 0;           // invalidates a pending user preset read when a later program is picked
-        std::string error;
-        PluginFile file;
-        // Let go because nothing uses it now (its track cleared or copied over, its effect taken out): which plug-in
-        // it was and its state then, given back if that plug-in comes back here with no state of its own (an undo).
-        // Never saved with the project (states()); another plug-in here, a restore() or a new project drops it.
+        bool live_own = false;            // `live` is this entry's own plug-in, its state the entry's (hdslaveOS)
+        uint32_t selection = 0;           // hdslaveOS: user preset selection generation
+        // hdslaveOS: let go because nothing uses it now: what it was and its state, given back if the same plug-in comes
+        // back here with no state of its own (an undo).
         std::string parked_path;
         int32_t parked_id = 0;
         std::vector<uint8_t> parked;
-        // hdslaveOS: find moved files: the project's path for it while `path` is where it was found instead, until
-        // the project names that (sync() takes the one for the other, so nothing loads again); and the path last said
-        // to be missing (a notice once, not at each load of it).
+        // hdslaveOS: find moved files: the project's path while `path` is where it was found instead, and the path last
+        // said to be missing (a notice once, not at each load of it).
         std::string moved_from, missing_said;
+        std::string error;
+        PluginFile file;
         FileWatch watch;                  // its file on the card, as it was opened (plugin/plugin_watch.h)
         uint32_t ready_at = 0;            // when it last opened (rack_ms()), for restart_allowed()
+        // Freeze plan F2d: put to sleep from working, the plug-in still in place until its state is read whole
+        // (sleep()): its state is read from it meanwhile, and wanted awake again it plays on as it is (sync()).
+        bool sleeping = false;
+        // Its sleep, or its opening again (keep_state()), put off: its state could not be read whole. Tried again at
+        // `retry_at` (retry_put_off()), while the entry is still at `put_off_generation`.
+        bool sleep_put_off = false, reopen_put_off = false;
+        uint32_t put_off_generation = 0;
+        std::chrono::steady_clock::time_point retry_at {};
+        uint8_t put_off_tries = 0;        // tries that failed in a row
+        // Put off, or tried again and put off again: the next try 1 s after the first, then twice as long after each
+        // that fails, 30 s at most; counted afresh once a read is whole (the put-off flags cleared).
+        void put_off(bool sleep, std::chrono::steady_clock::time_point now) {
+            if (!sleep_put_off && !reopen_put_off) put_off_tries = 0;
+            sleep_put_off = sleep;
+            reopen_put_off = !sleep;
+            put_off_generation = generation;
+            retry_at = now + std::chrono::milliseconds(std::min(30000, 1000 << put_off_tries));
+            if (put_off_tries < 5) ++put_off_tries;
+        }
+        // Its state from the plug-in: one that works and is the entry's own (hdslaveOS: not one still open from before
+        // another project's states, or an undo's, were given it), its bridge not dead.
+        bool readable() const;
     };
     struct PatchWrite;
     struct Job {
-        enum class Kind : uint8_t { Load, Unload, Browse, Probe, Program, Sleep, Presets, SavePatch, LoadPatch } kind = Kind::Browse;
+        enum class Kind : uint8_t { Load, Unload, Browse, Probe, Program, Sleep, Presets, NoteFxList, NoteFxMark, SavePatch, LoadPatch } kind = Kind::Browse;
         unsigned entry = 0;
-        uint32_t generation = 0;
+        uint32_t generation = 0; // Browse, NoteFxList: the listing it is (`listing`)
         std::string path;
         double rate = 0;
         int32_t id = 0;
         std::string row {}; // Browse: the row to find again (browse())
-        uint32_t selection = 0;
-        std::shared_ptr<const PatchWrite> patch {};
+        bool note_fx = false; // Load: for a MIDI FX slot (plugin_plays_notes()); NoteFxMark: marked, or no longer
+        uint32_t selection = 0; // hdslaveOS: user preset patch selection (invalidates a pending read)
+        std::shared_ptr<const PatchWrite> patch {}; // hdslaveOS: user preset state snapshot to write
+        std::chrono::steady_clock::time_point until {}; // Sleep: its state read by then, one time for those a sync() asks
     };
     void run();                                     // the rack's thread
     void load(const Job& job);
     void unload(unsigned entry, uint32_t generation);
-    void sleep(unsigned entry, uint32_t generation); // freeze plan F2d: its state taken, then let go as unload() does
+    // Freeze plan F2d: its state taken, then let go as unload() does. `wait` false: another thread holding it is not
+    // waited for (a retry: retry_put_off()).
+    void sleep(unsigned entry, uint32_t generation, std::chrono::steady_clock::time_point until, bool wait);
     void switch_program(unsigned entry, uint32_t generation, int program);
-    void user_preset(const Job& job);
+    void user_preset(const Job& job); // hdslaveOS: write or read a user preset patch
     void find_presets(unsigned entry, uint32_t generation); // a CLAP plug-in's, once it plays
     std::string use_plugin_home();                  // before a plug-in opens: $HOME on the card; it ("" no card)
-    void list(const std::string& folder, const std::string& row, int32_t row_id, uint32_t request); // `row` as in browse()
+    void list(const std::string& folder, const std::string& row, int32_t row_id); // `row` as in browse()
+    void list_note_fx(const std::string& row, int32_t row_id); // browse_note_fx()
+    void show_note_fx(const std::string& row = {}, int32_t row_id = 0); // its rows, by what is known of the files found
+    bool read_note_fx_marks(const std::string& top); // false: the file is there and could not be read
+    void write_note_fx_mark(const PluginFile& file, bool on);
     void probe_listed();                            // instrument or effect, for listed plug-ins not known yet
     void free_retired();                            // plug-ins the audio thread has handed back
     void watch_files();                             // plug-ins whose file changed: opened again (live rack only)
     void restart(PluginHandle* handle);             // a CLAP plug-in's request_restart(): opened again
+    // A working plug-in's state now into `state` (under `lock`), read by `until`; `wait` false: another thread
+    // holding it is not waited for (a retry).
+    bool keep_state(Entry& entry, std::chrono::steady_clock::time_point until, bool wait = true);
+    std::vector<uint8_t> kept_state(Entry& entry); // hdslaveOS: an entry's state as it is now, kept as its own
+    void retry_put_off();                           // sleeps and openings again put off, when their time comes
     void idle_plugins();                            // CLAP plug-ins' main-thread requests
     void write_page_problems(const std::string& top); // the page files' problems on the card (plugin/page_file.h)
     void write_screen_problems(const std::string& top); // the companion screens' (plugin/companion_package.h)
     void find_companion(PluginHandle& handle, const PluginFile& file, const std::string& top, const std::string& stage);
     void destroy(PluginHandle* handle);
-    std::vector<uint8_t> kept_state(Entry& e); // under `lock`: each good read kept as the entry's state
     void screen_run();                              // the screen thread: draws the screen in view
     bool offer(unsigned entry, PluginHandle* handle);
     void push(Job job);
+    uint32_t ask_list(Job job, std::string at);         // a listing (Browse, NoteFxList): the only one whose rows are shown
     void changed() { change_count.fetch_add(1, std::memory_order_acq_rel); }
     bool referenced(const Project& project, unsigned entry) const;
 
@@ -281,28 +360,48 @@ private:
     std::vector<PluginHandle*> retiring;            // offered away: freed once the host gives them back
     std::vector<std::pair<unsigned, PluginHandle*>> unoffered; // offers the host's queue had no room for yet
     std::deque<Job> jobs;
-    std::deque<PresetResult> preset_results;
-    std::deque<FileNote> file_notes; // hdslaveOS: find moved files, under `lock`
+    std::deque<PresetResult> preset_results; // hdslaveOS: user preset results (under `lock`)
+    std::deque<FileNote> file_notes;        // hdslaveOS: find moved files (under `lock`)
     std::condition_variable wake;
     bool stopping = false;
     std::string card_top, root, folder;
     View shown;
-    std::string asked_folder;   // the folder browse() asked for last
-    uint32_t browse_count = 0;  // browse() and relist() requests made
+    uint32_t listing = 0;                           // the last one asked for (under `lock`)
+    std::string asked_row;      // hdslaveOS: the row the last list was asked with, "" none (relist())
+    int32_t asked_row_id = 0;
+    uint32_t listing_job = 0;                       // the rack's thread: the one it lists
+    std::string listed_root, listed_top;            // `root` and `card_top` as the rows have them (no links)
     // What opening a plug-in once found: its own name, instrument or effect, and every plug-in a bundle holds.
-    struct Class { int32_t id = 0; std::string name; int8_t instrument = 0; };
-    // `time`: the file's or the folder's own when it was opened (card_changed() forgets it once that moves).
-    struct Known { std::string path, name; int8_t instrument = 0; std::vector<Class> classes; std::filesystem::file_time_type time {}; };
+    // `time`: the file's or the folder's own when it was opened (card_changed() forgets it once that moves). `checked`
+    // false: read from the card's index, its stamp not compared yet (check_known()). `opened` false: it would not
+    // open; not kept in the index, so it is tried again at the next start.
+    struct Known : PluginKnown { std::filesystem::file_time_type time {}; bool checked = true, opened = true; };
     std::vector<Known> known;
+    bool index_due = false;                         // another card: its index is to be read (under `lock`)
+    std::atomic<bool> picker_open {false}, mark_failed {false}, keeps_index {false}, offers_store {false};
+    // The rack's thread: the plug-in that stopped the app while the index could not be written: its name stays in
+    // plug-in-opening.txt until it is. And whether that file went since its folder was last flushed.
+    std::string opening_held;
+    bool opening_gone = false;
+    void end_opening(const std::string& top);       // no plug-in is being opened
+    void flush_opening();                           // and that is on the card itself
+    void load_index();                              // another card's index, and the plug-in that stopped the app
+    bool write_index(const std::string& top, bool through);
+    void check_known(const std::vector<PluginFile>& files); // what the index says of these: for a changed file, nothing
+    Known look(const PluginFile& file);             // probe(), named on the card while it runs, and what it found kept
+    void opened_well(const std::string& path);      // one that stopped the app once did not now
+    std::string canonical_card() const;             // the card's top as list() gives its rows' paths
+    // The MIDI FX list (rack's thread only): the files it is made from, and the card's marks as last read.
+    std::vector<PluginFile> note_fx_found;
+    std::vector<melodee::NoteFxMark> note_fx_marks;
     Known probe(const PluginFile& file);            // opens it just long enough to ask
     // Page files that could not be used, by file, and what was last written of them (rack's thread only).
     std::map<std::string, std::vector<std::string>> page_problems;
     std::string page_problems_written;
     std::string stage_tag;
-    const bool ring_print;
+    const bool ring_print; // hdslaveOS: prints ringing past the gate
     uint32_t stage_count = 0;
     std::atomic<unsigned> change_count {0}, card_count {0};
-    std::atomic<bool> browsing {false}; // set_browsing()
     std::thread thread;
     // The screen thread's: what the MIDI thread told it and the newest picture (under `screen_lock`, never held while
     // `lock` is taken); `screen_calls` held while it calls into a plug-in, so destroy() frees none meanwhile.
@@ -310,17 +409,24 @@ private:
     std::condition_variable screen_wake;
     bool screen_stop = false, screen_poked = false;
     ScreenView screen_now;
-    std::atomic<uint64_t> screen_revision {0}; // inputs and page changes the controls must have caught up with
-    std::array<uint64_t, max_plugins> screen_given {}; // inputs handed to each entry's screen so far
+    uint32_t screen_page = 0; // a new number each time another page comes into view (entry, area or rows)
+    // hdslaveOS: pot turns and page changes the controls must have caught up with, and inputs handed to each entry's
+    // screen so far.
+    std::atomic<uint64_t> screen_revision {0};
+    std::array<uint64_t, max_plugins> screen_given {}; // under `screen_lock`
     // A pot turned on a screen's page just come into view again, before the screen thread asked the screen its three:
     // the entry and generation, where it was turned to (0..plugin_param_max), the card's value it was turned from, and
     // whether as a relative turn. Under `lock`; given by give_held_pots().
-    // And the page it was turned on (screen_pages when it was held): given only while that page is the one in view.
     struct HeldPot { int entry = -1; uint32_t generation = 0; int value = 0, card = 0; bool relative = false; uint64_t page = 0; };
     std::array<HeldPot, 3> held_pots {};
-    uint64_t screen_pages = 0; // under `screen_lock`: one more for each page in view another (its entry or area)
     void give_held_pots(PluginHandle& h, unsigned entry, uint64_t page, const std::array<int, 3>& controls);
-    std::deque<std::pair<unsigned, ScreenInput>> screen_inputs;
+    struct QueuedInput { uint32_t page; unsigned entry; ScreenInput input; };
+    std::deque<QueuedInput> screen_inputs;
+    uint64_t screen_sent = 0;               // inputs and names taken, ever
+    std::atomic<uint64_t> screen_done {0};  // of them, handed on and drawn after, or dropped (the screen thread's)
+    std::atomic<uint64_t> screen_frames_drawn {0};
+    struct ScreenText { unsigned entry; std::string text; bool cancelled; };
+    std::deque<ScreenText> screen_texts; // names typed for the pages (screen_text())
     uint32_t screen_left = 0; // a bit an entry: Back unused at its page's top (take_screens_left())
     std::vector<std::pair<unsigned, ScreenAction>> screen_actions; // asked by the pages (take_screen_actions())
     ScreenPicturePtr screen_latest;
