@@ -114,6 +114,19 @@ bool end_outdated(const PrintRecord& r, uint64_t frames) {
     return std::fabs(after - print_ring_limit_seconds) < 0.01;
 }
 
+// hdslaveOS: whether the clip may play one of its kit's sounds in reverse. An older build's print of a reversed one shot
+// that is stretched (Warp, Follow, a pitch of its own) is silent where its first segment is, so it is made anew as one
+// whose end is not as this build makes it, at the player's freeze alone. One not stretched comes out as it was.
+bool plays_reversed(const Project& project, const PatternBank& bank, unsigned t, unsigned pattern) {
+    const Track& track = project.tracks[t % track_count];
+    if (track.engine != EngineKind::Sampler) return false;
+    for (const auto& pad : track.pads) if (pad.used() && pad.reverse) return true;
+    for (unsigned n = 0; n < sample_slots; ++n) if (project.chops[n].used() && project.chops[n].slices.any_reversed()) return true;
+    for (const auto& e : bank.at[t % track_count][pattern % pattern_count].events)
+        if (const auto play = step_play(e.flags); play == StepPlay::Reverse || play == StepPlay::Random) return true;
+    return false;
+}
+
 // hdslaveOS: whether a print of the clip would be without a sample it plays, as that one is not loaded. `project` and
 // `bank`: print_project()'s. Every pad counts where something else than the clip's notes can hit one (the MIDI FX, an
 // arp, chords), else those its notes hit, and the pads they link to.
@@ -764,8 +777,8 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
     }
     if (!same) r.record.sound = sounds();
     const bool stands = plays && print_stands(*known, r.record);
-    const bool anew = stands && again && end_outdated(*known, frames);
-    // Made anew for its end alone, and it cannot be (its plug-in or a sample is gone, the card is full): it stands as it is.
+    const bool anew = stands && again && (end_outdated(*known, frames) || (!known->full_tail && plays_reversed(*project, *bank, t, pattern)));
+    // Made anew for what an older build left out alone, and it cannot be (its plug-in or a sample is gone, the card is full): it stands as it is.
     auto failed = [&] { r.seconds = since(t0); if (anew && !cancelled.load()) keep(true); return r; };
     if (stands && !anew) { keep(true); return r; }
     if (same) r.record.sound = known->sound ? known->sound : sounds(); // its file is gone

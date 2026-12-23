@@ -168,6 +168,8 @@ everything it needs is there. If not, the track keeps what it plays, and a
 notice names what is missing (**T1 sample missing**, **T1 plug-in missing**).
 Each new print is a file of its own, and the one before it goes when you
 save: a project you leave without saving plays as you saved it.
+A reversed one shot with **WARP** on was silent for its first sixteenth in
+earlier versions. A clip frozen then keeps that sound until you freeze it again.
 Changing the selection reuses the clip starts already held in memory. If memory cannot hold
 the requested starts, Freeze reports the error and keeps the previous selection playing. A first
 freeze that fails leaves the track live. A track cannot record notes or Motion while

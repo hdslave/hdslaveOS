@@ -1487,7 +1487,8 @@ undo step names is removed from the folder after a save and on opening,
 and so are the `.part` files of prints cut short; only names print_file_name()
 gives are touched. PRNT ends with a byte that says the Ring tail is whole;
 one of exactly ten seconds without it is an older build's and is made anew
-at the player's next freeze. A print for another rate is a second PRNT of the
+at the player's next freeze. So is one of a kit clip that plays in reverse:
+older builds left out the first segment of a reversed one shot stretched. A print for another rate is a second PRNT of the
 clip, before its record's, so an older build (which keeps the last) reads
 the one in use. An older build prints a take 2 again, as `Track 1 A1.wav`.
 A freeze that cannot be taken up on opening (its prints gone, and a sample or

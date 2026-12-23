@@ -532,6 +532,7 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         return out;
     };
     unsigned clips = 1;
+    bool reversed = false; // its one shot, with Warp
     auto song = [&](bool kit) { // one note a bar, on track 1
         auto p = std::make_unique<Project>();
         auto b = std::make_unique<PatternBank>();
@@ -550,6 +551,7 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             ref.frames = uint32_t(x.size());
             load_sound(track, EngineKind::Sampler, 0);
             track.pads[0].sample = 0; track.pads[0].end = 22050; track.pads[0].play = PadPlay::OneShot;
+            if (reversed) { track.pads[0].reverse = true; track.pads[0].warp = 150; }
         } else {
             load_sound(track, EngineKind::Plugin, 0);
             track.plugin = 0;
@@ -622,6 +624,34 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             House h(hw, card);
             h.open(file);
             CHECK(h.plays() && print_of(h) == print);
+        }
+    } else if (part == "reversed") { // an older build's print of a reversed one shot with Warp is silent for its first sixteenth
+        for (const bool back : {true, false}) {
+            reversed = back;
+            const auto print = made(true);
+            auto p = std::make_unique<Project>();
+            auto b = std::make_unique<PatternBank>();
+            PrintTable table;
+            const auto saved = bytes_of(file);
+            CHECK(load_project(std::vector<uint8_t>(saved.begin(), saved.end()), *p, *b, nullptr, nullptr, &table).empty() && table.records.size() == 1);
+            table.records[0].full_tail = false;
+            const auto bytes = save_project(*p, *b, nullptr, &table);
+            std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+            std::string old = print;
+            const size_t sound = 88200 * 2 * sizeof(float), sixteenth = 5512 * 2 * sizeof(float); // two seconds of two channels
+            CHECK(old.size() > sound && std::any_of(old.end() - long(sound), old.end() - long(sound - sixteenth), [](char x) { return x != 0; }));
+            std::fill_n(old.end() - long(sound), sixteenth, '\0');
+            std::ofstream(prints / table.records[0].file, std::ios::binary) << old;
+            // Opened, it plays as it is. Frozen again it sounds at once, as its pad does; made once. One not reversed keeps its print.
+            House h(hw, card);
+            h.open(file);
+            CHECK(h.plays() && print_of(h) == old && !h.c().dirty);
+            for (int again = 0; again < 2; ++again) {
+                h.unfreeze();
+                h.freeze();
+                CHECK(h.plays() && print_of(h) == (back ? print : old));
+                CHECK(h.c().prints.find(0, 0)->file == (back ? "Track 1 A1 2.wav" : "Track 1 A1.wav"));
+            }
         }
     } else if (part == "plugin") { // and with its plug-in gone from the card
         const auto print = made(false);

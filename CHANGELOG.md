@@ -2,6 +2,23 @@
 
 Changes in Melodee for the Akai MPC Sample. Install and update steps, and the notes of earlier versions, are on the [releases page](https://github.com/keremimo/melodee-sample/releases).
 
+## hdslaveOS, after 1.1.0
+
+What hdslave's fork fixes on top of Melodee 1.1.0, not released yet.
+
+### Changed
+
+- **A reversed one shot with WARP sounds from its hit on.** It was silent for its first segment: a sixteenth in Beats (125 ms at 120 BPM), about 30 ms in Tones. Projects that use such pads sound different, and their hits may now come earlier than you placed them for. A clip you froze keeps its print, and with it the old sound, until you freeze it again.
+
+### Fixed
+
+- **A print stays until you freeze its clip again.** A lost sample or plug-in, a project left without saving, an export, another sample rate or a print cut short no longer costs a frozen clip its sound. A freeze that needs a missing sample or plug-in says which.
+- **A loop turned round while it plays comes back without a click**, with WARP in Beats.
+- **A pad moved near its sample's end no longer plays what lies past it.**
+- **A knob turned while a plug-in opens again keeps its value**, also after a model that sets it.
+- **Multi MIDI tracks in a MIDI file, a Live Set and an MPC 3 project** go out on the channels they play, and their notes on one channel no longer overlap.
+- **LOOP and AS WRITTEN on a clip can be undone.**
+
 ## 1.1.0 (2026-12-22)
 
 ### New

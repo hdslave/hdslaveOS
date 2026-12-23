@@ -982,7 +982,9 @@ These act on the last pad from any page:
 
 - **LOOP**: the pad's loop. Each press goes to the next: **On**,
   **Ping-pong**, **Quantum**, **Off**.
-- **SHIFT** + **LOOP**: reverse the pad.
+- **SHIFT** + **LOOP**: reverse the pad. A reversed one shot starts from its
+  **END** at once, with **WARP** on too. (Earlier versions left out its first
+  sixteenth with **WARP** in Beats, and about 30 ms in Tones.)
 - **SHIFT** + **CHOP**: switch between Note On (plays while held) and One
   Shot.
 - **SHIFT** + **Pad 15** (Warp): Time stretch or Pitch for the kit.
