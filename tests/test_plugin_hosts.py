@@ -288,6 +288,9 @@ class PluginHostTests(unittest.TestCase):
             self.assertIn("MELODEE_PLUGIN_SCREEN a", result.stdout)
             self.assertEqual(left(), before)
 
+    def test_the_picker_shows_a_plugins_artwork(self):
+        self.run_rack_fixture("picker-art")
+
     def test_a_plugin_effects_sidechain_and_stop(self):
         self.run_rack_fixture("sidechain")
 

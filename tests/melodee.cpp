@@ -18032,6 +18032,12 @@ void expansion_covers() {
     CHECK(pick_picture({"z.jpg", "art.PNG"}, "ART.png", true) == "art.PNG"); // named, in any case
     CHECK(pick_picture({"z.jpg", "Folder.gif"}, "", true) == "Folder.gif"); // a cover name before any other picture
     CHECK(pick_picture({"x.webp", "y.bmp"}, "", true).empty());              // pictures JUCE cannot read
+    // hdslaveOS: a plug-in's own picture has its name, in any case; another's beside it is not taken.
+    CHECK(plugin_name("Pluck.clap") && plugin_name("Pluck.VST3") && plugin_name("p.lv2") && plugin_name("p.so") && !plugin_name("Pluck.png"));
+    CHECK(plugin_picture({"cover.png", "Deep Pluck.png", "pluck.PNG"}, "Pluck.clap") == "pluck.PNG");
+    CHECK(plugin_picture({"cover.png", "Deep Pluck.png"}, "Pluck.clap").empty());
+    CHECK(plugin_picture({"Pluck.webp", "Pluck.jpg"}, "Pluck.vst3") == "Pluck.jpg");
+    CHECK(plugin_picture({"Pluck 1.5.png"}, "Pluck 1.5") == "Pluck 1.5.png" && plugin_picture({"Pluck 1.png"}, "Pluck 1.5").empty()); // an MPC folder's whole name
     // Kinds: an .xpm's Program type; an .xty's "program" "type" (not "programPads", not an earlier "type").
     CHECK(xpm_kind("<?xml?><MPCVObject><Program type=\"Drum\"><Name>Kit</Name>") == Kind::Kit);
     CHECK(xpm_kind("<MPCVObject><Program type=\"Keygroup\">") == Kind::Keygroup);

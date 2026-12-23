@@ -100,7 +100,7 @@ float list_row(Paint& p, float x, float y, float w, const ListRow& row) {
     if (!row.picture.empty() && draw_cover(p, row.picture, name_x - 1, cy - 9, 18, 18, 2)) name_x += 23;
     else if (row.icon != Icon::None) {
         icon(p, row.icon, name_x, cy - 6, 12, row.current ? row.accent : row.dim ? colour::dim : colour::mid, 1.4f);
-        name_x += row.picture.empty() ? 18 : 23; // a row with a cover to come keeps its name where it will be
+        name_x += row.picture.empty() && !row.picture_room ? 18 : 23; // a row with a cover to come keeps its name where it will be
     }
     auto name = plain(row.current ? colour::text : row.dim ? colour::dim : colour::sec, type::list, row.current ? Weight::Medium : Weight::Regular);
     if (row.sub.isEmpty()) p.text(row.name, name_x, y, right - name_x, row_h, p.fit(row.name, name, right - name_x, type::floor));

@@ -7,6 +7,8 @@
 #include "melodee/plugin/plugin_files.h" // clap_id_hash: the fixture's effect by name, for the fx modes
 #include "melodee/plugin/plugin_support.h" // plugin_support_folder: relative-stage
 #include "melodee/plugin/preset_rows.h"
+#include "melodee/shell/packs.h" // picker-art
+#include "melodee/ui/covers.h"
 #include "melodee/shell/features.h" // stage_skip: the page Stage shows
 #include "melodee/shell/shell.h"
 #include "melodee/shell/stage_map.h"
@@ -834,6 +836,78 @@ static void song_take_start(const std::string& card) {
     std::printf("song-take-start ok\n");
 }
 
+// The picker's artwork: the picture beside a plug-in with its name, a folder's cover for one without, and the page
+// drawing them: the row's and, larger, the one in hand's in the knob strip.
+void picker_art(const std::string& card, const std::string& plugin) {
+    const auto folder = fs::path(plugin).parent_path();
+    auto write = [&](const fs::path& file, juce::Colour colour) {
+        juce::Image image(juce::Image::RGB, 96, 96, true, juce::SoftwareImageType());
+        image.clear(image.getBounds(), colour);
+        juce::FileOutputStream out {juce::File(file.string())};
+        CHECK(out.openedOk() && juce::PNGImageFormat().writeImageToStream(image, out));
+    };
+    for (const char* name : {"Bare.clap", "Own/Inside.clap"}) {
+        fs::create_directories((folder / name).parent_path());
+        fs::copy_file(plugin, folder / name);
+    }
+    fs::create_directories(folder / "Bundle.vst3");
+    fs::create_directories(folder / "Kit 1.5");
+    std::ofstream(folder / "Kit 1.5" / "plugin-meta.xml") << "<PLUGIN/>";
+    write(folder / "Test.png", juce::Colours::red);
+    write(folder / "bundle.PNG", juce::Colours::blue);
+    write(folder / "Kit 1.5.png", juce::Colours::yellow);
+    write(folder / "Own" / "cover.png", juce::Colours::lime);
+    CHECK(packs::art_for(plugin).file == (folder / "Test.png").string());
+    CHECK(packs::art_for((folder / "Bundle.vst3").string()).file == (folder / "bundle.PNG").string());
+    CHECK(packs::art_for((folder / "Kit 1.5").string()).file == (folder / "Kit 1.5.png").string());
+    CHECK(packs::art_for((folder / "Own/Inside.clap").string()).file == (folder / "Own/cover.png").string());
+    CHECK(packs::art_for((folder / "Bare.clap").string()).empty());
+
+    auto host = std::make_unique<EngineHost>();
+    host->set_render_threads(0);
+    auto rack = std::make_unique<PluginRack>(*host);
+    auto shell = std::make_unique<Shell>(*host);
+    rack->set_card(card);
+    shell->set_plugins(rack.get());
+    auto s = std::make_unique<Snapshot>();
+    shell->snapshot(*s, 1000);
+    s->ui.page = PageId::Plugins;
+    s->ui.plugin_target = UiState::PluginTarget::Instrument;
+    s->plugins = {};
+    s->plugins.root = s->plugins.folder = folder.string();
+    s->plugins.home = true;
+    s->plugins.looking = false;
+    for (const char* name : {"Bare.clap", "Test.clap"}) {
+        PluginFile f;
+        f.path = (folder / name).string(); f.name = fs::path(name).stem().string(); f.format = PluginFormat::Clap;
+        f.library = f.path; f.instrument = 1; f.plugins = 1;
+        s->plugins.files.push_back(f);
+    }
+    ui::covers_at_once(true);
+    juce::Image screen(juce::Image::ARGB, 640, 480, true, juce::SoftwareImageType());
+    auto red = [&](int x, int y, int w, int h) { // how much of the box is the red picture
+        int n = 0;
+        for (int v = y; v < y + h; ++v) for (int u = x; u < x + w; ++u) n += screen.getPixelAt(u, v) == juce::Colours::red;
+        return double(n) / (w * h);
+    };
+    auto draw = [&](unsigned cursor) {
+        s->ui.plugins_cursor = uint16_t(cursor);
+        screen.clear(screen.getBounds(), juce::Colours::black);
+        juce::Graphics g(screen);
+        g.addTransform(juce::AffineTransform::scale(2.0f));
+        ui::Paint p(g);
+        page_spec(PageId::Plugins).draw(p, *s);
+    };
+    draw(1);
+    CHECK(red(0, 88, 100, 2 * 23) == 0 && red(0, 88 + 2 * 24, 100, 2 * 23) > 0.2); // the second row's alone
+    CHECK(red(540, 380, 88, 96) > 0.8);                                              // and in the knob strip
+    draw(0);
+    CHECK(red(540, 380, 88, 96) == 0 && red(0, 88 + 2 * 24, 100, 2 * 23) > 0.2); // one without: the strip empty
+    ui::covers_at_once(false);
+    shell->set_plugins(nullptr);
+    std::printf("picker-art ok\n");
+}
+
 int main(int argc, char** argv) {
     CHECK(argc >= 4);
     const std::string card = argv[1], plugin = argv[2], mode = argv[3];
@@ -851,6 +925,7 @@ int main(int argc, char** argv) {
     }
     if (mode == "native-ring") { native_ring_wav(card, plugin); return 0; }
     if (mode == "stale-stage") { stale_stage(card, plugin); return 0; }
+    if (mode == "picker-art") { picker_art(card, plugin); return 0; }
     if (mode == "song-take-start") { song_take_start(card); return 0; }
     bool saving = mode == "save" || mode == "fxsave";
     bool fx = mode == "fxsave" || mode == "fxload"; // the fixture's effect in a chain, not a track's synth

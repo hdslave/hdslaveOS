@@ -164,6 +164,13 @@ a keyboard for instruments or sliders for effects. A check marks the plug-in
 loaded. A bundle with many plug-ins shows as one row with a count; push to
 open it. **K1** jumps through the list.
 
+In hdslaveOS a plug-in's artwork shows on its row, and larger at the bottom
+right for the plug-in under the cursor. The hdslave plug-ins bring theirs. For
+any other plug-in, put a square picture (PNG, JPEG or GIF) beside it on the
+card under the same name: `Pluck.png` beside `Pluck.clap`. A plug-in without
+one shows the cover of its folder (`cover`, `folder` or `artwork`), if there is
+one.
+
 **ERASE** deletes the plug-in or the folder under the cursor from the card.
 Melodee asks first (**B3 DELETE**, **B1 CANCEL**) and undo does not bring it
 back. A plug-in the open project uses is not deleted. To remove a plug-in

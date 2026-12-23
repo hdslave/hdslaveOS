@@ -21,6 +21,7 @@
 //   3 a plain folder's cover, folder or artwork picture;
 //   4 a DecentSampler preset's <ui bgImage>: the preset's own, and the first preset's by name for its folder;
 //   5 the folder above's, up to the card's Samples folder (a kit's samples in an expansion take the expansion's).
+// A plug-in's comes first from a picture beside it with its name ("Pluck.png" by "Pluck.clap"), hdslaveOS.
 // An .xpn is read as the zip it is: its Expansion.xml and its picture inside. Kit or keygroup comes from each
 // program's own type (an .xpm's <Program type>, an .xty's JSON "program" "type", an .xtd always a kit), never from
 // Expansion.xml's <type>, which says "drum" on the keygroup packs too.
@@ -201,6 +202,18 @@ inline std::string pick_picture(std::vector<std::string> names, const std::strin
     if (pack)
         for (const auto& n : names)
             if (picture_name(n)) return n;
+    return {};
+}
+
+// hdslaveOS: a plug-in by its name (plugin/plugin_files.h lists them); its own picture lies beside it under the same name.
+inline bool plugin_name(const std::string& name) {
+    return ends_with(name, ".clap") || ends_with(name, ".vst3") || ends_with(name, ".lv2") || ends_with(name, ".so");
+}
+// The picture of the plug-in `name` (a file's or folder's own name) among the names beside it, in any case; "" none.
+inline std::string plugin_picture(std::vector<std::string> names, const std::string& name) {
+    std::sort(names.begin(), names.end());
+    const auto stem = lowered(plugin_name(name) ? stem_of(name) : name); // an MPC plug-in's folder: all of its name
+    for (const auto& n : names) if (picture_name(n) && lowered(stem_of(n)) == stem) return n;
     return {};
 }
 

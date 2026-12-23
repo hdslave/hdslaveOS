@@ -992,6 +992,7 @@ void looper_sheet(Snapshot& s, unsigned l) {
 }
 
 // Plug-ins (docs/MELODEE.md): a Plugins folder as the picker lists it, and a PLUGIN track's panel as the rack fills it.
+juce::Image made_cover(uint32_t ground, uint32_t ink, const char* word); // below
 void plugin_listing(Snapshot& s) {
     auto& v = s.plugins;
     v.root = "/media/card/Melodee/Plugins"; v.folder = v.root; v.top = false; v.home = true; // above it: Melodee, then the card's top
@@ -1011,6 +1012,10 @@ void plugin_listing(Snapshot& s) {
     add("Melodee PD", false, PluginFormat::Vst2, -1);
     add("Effect Pack", false, PluginFormat::Vst3, 0);
     v.files.back().plugins = 214; // a bundle of many: a row that opens
+    // Three with artwork beside them (hdslaveOS: shell/packs.h plugin_picture), made here as the packs' covers are.
+    ui::put_cover(v.root + "/Bass Synth", made_cover(0xff1a1330, 0xffb98cff, "BASS"));
+    ui::put_cover(v.root + "/Melodee Poly", made_cover(0xff10262b, 0xff5fd6c4, "POLY"));
+    ui::put_cover(v.root + "/Plate Reverb", made_cover(0xff2b1a22, 0xffff8a6b, "PLATE"));
 }
 
 // GET MORE (pages/modules_page.cpp): Schwung's catalog as the manager would have it, demo modules of each kind and in

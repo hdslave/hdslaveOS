@@ -41,6 +41,7 @@ struct ListRow {
     juce::String badge, chip;
     // A cover (ui/covers.h) in the glyph's place, a little larger: the path it is for. The glyph shows until it is in.
     std::string picture;
+    bool picture_room = false; // no picture, among rows that have one: the name starts where theirs do (hdslaveOS)
     // A setting's value at the right edge (Settings, MIDI Config), amber while it `waits` to be taken.
     juce::String value;
     bool waits = false;

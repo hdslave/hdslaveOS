@@ -3495,6 +3495,13 @@ it is moved, or from the old folder while it is still there (`card_plugin_path()
   undo step: the old plug-in loads again with its state as it was, and a redo
   brings the new one back as it was when undone (`PluginSwap` in
   `shell/history.h`, `PluginRack::restore`).
+- **Artwork in the picker** (hdslaveOS). A plug-in's row draws its picture in
+  the plug's place, and the knob strip's right end draws the one in hand's
+  larger, unless a knob FX's card is there. `packs::art_for()` finds it on
+  the covers' own thread: a picture beside the plug-in with its name, in any
+  case (`packs::plugin_picture`; an MPC plug-in's folder, all of its name),
+  else its folder's cover as any file's. Until it is in, and for a plug-in
+  with none, the plug shows. Rows without one keep the room, so names line up.
 - The instrument picker loads onto the track in hand when Push comes, which
   Pad Bank + pad or MIDI Remote can change while it is open (its header's
   tag says which). Over a kit, a keygroup, a MIDI or an audio track it asks

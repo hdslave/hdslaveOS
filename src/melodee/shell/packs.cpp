@@ -328,7 +328,15 @@ Art art_for(const std::string& asked) {
     if (!fs::exists(path, error))
         if (auto hash = path.rfind('#'); hash != std::string::npos) path.resize(hash);
     Art art;
-    if (fs::is_directory(path, error)) art = folder(path).art;
+    if (const fs::path plugin(path); plugin_name(plugin.filename().string()) || fs::is_regular_file(plugin / "plugin-meta.xml", error)) {
+        std::vector<std::string> beside; // hdslaveOS: its own picture, if one lies beside it
+        for (fs::directory_iterator it(plugin.parent_path(), error), end; !error && it != end; it.increment(error))
+            if (picture_name(it->path().filename().string())) beside.push_back(it->path().filename().string());
+        if (const auto own = plugin_picture(std::move(beside), plugin.filename().string()); !own.empty()) art = {(plugin.parent_path() / own).string(), {}};
+        error.clear();
+    }
+    if (!art.empty()) {}
+    else if (fs::is_directory(path, error)) art = folder(path).art;
     else if (ends_with(path, ".xpn")) art = xpn(path).art;
     else {
         if (ends_with(path, ".dspreset")) {

@@ -38,6 +38,9 @@ up for making and playing techno.
 - **The kick drives the sidechain.** The master compressor's **Sidechain**
   can listen to a plug-in's second output. Foundry's **SC Key** bus carries
   its kick alone, so the mix ducks to the kick and nothing else.
+- **Artwork in the plug-in picker.** Each plug-in's picture shows on its row.
+  The hdslave plug-ins bring theirs; a picture with the plug-in's name beside
+  it on the card works for any other.
 - **Plug-in sequencers stay in time.** A plug-in that runs its own sequencer
   is woken when the transport starts or stops, is told when a song loops,
   and keeps its place while it sleeps or while its frozen track plays the

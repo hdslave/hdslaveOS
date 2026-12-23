@@ -21,6 +21,7 @@
 #include "melodee/pages/pages.h"
 #include "melodee/plugin/plugin_rack.h"
 #include "melodee/shell/module_list.h"
+#include "melodee/ui/covers.h"
 #include "melodee/ui/widgets.h"
 #include <filesystem>
 
@@ -28,6 +29,7 @@ namespace melodee {
 namespace {
 using namespace ui;
 constexpr unsigned visible = list_rows;
+constexpr float hand_art = 44; // the side of the artwork in the knob strip
 
 } // namespace
 
@@ -98,6 +100,7 @@ void draw(Paint& p, const Snapshot& s) {
         r.name = juce::String(file.name);
         r.accent = c;
         r.current = first + row == cursor;
+        r.picture_room = true;
         const std::string why = note_fx ? note_fx_why(file) : insert_why(file);
         if (file.more) { // Get more: Schwung's catalog or Ellic Studio's list for this slot's kind (pages/modules_page.cpp); without a card, it says so
             r.icon = Icon::ArrowDown;
@@ -110,10 +113,11 @@ void draw(Paint& p, const Snapshot& s) {
         // A bundle of several too; a device's MIDI FX outside a MIDI FX slot.
         else if (!why.empty() && (note_fx || file.loadable())) { r.icon = Icon::PlugBroken; r.fact = juce::String(why); r.dim = true; }
         else if (file.stopped) { r.icon = Icon::PlugBroken; r.fact = "Stopped Melodee"; } // a list does not open it; Push does
-        else if (file.several()) { r.icon = Icon::Plug; r.fact = juce::String(int(file.plugins)); r.chevron = true; } // a bundle of several
+        else if (file.several()) { r.icon = Icon::Plug; r.picture = file.path; r.fact = juce::String(int(file.plugins)); r.chevron = true; } // a bundle of several
         else if (!file.loadable()) { r.icon = Icon::PlugBroken; r.fact = juce::String(file.why); r.dim = true; }
         else {
             r.icon = Icon::Plug;
+            r.picture = file.path; // its artwork, once it is in (shell/packs.h), else the plug (hdslaveOS)
             r.fact = format_tag(file.format);
             if (!loaded.empty() && file.path == loaded && file.id == loaded_id) r.fact_icon = Icon::Check; // the one loaded
             else if (file.marked) r.fact_icon = Icon::Pin; // added by hand: ERASE takes it off the list
@@ -124,6 +128,10 @@ void draw(Paint& p, const Snapshot& s) {
         list_row(p, zone::pad, zone::picture_y + 0.5f + row * (list_row_h + list_row_gap), zone::width - 2 * zone::pad, r);
         p.g.restoreState();
     }
+    // The artwork of the one in hand, larger, in the knob strip's empty end (a knob FX's card there keeps its place).
+    const auto& hand = v.files[cursor];
+    if (!hand.more && !hand.folder && hand.loadable() && cards_of(s)[2].label.isEmpty())
+        draw_cover(p, hand.path, zone::width - zone::pad - hand_art, zone::knobs_y + (zone::knobs_h - hand_art) / 2, hand_art, hand_art, 4);
 }
 
 void wheel(Context& c, int delta) {
