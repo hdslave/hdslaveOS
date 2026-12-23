@@ -97,6 +97,18 @@ int main(int argc, char** argv) {
     CHECK(melodee::unzip_plugins(plugins.string()) == Names {"part"} && !fs::exists(plugins / "part.zip"));
     CHECK(fs::exists(plugins / "part/One/plugin.json") && fs::exists(plugins / "part/Two/plugin.json"));
 
+    // Nor is a plug-in said to be empty, or another machine's, by what was not seen in its folder.
+    for (const auto& [name, inside] : {std::pair<std::string, std::string> {"A.vst3", "Contents/aarch64-linux"}, {"B.lv2", ""}, {"C", ""}}) {
+        fs::create_directories(plugins / name / inside);
+        for (const char* file : {"1.txt", "2.txt"}) std::ofstream(plugins / name / inside / file) << "x";
+        if (name == "C") std::ofstream(plugins / name / "plugin.json") << "{}";
+        const auto path = (plugins / name).string();
+        const auto why = melodee::describe_plugin(path).why;
+        CardFault fault;
+        fault.folder = inside.empty() ? path : path + "/" + inside;
+        CHECK(!why.empty() && why != "Could not read" && melodee::describe_plugin(path).why == "Could not read" && fault.hits());
+    }
+
     for (const auto& entry : fs::directory_iterator(plugins)) CHECK(entry.path().filename().string()[0] != '.');
     if (failed) return 1;
     std::puts("plugin zips ok");

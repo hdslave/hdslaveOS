@@ -65,6 +65,10 @@ bool screen_package(const fs::path& folder) {
         && !fs::exists(folder / "plugin-meta.xml", error);
 }
 
+// hdslaveOS: a folder there that could not be read to its end (`error`, its walk's): what is not seen in it may be there.
+constexpr const char* card_error = "Could not read";
+bool unread(const fs::path& folder, const std::error_code& error) { return error && !nothing_at(folder); }
+
 // Contents/<build> folders of a VST3 bundle, as names a person knows.
 std::string builds_named(const fs::path& bundle) {
     std::error_code error;
@@ -82,7 +86,7 @@ std::string builds_named(const fs::path& bundle) {
     if (mac) return "Mac build only";
     if (x86) return "PC Linux build only";
     if (other) return "No build for this MPC";
-    return "Empty bundle";
+    return unread(bundle / "Contents", error) ? card_error : "Empty bundle";
 }
 
 // moduleinfo.json (VST3 SDK 3.7.5 on): an instrument's class says so in its sub-categories.
@@ -111,7 +115,7 @@ void describe_vst3(PluginFile& f) {
     std::error_code error;
     for (const auto& entry : FolderEntries(bundle / "Contents/aarch64-linux", error))
         if (ends_with(entry.path().string(), ".so")) { f.library = entry.path().string(); break; }
-    if (f.library.empty()) f.why = builds_named(bundle);
+    if (f.library.empty()) f.why = unread(bundle / "Contents/aarch64-linux", error) ? card_error : builds_named(bundle);
     f.instrument = vst3_instrument(bundle);
 }
 
@@ -143,9 +147,9 @@ void describe_lv2(PluginFile& f) {
     fs::path bundle(f.path);
     f.format = PluginFormat::Lv2;
     f.name = stem(bundle);
-    std::error_code error;
+    std::error_code error, walk;
     bool arm32 = false, any = false;
-    for (const auto& entry : FolderEntries(bundle, error)) {
+    for (const auto& entry : FolderEntries(bundle, walk)) {
         auto name = entry.path().filename().string();
         if (ends_with(name, ".ttl")) {
             juce::File ttl(juce::String(entry.path().string()));
@@ -161,7 +165,8 @@ void describe_lv2(PluginFile& f) {
         default: break;
         }
     }
-    if (!fs::exists(bundle / "manifest.ttl", error)) f.why = "No manifest.ttl";
+    if (f.library.empty() && unread(bundle, walk)) f.why = card_error;
+    else if (!fs::exists(bundle / "manifest.ttl", error)) f.why = "No manifest.ttl";
     else if (f.library.empty()) f.why = !any ? "No library in the bundle" : arm32 ? "32-bit ARM LV2" : "Not an ARM build";
 }
 
@@ -219,13 +224,13 @@ bool describe_mpc_folder(PluginFile& f) {
         else if (arm == 1 && arm32.empty()) arm32 = path.string();
     };
     for (const auto& file : named) consider(folder / file);
+    std::error_code error;
     if (arm64.empty() && arm32.empty()) {
-        std::error_code error;
         for (const auto& entry : FolderEntries(folder, error))
             if (ends_with(entry.path().string(), ".so")) consider(entry.path());
     }
     const auto& library = arm64.empty() ? arm32 : arm64;
-    if (library.empty()) { f.format = PluginFormat::Vst2; f.why = any ? "Not an ARM build" : "No library in the folder"; return true; }
+    if (library.empty()) { f.format = PluginFormat::Vst2; f.why = unread(folder, error) ? card_error : any ? "Not an ARM build" : "No library in the folder"; return true; }
     describe_library(f, library);
     read_drums(f, library);
     return true;

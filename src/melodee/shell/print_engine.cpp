@@ -47,10 +47,12 @@ std::set<long> task_ids() {
     std::set<long> out;
     std::error_code e;
     for (const auto& entry : FolderEntries("/proc/self/task", e)) out.insert(std::atol(entry.path().filename().c_str()));
+    if (e) out.clear(); // hdslaveOS: none is told new by a list short of some, the audio's among them
     return out;
 }
 void idle_new_threads(const std::set<long>& before, std::set<long>& done) {
 #if defined(__linux__)
+    if (before.empty()) return;
     sched_param none {};
     for (long tid : task_ids())
         if (!before.count(tid) && done.insert(tid).second) sched_setscheduler(pid_t(tid), SCHED_IDLE, &none);
