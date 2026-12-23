@@ -269,11 +269,126 @@ std::string write_dir(const std::string& root, const std::string& folder) {
     return folder.empty() || in_stock(folder) || on_internal(folder) || on_card_top(folder) || project_list_folder(folder) ? root : root + "/" + folder;
 }
 
-std::vector<uint8_t> read_file(const std::string& path) {
+std::vector<uint8_t> read_file(const std::string& path) { // hdslaveOS: none when it cannot be read to its end
     std::ifstream file(path, std::ios::binary);
-    return std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {});
+    std::vector<uint8_t> out;
+    std::vector<char> some(64 << 10);
+    while (file) { file.read(some.data(), std::streamsize(some.size())); out.insert(out.end(), some.begin(), some.begin() + file.gcount()); }
+    if (file.bad()) out.clear();
+    return out;
+}
+
+// hdslaveOS: a take or print in the way of another project's, kept beside it under a name of its own (shell/project_files.h, 6).
+// False: it is there still, and nothing may go over it.
+bool set_aside(const fs::path& file, bool take) {
+    const auto aside = numbered_path((file.parent_path() / (take ? "Replaced take" : "Replaced print")).string(), ".wav");
+    std::error_code error;
+    if (!aside.empty()) fs::rename(file, aside, error);
+    return !aside.empty() && !error;
+}
+
+// hdslaveOS: a project's file read, and a save of it that was cut off once that was written finished: its copies put in
+// their places by the file's number in their names (shell/project_files.h, 4). Those of another number came from a save
+// whose file was never written, so they go.
+std::vector<uint8_t> read_project(const std::string& path) {
+    auto bytes = read_file(path);
+    if (bytes.empty() || fs::path(path).extension() != ".mldp") return bytes;
+    const uint32_t mark = file_mark(bytes);
+    for (const char* tail : project_tails) {
+        const auto folder = project_folder_of(path, tail);
+        std::error_code error;
+        std::vector<fs::path> going;
+        std::vector<std::pair<fs::path, fs::path>> coming;
+        for (const auto& entry : FolderEntries(folder, error)) {
+            uint32_t its = 0;
+            const auto name = copying_of(entry.path().filename().string(), its);
+            if (name.empty()) continue;
+            if (its == mark) coming.emplace_back(entry.path(), folder / name);
+            else going.push_back(entry.path());
+        }
+        std::error_code e;
+        std::sort(coming.begin(), coming.end(), [](const auto& a, const auto& b) { return (a.second.extension() == ".wav") > (b.second.extension() == ".wav"); }); // a take, then its overview
+        std::unordered_set<std::string> stays;
+        for (const auto& [copy, place] : coming) {
+            const auto name = place.filename().string();
+            const bool take = !std::strcmp(tail, " Audio"), sound = take ? audio_take_of(name) > 0 : !std::strcmp(tail, " Prints") && place.extension() == ".wav";
+            // Whose the one there is, the file that is gone knew: any but a print with our mark is kept.
+            if (sound && !nothing_at(place) && (take || !print_mark_number(wav_comment(place.string()))) && !set_aside(place, take)) {
+                stays.insert(audio_peaks_name(audio_take_of(name)));
+                continue; // the next time it opens
+            }
+            if (stays.count(name)) continue;
+            if (take && sound) fs::remove(folder / audio_peaks_name(audio_take_of(name)), e); // of the one that was there
+            fs::rename(copy, place, e);
+        }
+        if (!error) for (const auto& copy : going) fs::remove(copy, e);
+    }
+    return bytes;
 }
 } // namespace
+
+// hdslaveOS: the files a save brings into its project's folders, each beside its place under a name of its own until the
+// project's file is written.
+class ProjectStore::Copies {
+public:
+    explicit Copies(const fs::path& project) : card(project.parent_path().string()) {}
+    // `folder` there, or made: `made`, with nothing in it (drop() takes it out again). False when it cannot be.
+    bool folder(const fs::path& folder, bool& made) {
+        std::error_code error;
+        made = fs::create_directories(folder, error);
+        if (made) folders.push_back(folder);
+        return !error;
+    }
+    bool copy(const fs::path& from, const fs::path& to, uint32_t mark) {
+        std::error_code error, e;
+        const auto beside = to.parent_path() / copying_name(to.filename().string(), mark);
+        if (fs::copy_file(from, beside, fs::copy_options::overwrite_existing, error)) {
+            begin_write(beside.string());
+            files.push_back({beside, to});
+            return true;
+        }
+        if (const auto size = fs::file_size(from, e); !e) most = std::max<uint64_t>(most, size);
+        fs::remove(beside, e);
+        return false;
+    }
+    bool has(const fs::path& to) const { return find(to) != files.end(); }
+    bool any() const { return !files.empty(); }
+    bool on_card() const { return files.empty() || card.wait(); } // every byte of them
+    bool place(const fs::path& to) { // false: it could not be, and is gone
+        const auto at = find(to);
+        std::error_code error, e;
+        fs::rename(at->beside, to, error);
+        if (error) fs::remove(at->beside, e);
+        files.erase(at);
+        return !error;
+    }
+    void leave(const fs::path& to) { // that one is not placed
+        const auto at = find(to);
+        std::error_code e;
+        if (at == files.end()) return;
+        fs::remove(at->beside, e);
+        files.erase(at);
+    }
+    void drop() {
+        std::error_code e;
+        for (const auto& f : files) { if (const auto size = fs::file_size(f.beside, e); !e) most += size; fs::remove(f.beside, e); }
+        files.clear();
+        for (const auto& f : folders) { // with nothing else in it
+            const bool ours = samples_folder_made(f.string());
+            if (ours) fs::remove(f / samples_folder_mark, e);
+            if (!fs::remove(f, e) && ours) std::ofstream(f / samples_folder_mark);
+        }
+        folders.clear();
+    }
+    uint64_t room() const { return most; } // what the one that failed needs, and those dropped took
+private:
+    struct File { fs::path beside, to; };
+    std::vector<File>::const_iterator find(const fs::path& to) const { return std::find_if(files.begin(), files.end(), [&](const File& f) { return f.to == to; }); }
+    CardWait card; // before any of them: it tells of what failed since
+    std::vector<File> files;
+    std::vector<fs::path> folders;
+    uint64_t most = 0;
+};
 
 std::string card_folder_of(const std::string& card, const std::string& root, const std::string& dir) {
     auto under = [&](const std::string& top) { return dir == top || dir.rfind(top + "/", 0) == 0; };
@@ -310,19 +425,23 @@ ProjectStore::~ProjectStore() {
 bool ProjectStore::push(Request* request) {
     request->moves_seen = moves_seen;
     if (request->kind == Request::Kind::Save) request->makes = request->path;
+    if (request->kind == Request::Kind::Load) request->from = import_kept;
+    const bool moves = request->kind == Request::Kind::Rename || request->kind == Request::Kind::Move;
+    if (moves) ++moves_out;
     const std::string makes = request->makes;
     if (!makes.empty()) { std::lock_guard<std::mutex> guard(lock); making.push_back(makes); } // before the service thread can have it
     if (requests.push(request)) return true;
     const uint32_t number = request->number;
     delete request;
+    if (moves) --moves_out;
     if (!makes.empty()) { std::lock_guard<std::mutex> guard(lock); making.erase(std::find(making.begin(), making.end(), makes)); }
     if (number) end_save(number, SaveRefusal::Unknown); // never asked of the card: as refused
     return false;
 }
 
-void ProjectStore::end_save(uint32_t number, SaveRefusal refused, const std::string& left) {
+void ProjectStore::end_save(uint32_t number, SaveRefusal refused, const std::string& left, const std::string& all_left, std::vector<BroughtFile> came) {
     std::lock_guard<std::mutex> guard(lock);
-    save_ends.push_back({number, refused, left});
+    save_ends.push_back({number, refused, left, all_left, std::move(came)});
 }
 
 std::vector<SaveEnd> ProjectStore::take_save_ends() {
@@ -365,8 +484,7 @@ bool ProjectStore::taken(const std::string& path) const {
 
 void ProjectStore::moved(const std::string& from, const std::string& to) {
     moves_made.push_back({++move_count, {from, to}});
-    if (left_behind.from == from) left_behind.from = to;
-    if (left_behind.to == from) left_behind.to = to;
+    if (brought_to == from) brought_to = to;
     std::lock_guard<std::mutex> guard(lock);
     moves.push_back({from, to});
 }
@@ -376,7 +494,15 @@ std::vector<ProjectStore::Moved> ProjectStore::take_moves() {
     std::lock_guard<std::mutex> guard(lock);
     out.swap(moves);
     moves_seen += unsigned(out.size());
+    for (auto& path : removed) out.push_back({std::move(path), {}});
+    removed.clear();
     return out;
+}
+
+bool ProjectStore::moving() const {
+    if (moves_out) return true;
+    std::lock_guard<std::mutex> guard(lock);
+    return !moves.empty();
 }
 
 std::function<std::string()> ProjectStore::where(const std::string& path) const {
@@ -398,14 +524,15 @@ void ProjectStore::follow_moves(Request& r) {
             if (fs::path(file).parent_path() == before) file = (after / fs::path(file).filename()).string();
         };
         if (r.path == m.from) r.path = m.to;
-        if (r.from == m.from) r.from = m.to;
+        for (auto& f : r.files) for (auto& folder : f.from) folder = FilePlaces::follow(folder, m.from, m.to);
         for (auto& c : r.collect) { follow(c.from); follow(c.to); }
         for (auto& chop : r.chops) follow(chop.first);
     }
 }
 void ProjectStore::list(const std::string& f) { push(new Request {Request::Kind::List, f, {}}); }
-uint32_t ProjectStore::save(const std::string& path, std::vector<uint8_t> bytes, const std::string& from) {
-    auto* r = new Request {Request::Kind::Save, path, std::move(bytes), from};
+uint32_t ProjectStore::save(const std::string& path, std::vector<uint8_t> bytes, std::vector<BroughtFile> files) {
+    auto* r = new Request {Request::Kind::Save, path, std::move(bytes)};
+    r->files = std::move(files);
     const uint32_t number = r->number = ++save_number;
     push(r);
     return number;
@@ -414,8 +541,9 @@ void ProjectStore::save_copy(const std::string& path, std::vector<uint8_t> bytes
     push(new Request {Request::Kind::SaveCopy, path, std::move(bytes)});
 }
 uint32_t ProjectStore::save_collected(const std::string& path, std::vector<uint8_t> bytes, std::vector<uint8_t> linked, std::vector<CollectedSample> collect,
-                                      std::vector<std::pair<std::string, SampleChop>> chops, const std::string& from, bool replace) {
-    auto* r = new Request {Request::Kind::Save, path, std::move(bytes), from};
+                                      std::vector<std::pair<std::string, SampleChop>> chops, std::vector<BroughtFile> files, bool replace) {
+    auto* r = new Request {Request::Kind::Save, path, std::move(bytes)};
+    r->files = std::move(files);
     r->linked = std::move(linked);
     r->collect = std::move(collect);
     r->chops = std::move(chops);
@@ -531,7 +659,9 @@ void ProjectStore::claim_pad(const std::string& path, int pad) {
     use_overview();
     push(new Request {Request::Kind::Pad, path, {}, {}, pad});
 }
-void ProjectStore::remove(const std::string& path) { push(new Request {Request::Kind::Remove, path, {}}); }
+void ProjectStore::remove(const std::string& path) {
+    if (push(new Request {Request::Kind::Remove, path, {}})) removed.push_back(path);
+}
 void ProjectStore::new_folder() { push(new Request {Request::Kind::NewFolder, {}, {}}); }
 void ProjectStore::open_at_start(const std::string& path) { push(new Request {Request::Kind::OpenAtStart, path, {}}); }
 void ProjectStore::opened(const std::string& path) { if (!path.empty()) push(new Request {Request::Kind::Opened, path, {}}); }
@@ -764,7 +894,7 @@ void ProjectStore::service(const Platform& platform) {
                 if (!l->bytes.empty()) load_stock(*l, temp_file);
                 if (l->bytes.empty() || !(handed = loaded.push(l))) delete l;
             } else if (!started && !resume.empty() && fs::exists(resume, error)) {
-                auto* l = new LoadedProject {resume, {}, read_file(resume), false, {}, {}, card_of(root)};
+                auto* l = new LoadedProject {resume, {}, read_project(resume), false, {}, {}, card_of(root)};
                 if (!l->bytes.empty() && stock_project_path(resume)) load_stock(*l); // an .xpj as itself (app_profile.h)
                 if (l->bytes.empty() || !(handed = loaded.push(l))) delete l;
             } else if (!started && app_profile().stock_projects && app_profile().blank_project) { // nothing to reopen: the MPC's blank
@@ -787,6 +917,7 @@ void ProjectStore::service(const Platform& platform) {
             publish_message("No card for projects");
             if (owned->number) end_save(owned->number, SaveRefusal::NoCard); // a save: refused
         }
+        if (owned->kind == Request::Kind::Rename || owned->kind == Request::Kind::Move) --moves_out;
         if (!owned->makes.empty()) { // made, or refused
             std::lock_guard<std::mutex> guard(lock);
             making.erase(std::find(making.begin(), making.end(), owned->makes));
@@ -872,12 +1003,12 @@ unsigned projects_in(const fs::path& dir, const char* extension) {
 // Freeze plan F3: the hidden folders an import's takes wait in until its project is first saved, all of them gone
 // before the next import fills its own.
 constexpr const char* import_prefix = ".Import ";
-void clear_import_takes(const fs::path& root) {
+void clear_import_takes(const fs::path& root, const std::string& kept) { // hdslaveOS: but for those the open project plays there
     std::error_code error;
     std::vector<fs::path> going;
     for (const auto& entry : FolderEntries(root, error)) {
         const auto name = entry.path().filename().string();
-        if (!name.rfind(import_prefix, 0) && entry.is_directory(error)) going.push_back(entry.path());
+        if (!name.rfind(import_prefix, 0) && entry.is_directory(error) && entry.path() != audio_folder(kept)) going.push_back(entry.path());
     }
     for (const auto& path : going) { std::error_code e; fs::remove_all(path, e); }
 }
@@ -897,7 +1028,7 @@ std::string import_note(const std::string& stem, unsigned missing, unsigned pads
 namespace {
 
 // An MPC project read and turned into a Melodee project's bytes (on the service thread: it takes a moment).
-void import_mpc(LoadedProject& l, const std::string& root) {
+void import_mpc(LoadedProject& l, const std::string& root, const std::string& kept) {
     auto project = std::make_unique<Project>();
     auto patterns = std::make_unique<PatternBank>();
     MpcImport report;
@@ -910,16 +1041,19 @@ void import_mpc(LoadedProject& l, const std::string& root) {
         return;
     }
     layers_from_programs(*project); // roadmap P3: pads of two to eight layers take them as their own where slots allow
-    if (!root.empty()) clear_import_takes(root);
+    if (!root.empty()) clear_import_takes(root, kept);
     if (!report.takes.empty() && !root.empty()) { // its Audio tracks' files, as takes, where the project will find them
         const std::string stem = std::string(import_prefix) + fs::path(l.path).stem().string();
-        const fs::path from = fs::path(root) / (stem + ".mldp");
+        fs::path from = fs::path(root) / (stem + ".mldp");
+        if (!nothing_at(audio_folder(from.string()))) // hdslaveOS: kept (above), or it would not go
+            if (const auto other = numbered_path((fs::path(root) / stem).string(), " Audio"); !other.empty()) from = other.substr(0, other.size() - 6) + ".mldp";
         const fs::path folder = audio_folder(from.string());
         std::error_code error;
         std::filesystem::create_directories(folder, error);
         for (const auto& [take, file] : report.takes) {
             std::error_code e;
-            if (!fs::copy_file(file, folder / audio_take_name(take), fs::copy_options::overwrite_existing, e)) ++report.missing;
+            const auto to = folder / audio_take_name(take);
+            if (!fs::copy_file(file, to, fs::copy_options::overwrite_existing, e)) { fs::remove(to, e); ++report.missing; } // hdslaveOS: no half one
         }
         l.audio_from = from.string();
     }
@@ -941,58 +1075,47 @@ void import_mpc(LoadedProject& l, const std::string& root) {
     // The note's glyph (a notice): takes missing, some left out, else the copy opened (the MPC project's file stays as it is).
     l.note_glyph = report.missing > std::min(report.missing, pads_gone) ? ui::Icon::Wav : left_out ? ui::Icon::Warn : ui::Icon::Folder;
 }
-// A project's folders go where its file went. One that is there already is another's: left as it is (the callers take a
-// name that has none, project_there()).
-void carry_loops(const fs::path& from, const fs::path& to, bool copy) {
-    for (const char* tail : project_tails) {
-        std::error_code error;
-        auto source = project_folder_of(from, tail);
-        if (!fs::is_directory(source, error)) continue;
-        auto target = project_folder_of(to, tail);
-        if (fs::exists(target, error)) continue;
-        if (copy) fs::copy(source, target, fs::copy_options::recursive, error);
-        else fs::rename(source, target, error);
-    }
+// Whether a project has this folder; hdslaveOS: what cannot be told counts as one.
+bool folder_there(const fs::path& folder) {
+    std::error_code error;
+    const auto type = fs::status(folder, error).type();
+    return type == fs::file_type::directory || type == fs::file_type::none;
 }
-// Freeze plan F2d: Save As takes the prints along, so a frozen track plays them under the new name without printing
-// again, and (F3) the audio tracks' takes, which cannot be made again (a file still being written, a .part, stays behind).
-// hdslaveOS: what could not come is said ("3 takes not copied"; "Some", its folder not read to its end), "" when all of
-// it did. No half file goes by a take's name, nor another project's: with `replace`, those of the project `to` was go
-// first. `rest`: only what is not there yet.
-std::string copy_prints(const fs::path& from, const fs::path& to, bool replace, bool rest) {
-    std::string said;
-    for (const char* tail : {" Audio", " Prints"}) {
-        const bool takes = !std::strcmp(tail, " Audio");
-        const auto source = project_folder_of(from, tail), target = project_folder_of(to, tail);
-        std::error_code error, walk;
-        if (replace)
-            for (const auto& entry : FolderEntries(target, error)) {
-                std::error_code e;
-                const auto name = entry.path().filename();
-                if (takes ? audio_take_of(name.stem().string() + ".wav") > 0 : print_file_named(name.string())) fs::remove(entry.path(), e);
-            }
-        if (!fs::is_directory(source, error) && (!error || nothing_at(source))) continue;
-        std::filesystem::create_directories(target, error);
-        unsigned left = 0;
-        for (const auto& entry : FolderEntries(source, walk)) {
-            std::error_code e;
-            const auto copy = target / entry.path().filename(), part = fs::path(copy.string() + ".part");
-            if (entry.path().extension() == ".part") continue;
-            bool came = true;
-            if (!entry.is_regular_file(e)) came = !e;
-            else if (rest && !nothing_at(copy)) came = fs::is_regular_file(copy, e);
-            else {
-                if (fs::copy_file(entry.path(), part, fs::copy_options::overwrite_existing, e)) fs::rename(part, copy, e);
-                came = !e;
-                if (!came) fs::remove(part, e);
-            }
-            left += !came && entry.path().extension() == ".wav"; // a take's overview is made again
-        }
-        if (!left && !walk) continue;
-        if (!said.empty()) said += ", ";
-        said += (!walk ? std::to_string(left) : said.empty() ? "Some" : "some") + (takes ? " take" : " print") + (walk || left > 1 ? "s" : "");
+// A project's folders go where its file went, to a name that has none (project_there()). hdslaveOS: all of them, or (false)
+// none, and its file is to go back.
+bool carry_folders(const fs::path& from, const fs::path& to) {
+    std::vector<const char*> gone;
+    for (const char* tail : project_tails) {
+        const auto source = project_folder_of(from, tail);
+        if (!folder_there(source)) continue;
+        std::error_code error, e;
+        fs::rename(source, project_folder_of(to, tail), error);
+        if (!error) { gone.push_back(tail); continue; }
+        for (const char* back : gone) fs::rename(project_folder_of(to, back), project_folder_of(from, back), e);
+        return false;
     }
-    return said.empty() ? said : said + " not copied";
+    return true;
+}
+// hdslaveOS: a project copied to a name that has none, its file last: all of it, or (false) nothing is left there. A file
+// still being written (a .part) stays behind.
+bool copy_project(const fs::path& from, const fs::path& to) {
+    bool whole = true;
+    std::error_code e;
+    for (const char* tail : project_tails) {
+        const auto source = project_folder_of(from, tail), target = project_folder_of(to, tail);
+        if (!folder_there(source)) continue;
+        std::error_code error, walk;
+        fs::create_directories(target, error);
+        for (const auto& entry : FolderEntries(source, walk)) {
+            if (error || !whole) break;
+            if (entry.path().extension() != ".part") fs::copy(entry.path(), target / entry.path().filename(), fs::copy_options::recursive, error);
+        }
+        whole = whole && !error && !walk;
+    }
+    if (whole && fs::copy_file(from, to, e)) return true;
+    fs::remove(to, e);
+    for (const char* tail : project_tails) fs::remove_all(project_folder_of(to, tail), e);
+    return false;
 }
 } // namespace
 
@@ -1114,22 +1237,22 @@ bool ProjectStore::copy_of(const std::string& from, const std::string& copy) {
 // Issue 90: each sample copied into the project's folder, unless its copy there is as new as it; a chop written this
 // save into its copy once made. A file there no slot names is taken out by prune_samples(), as the stock app's Save
 // leaves its data folder, but only once the project's file is written (task 8F: the file as it was may still name it).
-bool ProjectStore::collect_samples(const Request& r) {
+// hdslaveOS: so are the copies: until then each lies beside its place (Copies).
+unsigned ProjectStore::collect_samples(const Request& r, Copies& coming) {
     const fs::path folder(project_samples_folder(r.path));
-    std::error_code error;
-    const bool made = !fs::exists(folder, error);
-    std::filesystem::create_directories(folder, error);
-    if (error) { publish_message("Could not copy the samples"); return false; }
+    bool made = false;
+    if (!coming.folder(folder, made)) return unsigned(std::max<size_t>(1, r.collect.size()));
     if (made) std::ofstream(folder / samples_folder_mark); // Melodee's own: files no slot names may go
     unsigned failed = 0;
     const bool ours = samples_folder_made(folder.string());
+    const uint32_t mark = file_mark(r.bytes);
     for (const auto& c : r.collect) {
-        if (c.from == c.to) continue;
+        if (c.from == c.to || coming.has(c.to)) continue;
         std::error_code e;
         bool there = fs::exists(c.to, e);
         if (there && r.replace) { // the replaced project's, whatever its time: never played as this one's
             if (!ours) { ++failed; continue; } // in a folder made by hand: left alone
-            if (!fs::exists(c.from, e)) { fs::remove(c.to, e); there = false; }
+            there = false; // it goes once the project's file is written (place_samples())
         } else if (there) { // its copy is as new as it: stays
             std::error_code a, b;
             const auto source = fs::last_write_time(c.from, a), copy = fs::last_write_time(c.to, b);
@@ -1139,21 +1262,75 @@ bool ProjectStore::collect_samples(const Request& r) {
             }
         }
         if (!fs::exists(c.from, e)) { if (!there) ++failed; continue; } // gone: an older copy still plays
-        const auto part = c.to + ".part";
-        if (!copy_sample(c.from, part)) { fs::remove(part, e); ++failed; continue; }
-        fs::rename(part, c.to, e);
-        if (e) { fs::remove(part, e); ++failed; continue; }
-        for (const auto& [to, chop] : r.chops)
-            if (to == c.to) write_mpc_slices(to, chop);
-        copies[c.to] = copy_facts(c.from, c.to);
+        if (!coming.copy(c.from, c.to, mark)) { ++failed; continue; }
+        fs::permissions(fs::path(c.to).parent_path() / copying_name(fs::path(c.to).filename().string(), mark), fs::perms(0644), e);
     }
-    for (const auto& [to, chop] : r.chops) { // a chop changed on a sample whose copy stayed: into the copy too
-        bool copied = false;
-        for (const auto& c : r.collect) copied |= c.to == to && c.from != c.to;
-        if (!copied) write_mpc_slices(to, chop);
+    return failed;
+}
+
+// hdslaveOS: once the project's file is written: the copies into their places, a replaced project's sample of such a name
+// out of it (never played as this one's), and the chops into them, a chop changed on a sample whose copy stayed too.
+unsigned ProjectStore::place_samples(const Request& r, Copies& coming) {
+    const bool ours = samples_folder_made(project_samples_folder(r.path));
+    std::unordered_set<std::string> placed;
+    unsigned failed = 0;
+    for (const auto& c : r.collect) {
+        if (c.from == c.to) continue;
+        std::error_code e;
+        if (coming.has(c.to)) { if (coming.place(c.to)) placed.insert(c.to); else ++failed; }
+        else if (r.replace && ours && !placed.count(c.to)) fs::remove(c.to, e);
     }
-    if (failed) { publish_message(std::to_string(failed) + (failed == 1 ? " sample" : " samples") + " not copied"); return false; }
-    return true;
+    for (const auto& [to, chop] : r.chops) write_mpc_slices(to, chop);
+    for (const auto& c : r.collect) if (placed.count(c.to)) copies[c.to] = copy_facts(c.from, c.to);
+    return failed;
+}
+
+namespace {
+std::string folder_for(const BroughtFile& f, const std::string& project) { return f.take ? audio_folder(project) : prints_folder(project); }
+} // namespace
+
+// hdslaveOS: each take (its overview with it) and print the save has to bring, copied beside its place. Afterwards `from` of
+// each says how it went: where it came from, or none.
+void ProjectStore::bring_files(Request& r, Copies& coming, uint32_t mark, Left& left) const {
+    for (auto& f : r.files) {
+        const fs::path folder(folder_for(f, r.path));
+        const auto from = std::move(f.from);
+        f.from.clear();
+        if ((brought_to == r.path && brought.count(f.name)) || std::find(from.begin(), from.end(), folder.string()) != from.end()) { // there since it was asked
+            f.from = {folder.string()};
+            continue;
+        }
+        bool nowhere = true, made = false;
+        if (coming.folder(folder, made))
+            for (const auto& at : from) if (coming.copy(fs::path(at) / f.name, folder / f.name, mark)) { f.from = {at}; break; }
+        if (!f.from.empty()) {
+            const std::string overview = audio_peaks_name(audio_take_of(f.name));
+            if (f.take && !nothing_at(fs::path(f.from.front()) / overview)) coming.copy(fs::path(f.from.front()) / overview, folder / overview, mark);
+            continue;
+        }
+        for (const auto& at : from) nowhere = nowhere && nothing_at(fs::path(at) / f.name);
+        if (f.needed && !nowhere) ++(f.take ? left.takes : left.prints); // one that is nowhere was told as the project opened
+    }
+}
+
+void ProjectStore::place_files(Request& r, Copies& coming, const std::vector<std::string>& theirs, Left& left, std::vector<BroughtFile>& came) const {
+    for (auto& f : r.files) {
+        const fs::path folder(folder_for(f, r.path)), to = folder / f.name;
+        const auto overview = f.take ? folder / audio_peaks_name(audio_take_of(f.name)) : fs::path();
+        std::error_code e;
+        bool there = !f.from.empty();
+        if (coming.has(to)) {
+            const bool known = f.take ? r.replace : std::find(theirs.begin(), theirs.end(), f.name) != theirs.end() || print_mark_number(wav_comment(to.string()));
+            if (!known && !nothing_at(to) && !set_aside(to, f.take)) coming.leave(to); // no project's we know of: it stays
+            there = coming.has(to) && coming.place(to);
+            if (!there && f.needed) ++(f.take ? left.takes : left.prints);
+            if (!there) coming.leave(overview);
+            else if (f.take && !(coming.has(overview) && coming.place(overview))) fs::remove(overview, e); // of the one that was there: made again
+        }
+        if (there) { came.push_back({f.name, f.take, f.needed, {}}); continue; }
+        if (!f.take || !f.needed || nothing_at(to)) continue; // (a print says itself whose it is)
+        if (set_aside(to, true)) fs::remove(overview, e);
+    }
 }
 
 // The files a save's project no longer names taken out of its samples folder, once its file is written (task 8F: a
@@ -1299,30 +1476,60 @@ void ProjectStore::run(Request& r) {
         // Write beside it, then put it in place, so a pulled card never leaves half a project.
         std::filesystem::create_directories(fs::path(r.path).parent_path(), error);
         // Issue 90: its samples copied in first; one that cannot be: the project names the files where they are.
-        // One with none of its own over another project (issue 183): that one's samples go.
+        // One with none of its own over another project (issue 183): that one's samples go. hdslaveOS: then its takes and
+        // prints (shell/project_files.h, 4 to 6): all of them beside their places till its file is written.
+        Copies coming {fs::path(r.path)};
         const bool clears = r.replace && samples_folder_made(project_samples_folder(r.path));
         const bool collects = !r.collect.empty() || clears;
-        const bool collected = !collects || collect_samples(r);
-        const auto& bytes = collected || r.linked.empty() ? r.bytes : r.linked;
-        if (!write_whole(r.path, bytes.data(), bytes.size(), true)) { // the file as it was
-            const SaveRefusal why = refuse_save(r, bytes.size());
+        Left left;
+        if (collects) left.samples = collect_samples(r, coming);
+        bool collected = !left.samples;
+        bring_files(r, coming, file_mark(collected || r.linked.empty() ? r.bytes : r.linked), left);
+        const auto without = [&] { // none of the copies
+            for (const auto& c : r.collect) left.samples += c.from != c.to && coming.has(c.to);
+            coming.drop();
+            collected = !left.samples;
+            for (auto& f : r.files) if (f.from != std::vector<std::string> {folder_for(f, r.path)}) {
+                if (f.needed && !f.from.empty()) ++(f.take ? left.takes : left.prints);
+                f.from.clear();
+            }
+        };
+        if (!coming.on_card()) without(); // they cannot be relied on
+        const auto refused = [&] { // the file as it was, and the folders
+            const SaveRefusal why = refuse_save(r, size_t(coming.room() + r.bytes.size()));
+            coming.drop();
             if (r.number) end_save(r.number, why);
-            return;
+        };
+        if (r.replace && left.takes + left.prints) { refused(); return; }
+        std::vector<std::string> theirs;
+        if (r.replace) print_files_in(read_file(r.path), theirs);
+        const auto write = [&] { const auto& bytes = collected || r.linked.empty() ? r.bytes : r.linked; return write_whole(r.path, bytes.data(), bytes.size(), true); };
+        bool wrote = write();
+        if (!wrote && coming.any()) { // with the room they take
+            without();
+            wrote = (!r.replace || !(left.takes + left.prints)) && write();
         }
+        if (!wrote) { refused(); return; }
         error.clear();
-        if (collects && collected) prune_samples(r); // what it no longer names, now its file is there
+        std::vector<BroughtFile> came;
+        if (collects) left.samples += place_samples(r, coming);
+        place_files(r, coming, theirs, left, came);
+        if (collects && !left.samples) prune_samples(r); // what it no longer names, now its file is there
+        const auto say = [](std::initializer_list<std::pair<unsigned, const char*>> kinds) { // "1 sample, 3 takes not copied"
+            std::string out;
+            for (const auto& [n, what] : kinds) if (n) out += (out.empty() ? "" : ", ") + std::to_string(n) + what + (n == 1 ? "" : "s");
+            return out.empty() ? out : out + " not copied";
+        };
+        const auto all_left = say({{left.samples, " sample"}, {left.takes, " take"}, {left.prints, " print"}});
+        if (r.kind == Request::Kind::Save || !all_left.empty()) publish_message(all_left); // nothing: what the last one said is over
         scanned.erase(r.path); // read again whatever its time says: a card's clock steps two seconds at a time
         if (r.kind == Request::Kind::SaveCopy) break; // not the open project: nothing to resume, no save counted
-        // Save As (freeze plan F2d). hdslaveOS: what did not come along is said, and tried once more by its next save.
-        const bool as = !r.from.empty() && r.from != r.path;
-        std::string from = r.from, left;
-        if (as) left = copy_prints(from, r.path, r.replace, false);
-        if (left.empty() && left_behind.to == (as ? r.from : r.path)) left = copy_prints(from = left_behind.from, r.path, false, true);
-        left_behind = as && !left.empty() ? LeftBehind {from, r.path} : LeftBehind {};
-        if (!left.empty()) publish_message(left);
+        // Save As (freeze plan F2d). hdslaveOS: what did not come along is said, and tried again by its next save.
+        if (brought_to != r.path) { brought_to = r.path; brought.clear(); }
+        for (const auto& f : came) brought.insert(f.name);
         remember(r.path); // only the open project is saved, and before the count moves, so a leave after it keeps it
         saved.fetch_add(1, std::memory_order_release);
-        if (r.number) end_save(r.number, SaveRefusal::None, left);
+        if (r.number) end_save(r.number, SaveRefusal::None, say({{left.takes, " take"}, {left.prints, " print"}}), all_left, std::move(came));
         break;
     }
     case Request::Kind::NewStock: {
@@ -1364,13 +1571,13 @@ void ProjectStore::run(Request& r) {
         start_relink(r);
         return;
     case Request::Kind::Load: {
-        auto* l = new LoadedProject {r.path, {}, read_file(r.path), false, {}, {}, card_of(root)};
+        auto* l = new LoadedProject {r.path, {}, read_project(r.path), false, {}, {}, card_of(root)};
         l->load = r.serial;
         held = {}; // a Load still waiting on its missing samples is dropped: this one asks instead (it ends that one too)
-        left_behind = {}; // its files may change now
+        brought_to.clear(); // another session: its files may change
         if (l->bytes.empty()) l->error = "Could not read";
         else if (stock_project_path(r.path)) { open_stock(l); return; }
-        else if (is_mpc_project(r.path) || is_drum_program(r.path)) import_mpc(*l, root);
+        else if (is_mpc_project(r.path) || is_drum_program(r.path)) import_mpc(*l, root, r.from);
         if (!loaded.push(l)) delete l;
         return;
     }
@@ -1400,8 +1607,12 @@ void ProjectStore::run(Request& r) {
                 if (!taken(target)) break;
             }
         }
-        if (!target.empty()) { fs::copy_file(r.path, target, error); carry_loops(r.path, target, true); }
-        if (!target.empty() && r.pad >= 0) keep_pad(target, r.pad, true); // onto the pad asked for, if free
+        if (target.empty()) break;
+        if (!copy_project(r.path, target)) {
+            publish_message(refusal_of(target, 0) == SaveRefusal::Full ? "Could not duplicate: card full" : "Could not duplicate");
+            break;
+        }
+        if (r.pad >= 0) keep_pad(target, r.pad, true); // onto the pad asked for, if free
         break;
     }
     case Request::Kind::Star:
@@ -1416,8 +1627,10 @@ void ProjectStore::run(Request& r) {
         if (fs::exists(r.path, error)) keep_pad(r.path, r.pad, true);
         break;
     case Request::Kind::Remove:
-        if (overview_in_use()) keep_pad(r.path, -1);
         fs::remove(r.path, error);
+        if (error) break; // hdslaveOS: still there: its folders and pad too
+        if (overview_in_use()) keep_pad(r.path, -1);
+        if (brought_to == r.path) brought_to.clear();
         for (const char* tail : project_tails) // a samples folder only when Melodee made it (shell/project_samples.h)
             if (std::strcmp(tail, " Samples") || samples_folder_made(project_folder_of(r.path, tail).string())) fs::remove_all(project_folder_of(r.path, tail), error);
         lists_moved(r.path, {});
@@ -1449,18 +1662,18 @@ void ProjectStore::run(Request& r) {
         if (fs::exists(target, error)) { publish_message("A project has that name"); return; }
         if (project_there(target)) { publish_message("A folder has that name"); return; } // "<name> Loops" and the like, without a project
         fs::rename(r.path, target, error);
+        if (!error && !carry_folders(r.path, target)) { std::error_code e; fs::rename(target, r.path, e); error = std::make_error_code(std::errc::io_error); }
         if (error) { publish_message("Could not rename"); return; }
+        moved(r.path, target.string()); // told at once: what the open project plays from there is read anew
         bool whole;
         if (const auto pads = read_pads(fs::path(r.path).parent_path(), whole); overview_in_use() && pads.count(fs::path(r.path).filename().string())) { // its pad kept
             const int pad = pads.at(fs::path(r.path).filename().string());
             keep_pad(r.path, -1);
             keep_pad(target, pad, true);
         }
-        carry_loops(r.path, target, false);
         lists_moved(r.path, target.string());
         if (start == r.path) { start = target.string(); write_settings(error); }
         if (last == r.path) remember(target.string());
-        moved(r.path, target.string());
         break;
     }
     case Request::Kind::Move: {
@@ -1473,13 +1686,13 @@ void ProjectStore::run(Request& r) {
             if (!project_there(target)) break;
         }
         fs::rename(r.path, target, error);
+        if (!error && !carry_folders(r.path, target)) { std::error_code e; fs::rename(target, r.path, e); error = std::make_error_code(std::errc::io_error); }
         if (error) { publish_message("Could not move"); return; }
+        moved(r.path, target.string()); // told at once: what the open project plays from there is read anew
         if (overview_in_use()) keep_pad(r.path, -1); // the folder it went to gives it a pad as it is listed
-        carry_loops(r.path, target, false);
         lists_moved(r.path, target.string());
         if (start == r.path) { start = target.string(); write_settings(error); }
         if (last == r.path) remember(target.string());
-        moved(r.path, target.string());
         break;
     }
     case Request::Kind::Usage: { // the usage log's lines, added to its file (no card: they go)

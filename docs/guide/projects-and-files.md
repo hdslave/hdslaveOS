@@ -14,8 +14,10 @@ Press **SHIFT** + **Pad 16**.
   sets the folder it goes into (see [Choose the folder](#choose-the-folder)).
   The project's audio takes and prints are copied with it. If the card fails
   at some of them, a notice says how many (**3 takes not copied**) and the
-  project stays **UNSAVED**: save it again to copy the rest. The old project
-  keeps all of its own.
+  project stays **UNSAVED**: save it again to copy the rest. Until then it
+  plays them from the old project, which keeps all of its own and cannot be
+  deleted meanwhile (**In use**). Over another project (**REPLACE**) nothing
+  is saved if one cannot be copied, and that project stays as it was.
 - **B2** (**OPEN**): the list of projects.
 - **B3** (**NEW**): start a new project (asks first). The question says
   whether the open project is saved first or its changes are lost.

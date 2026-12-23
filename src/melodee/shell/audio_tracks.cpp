@@ -62,7 +62,7 @@ void AudioTracks::build(AudioPackJob job) {
 
 void AudioTracks::prune_later(std::string folder, std::vector<unsigned> kept) {
     std::lock_guard<std::mutex> held(lock);
-    prunes.emplace_back(std::move(folder), std::move(kept));
+    prunes.push_back({std::move(folder), std::move(kept), written.size()});
     wake.notify_all();
 }
 
@@ -132,6 +132,17 @@ unsigned AudioTracks::next_take(const std::string& folder, unsigned at_least) {
     return next;
 }
 
+unsigned AudioTracks::next_take(const std::string& folder, const std::string& also, unsigned at_least) {
+    unsigned next = next_take(folder, at_least);
+    if (also.empty() || also == folder) return next;
+    for (unsigned tries = 0; tries < 100; ++tries) { // the one's next is free in the other too, but where a list was short
+        const unsigned other = next_take(also, next), again = next_take(folder, other);
+        if (again == other) return other;
+        next = again;
+    }
+    return next;
+}
+
 namespace {
 bool write_peaks(const std::string& path, const std::vector<uint8_t>& peaks) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -145,7 +156,10 @@ std::vector<uint8_t> AudioTracks::peaks_of(const std::string& folder, unsigned t
     std::vector<uint8_t> peaks;
     {
         std::ifstream in(path, std::ios::binary);
-        if (in) { peaks.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); if (!peaks.empty()) return peaks; }
+        char some[4096];
+        while (in) { in.read(some, sizeof(some)); peaks.insert(peaks.end(), some, some + in.gcount()); } // hdslaveOS: never throws
+        if (in.bad()) peaks.clear();
+        if (!peaks.empty()) return peaks;
     }
     WavReader reader; // none kept (a take from elsewhere): read once through
     if (!reader.open((fs::path(folder) / audio_take_name(take)).string(), longest_take_seconds).empty() || !reader.rate()) return peaks;
@@ -185,7 +199,7 @@ void AudioTracks::run() {
         AudioPackJob job;
         bool have = false;
         std::vector<AudioPack*> going;
-        std::deque<std::pair<std::string, std::vector<unsigned>>> pruning;
+        std::deque<Prune> pruning;
         {
             std::unique_lock<std::mutex> held(lock);
             // Every 25 ms while a take is written, often enough to keep up with it (the engine host's ring holds 10 s
@@ -198,9 +212,10 @@ void AudioTracks::run() {
             if (!jobs.empty()) { job = std::move(jobs.front()); jobs.pop_front(); have = true; }
             going.swap(trash);
             pruning.swap(prunes);
+            for (auto& p : pruning) p.kept.insert(p.kept.end(), written.begin() + std::ptrdiff_t(p.written), written.end());
             working = have || !going.empty() || !pruning.empty();
         }
-        for (const auto& [folder, kept] : pruning) prune(folder, kept);
+        for (const auto& p : pruning) prune(p.folder, p.kept);
         if (!going.empty()) {
             if (pager) pager->flush(); // the pager has seen every close the audio thread sent: none of their pins is taken after
             for (auto* pack : going) delete pack; // their takes' parts go with them
@@ -222,14 +237,16 @@ void AudioTracks::make(const AudioPackJob& job) {
     auto pack = std::make_unique<AudioPack>();
     pack->track = uint8_t(job.track);
     std::map<unsigned, ZonePart*> parts;
-    for (const auto& [pattern, r] : job.takes) {
+    for (size_t n = 0; n < job.takes.size(); ++n) {
+        const auto& [pattern, r] = job.takes[n];
+        const auto& folder = job.folders[n];
         if (!r.used()) continue;
         auto found = parts.find(r.take);
         ZonePart* part = nullptr;
         if (found != parts.end()) {
             part = found->second;
         } else {
-            const std::string path = (fs::path(job.folder) / audio_take_name(r.take)).string();
+            const std::string path = (fs::path(folder) / audio_take_name(r.take)).string();
             WavReader reader;
             auto owned = std::make_unique<ZonePart>();
             if (reader.open(path, longest_take_seconds).empty() && read_in_place(path, reader.layout(), *owned)) {
@@ -238,7 +255,7 @@ void AudioTracks::make(const AudioPackJob& job) {
                 pack->takes.push_back(std::move(owned));
             }
             parts[r.take] = part;
-            if (part) out.peaks[r.take] = peaks_of(job.folder, r.take);
+            if (part) out.peaks[r.take] = peaks_of(folder, r.take);
         }
         if (!part || !part->total) { ++out.missing; continue; }
         const double k = double(part->rate) / double(dsp::model_rate); // the take counts 44.1 kHz frames; its file has its own
@@ -289,7 +306,7 @@ void AudioTracks::drain() {
         }
         std::error_code error;
         std::filesystem::create_directories(take_job.folder, error);
-        take_job.take = next_take(take_job.folder, take_job.take);
+        take_job.take = next_take(take_job.folder, take_job.also, take_job.take);
         take_part = (fs::path(take_job.folder) / audio_take_name(take_job.take)).string() + ".part";
         take_rate = ring.rate();
         take_peaks.clear(); take_peak_at = 0;
@@ -327,6 +344,7 @@ void AudioTracks::drain() {
     else if (!whole) done.error = "cannot write to the card";
     else if (!done.frames) done.error = "nothing recorded";
     if (done.error.empty()) {
+        { std::lock_guard<std::mutex> held(lock); written.push_back(take_job.take); }
         fs::rename(take_part, final_path, error);
         write_peaks((fs::path(take_job.folder) / audio_peaks_name(take_job.take)).string(), take_peaks);
         done.peaks = std::move(take_peaks);
@@ -356,7 +374,7 @@ void AudioTracks::write_loop() {
     done.rate = write_rate;
     std::error_code error;
     std::filesystem::create_directories(done.job.folder, error);
-    done.job.take = next_take(done.job.folder, done.job.take);
+    done.job.take = next_take(done.job.folder, done.job.also, done.job.take);
     const std::string path = (fs::path(done.job.folder) / audio_take_name(done.job.take)).string(), part = path + ".part";
     const size_t frames = std::min(write_left.size(), write_right.size());
     WavStream file;
@@ -378,6 +396,7 @@ void AudioTracks::write_loop() {
         done.frames = file.frames();
         if (!file.close()) done.error = "cannot write to the card";
         else {
+            { std::lock_guard<std::mutex> held(lock); written.push_back(done.job.take); }
             fs::rename(part, path, error);
             if (error) done.error = "cannot name the take";
             else {

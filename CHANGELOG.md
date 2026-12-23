@@ -14,8 +14,12 @@ What hdslave's fork fixes on top of Melodee 1.1.0, not released yet.
 
 - **A print stays until you freeze its clip again.** A lost sample or plug-in, a project left without saving, an export, another sample rate or a print cut short no longer costs a frozen clip its sound. A freeze that needs a missing sample or plug-in says which, a clip's first one too: that printed silence. The first time you freeze a clip that an earlier version printed, it is printed once more, as nothing tells whether that print has all of its sound. Files of your own in a project's **Prints** folder are never deleted.
 - **A folder the card cannot read to its end no longer ends Melodee.** What can be read of it is listed, and nothing is replaced, removed or taken for missing because of it. A plug-in the card cannot read says **Could not read**.
-- **SAVE AS says what did not come along.** When the card fails while a project's audio takes or prints are copied, a notice says how many (**3 takes not copied**), the project stays **UNSAVED**, and its next save copies them. The first project keeps all of its own.
-- **Audio takes play on after SAVE AS.** They were silent until you opened the project again.
+- **SAVE AS says what did not come along.** When the card fails while a project's audio takes or prints are copied, a notice says how many (**3 takes not copied**), the project stays **UNSAVED**, and its next save copies them. Over another project (**REPLACE**) nothing is saved then, and that project stays as it was. The first project keeps all of its own.
+- **Audio takes play on after SAVE AS.** They were silent until you opened the project again. So was a take recorded while the project was being saved, and one recorded during a SAVE AS that the card refused was lost.
+- **A project with a take or print that the open one has nowhere else is not deleted**: it says **In use**. A project's name and folder stay as they are while a take is recorded (**Still writing**).
+- **LOAD KIT from an MPC project leaves the takes alone** of one that is open and not saved yet.
+- **DUPLICATE, RENAME and MOVE do all of it or nothing**, and say so if the card fails at a project's samples, takes or prints.
+- **A project or a take's overview the card cannot read no longer ends Melodee.** The project says **Could not open**.
 - **A project gets the sample you put in it.** When a file of that name was left in the project's samples from before, and the new one was older, the pad played the old one after the project was opened again.
 - **A loop turned round while it plays comes back without a click**, with WARP in Beats.
 - **A pad moved near its sample's end no longer plays what lies past it.**

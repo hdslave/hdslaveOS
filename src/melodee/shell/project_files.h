@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "melodee/model/audio_track.h"
+#include "melodee/model/print.h"
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+// hdslaveOS: the takes in "<project> Audio" and the prints in "<project> Prints". A take is the player's only copy of what
+// was recorded; a print can be the last of a sound whose sample is gone. The rules for both, whoever touches a folder:
+//
+// 1. Nothing goes that anything names: a project's file, the open project, its undo, a recording on its way. A take is
+//    removed only as its project is opened (one that project does not name; no undo can bring it back then), with a
+//    project the player deletes (not while the open one has a file nowhere else: "In use"), and where an import's takes
+//    waited, as the next import comes. SAVE, SAVE AS and REPLACE remove none. In doubt it stays: a file too many costs
+//    room, one too few a recording.
+// 2. A file is a project's own by where it is known to be (FilePlaces), never by its name alone: "Take 001.wav" in
+//    another folder is another recording. The open project keeps every folder each of its files is whole in: its own, the
+//    one it was saved from, both. It plays a take from its own folder when it is there, else from the other. That is asked
+//    again when a save ends (a nearer one waits for the transport to stop) and when any project is renamed or deleted.
+// 3. A recording goes into the folder of the project as it surely is on the card: while SAVE AS is on its way, the one it
+//    was opened from. It is written as "<name>.part" and named once whole. Its number is new to the session and free in both
+//    folders. It lands in the project that was open when it began, however the save ends; the next save brings it along.
+// 4. A save brings every file its project names that is not known to be in its folder (BroughtFile), from where it is
+//    known to be. First all of them are copied beside, under names of their own (copying_name()). Then the project's file
+//    is written, and only then is each put in its place. So until that file is there the folder is as it was, and a
+//    refused save leaves nothing behind. Cut off in between, they are put in place as the project is opened: their names
+//    say which file they belong to (what is in the way is set aside then, as in 6).
+// 5. A needed one that cannot be copied: over another project (REPLACE) the save is refused and that project stays whole.
+//    Else the project is saved, the player is told ("1 take not copied") and it stays to be saved; it plays the take from
+//    where it is, and each later save tries again. One only an undo needs is tried, not told.
+// 6. A copy goes over a file there only when that is a replaced project's, whose own file is gone by then, or a print of
+//    ours that no project names. Any other take or print of that name is set aside ("Replaced take 1.wav"), or, if it
+//    cannot be, the copy did not come (5). So is a replaced project's take where this one's own did not come: it is never
+//    played for it. (A print says itself whose it is, core's model/print.h.)
+namespace melodee {
+
+// Where the open project's takes and prints are whole: each file's folders, by its name.
+class FilePlaces {
+public:
+    void clear() { at.clear(); ++changes; }
+    void made(const std::string& name, const std::string& folder) { at[name] = {folder}; ++changes; } // a new file
+    void add(const std::string& name, const std::string& folder) {
+        auto& folders = at[name];
+        if (std::find(folders.begin(), folders.end(), folder) == folders.end()) folders.push_back(folder);
+        ++changes;
+    }
+    // The folders it is in; of one never heard of, `own`.
+    std::vector<std::string> of(const std::string& name, const std::string& own) const {
+        const auto found = at.find(name);
+        return found != at.end() && !found->second.empty() ? found->second : own.empty() ? std::vector<std::string> {} : std::vector<std::string> {own};
+    }
+    // The one to play it from: `own` if it is there.
+    std::string from(const std::string& name, const std::string& own) const {
+        const auto found = at.find(name);
+        if (found == at.end() || found->second.empty() || has(name, own)) return own;
+        return found->second.front();
+    }
+    bool has(const std::string& name, const std::string& folder) const {
+        const auto found = at.find(name);
+        return found != at.end() && std::find(found->second.begin(), found->second.end(), folder) != found->second.end();
+    }
+    // A project renamed or moved, and one deleted (its files' places in it forgotten).
+    void moved(const std::string& from, const std::string& to) {
+        for (auto& [name, folders] : at) for (auto& f : folders) f = follow(f, from, to);
+        ++changes;
+    }
+    void gone(const std::string& project) {
+        for (auto& [name, folders] : at)
+            folders.erase(std::remove_if(folders.begin(), folders.end(), [&](const std::string& f) { return in(f, project); }), folders.end());
+        ++changes;
+    }
+    // Whether `project`'s folders hold the only one of a file that is `asked` for by its name.
+    template <typename F> bool only_in(const std::string& project, F&& asked) const {
+        for (const auto& [name, folders] : at)
+            if (!folders.empty() && std::all_of(folders.begin(), folders.end(), [&](const std::string& f) { return in(f, project); }) && asked(name)) return true;
+        return false;
+    }
+    const std::map<std::string, std::vector<std::string>>& all() const { return at; }
+    uint32_t changes = 0; // counts up with each change
+
+    static bool in(const std::string& folder, const std::string& project) { return folder == audio_folder(project) || folder == prints_folder(project); }
+    static std::string follow(const std::string& folder, const std::string& from, const std::string& to) {
+        return folder == audio_folder(from) ? audio_folder(to) : folder == prints_folder(from) ? prints_folder(to) : folder;
+    }
+
+private:
+    std::map<std::string, std::vector<std::string>> at;
+};
+
+// A file a save brings into its project's folder, and the folders it is known to be whole in.
+struct BroughtFile {
+    std::string name;
+    bool take = true;   // else a print
+    bool needed = true; // the project's file names it: else only an undo does
+    std::vector<std::string> from;
+};
+
+// The name a save's copy has until it is put in place: "Take 001.wav.1a2b3c4d.copying", the number the project file's
+// own (file_mark()), which has them as its own once it is there.
+inline std::string copying_name(const std::string& name, uint32_t mark) {
+    char tail[24];
+    std::snprintf(tail, sizeof(tail), ".%08x.copying", unsigned(mark));
+    return name + tail;
+}
+// What such a name is of, and its number; "" for any other name.
+inline std::string copying_of(const std::string& name, uint32_t& mark) {
+    constexpr size_t tail = 17; // ".1a2b3c4d.copying"
+    if (name.size() <= tail || name.compare(name.size() - 8, 8, ".copying") || name[name.size() - tail] != '.') return {};
+    mark = 0;
+    for (size_t n = name.size() - tail + 1; n < name.size() - 8; ++n) {
+        const char c = name[n];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return {};
+        mark = mark * 16 + unsigned(c <= '9' ? c - '0' : c - 'a' + 10);
+    }
+    return name.substr(0, name.size() - tail);
+}
+inline uint32_t file_mark(const std::vector<uint8_t>& bytes) { // FNV-1a
+    uint32_t mark = 0x811c9dc5u;
+    for (uint8_t b : bytes) mark = (mark ^ b) * 0x01000193u;
+    return mark;
+}
+
+} // namespace melodee

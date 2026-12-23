@@ -165,8 +165,11 @@ record; change it if the take was played to another tempo.
 Each take is a 24-bit WAV file at the sample rate Melodee runs at, named
 `Take 001.wav`, `Take 002.wav` and so on, in `<project> Audio` beside the
 project. A `.peaks` file beside each take holds its overview for the screen.
-**Save As** copies the folder with the project, and says so if the card
-fails at some of it (**3 takes not copied**).
+**Save As** copies the project's takes with it, and says so if the card
+fails at some of them (**3 takes not copied**). You can record meanwhile. No
+save removes a take. A file called `Replaced take 1.wav` had the name of one
+of this project's takes but was not its own: it was left in a folder of that
+name, or belonged to a project you saved over.
 
 When a project opens, take files that no clip plays any more (takes you
 undid or recorded over) are deleted.

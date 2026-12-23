@@ -393,6 +393,13 @@ class PluginHostTests(unittest.TestCase):
             with self.subTest(run=run):
                 self.run_rack_fixture("prints-model-" + run)
 
+    def test_recordings_and_projects_at_random_against_a_plain_model(self):
+        """hdslaveOS: which recording each clip plays and which files are there, on a card that fills up, fails and is slow
+        (tests/audio_model.h). Each of these runs lost or silenced one, but for the last: that left its message behind."""
+        for run in ("20-60", "126-60", "14-60", "4-60", "17-60"):
+            with self.subTest(run=run):
+                self.run_rack_fixture("prints-audio-" + run)
+
     def test_freeze_and_unfreeze_retry_when_the_audio_queue_is_full(self):
         self.run_rack_fixture("freeze-queue")
 

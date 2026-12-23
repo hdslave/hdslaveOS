@@ -94,7 +94,7 @@ void Context::export_project(const std::string& name, bool live) {
 
 void Context::export_tick() {
     if (!export_waiting || !printer || !store) return;
-    if (printer->busy()) return; // ours, or a freeze's: its turn first
+    if (printer->busy() || saving_as() || store->moving()) return; // ours, or a freeze's: its turn first; hdslaveOS: or prints on their way to the folder
     if (export_printing >= 0) { export_printing = -1; return; } // ours finished: its results are taken on the next pass
     if (export_pending) {
         unsigned t = 0;
@@ -111,6 +111,7 @@ void Context::export_tick() {
         if (library) job.card_top = library->card();
         prints.use_rate(unsigned(std::lround(dsp::sample_rate())));
         job.known = prints;
+        job.fetch = prints_to_fetch(t);
         job.names = print_files_named();
         if (!printer->start(std::move(job))) return; // busy after all: the next pass
         export_pending &= ~(1u << t);

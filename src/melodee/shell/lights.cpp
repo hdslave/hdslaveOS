@@ -340,6 +340,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                     context_.temp_serial = 0;
                     context_.stock_empty = nullptr;
                     context_.audio_staging_from = loaded->audio_from;
+                    context_.files_opened(loaded->audio_from); // hdslaveOS: and they stay there as long as it is open
+                    store_->keep_import_takes(loaded->audio_from);
                     context_.dirty = true;
                     context_.import_unsaved = true; // opening one writes nothing: no background save until it has a file
                     context_.notice(glyph, loaded->note);
@@ -365,7 +367,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             if (loaded->missing.empty()) context_.load_ends(loaded->load, opened); // asked: it ends with the answer
             if (context_.kit_from == loaded->path && loaded->missing.empty()) context_.kit_from.clear(); // asked: kept for RESOLVE
         }
-        for (const auto& m : store_->take_moves()) if (m.from == context_.project_path) context_.file_moved(m.to); // after a load: it may name the old path
+        for (const auto& m : store_->take_moves()) context_.project_moved(m.from, m.to); // after a load: it may name the old path
         // Task 8F: the saves that ended. One the card refused leaves the project changed (Context::save_ends()): the
         // background save tries again later, as after a save that found no card; a way out waiting on it asks.
         if (const unsigned refused = context_.save_ends()) {

@@ -62,6 +62,7 @@ struct FilesView;
 class PrintEngine;
 class AudioTracks;
 struct AudioTakeDone;
+struct AudioTakeJob;
 struct PluginFile;
 class SampleLibrary;
 struct FrameView;
@@ -703,16 +704,28 @@ public:
     // audio thread has said it is (so its end can be told), the tracks whose takes it keeps quiet, the takes' overviews.
     std::shared_ptr<AudioTracks> audio_tracks;
     std::array<std::vector<std::pair<uint8_t, AudioRegion>>, track_count> audio_sent;
+    std::array<std::vector<std::string>, track_count> audio_from; // hdslaveOS: and the folder of each one's file
     std::array<uint32_t, track_count> audio_serial {};
     uint32_t audio_stale = 0xffff;
-    std::string audio_sent_path;
     int audio_take_track = -1;
     bool audio_began = false;
-    bool audio_prune = false; // a project just opened: its folder's takes no pattern plays go (once it has a file)
+    std::string audio_prune; // a project just opened: its folder's takes no pattern plays go
     // An imported MPC project's takes (shell/project_store.h LoadedProject::audio_from): where they wait until its first
     // save copies them beside it. takes_folder(): where this project's takes are ("" none yet: save first).
     std::string audio_staging_from;
     std::string takes_folder() const;
+    // hdslaveOS: where each take and print of the open project is whole (shell/project_files.h: the rules), what was last
+    // looked at of it and the tracks to look at again; which opening of a project this is, and the takes made for it.
+    FilePlaces files;
+    uint32_t audio_places_seen = 0, audio_look = 0, audio_opening = 0;
+    AudioTakeJob take_job(unsigned track, unsigned tempo);
+    bool landed(const AudioTakeDone& take);
+    bool take_on_its_way() const; // recorded, or a loop's, and not in its clip yet: no project is renamed or moved then
+    void files_opened(const std::string& project); // of a project just opened: in its own folders
+    std::vector<BroughtFile> files_to_bring(const std::string& path) const; // for a save there
+    std::vector<BroughtFile> prints_to_fetch(unsigned track) const; // for a print job of it: those a save left behind
+    void project_moved(const std::string& from, const std::string& to); // any project; `to` "": deleted
+    bool saving_as() const { return file_save_out() && save_anchor.path != project_path; } // its first save too
     uint32_t audio_quiet_sent = 0;
     std::shared_ptr<const TakePeaks> audio_peaks; // a new map on each change, shared with the screen
     void add_peaks(TakePeaks&& more);
@@ -989,13 +1002,14 @@ public:
     // store's news (Shell::lights, each tick) and returns them (SavesEnded).
     struct SaveOut {
         uint32_t number = 0;
-        std::string path, name, audio_sent; // the file it writes, the name and takes' place it gave the project
+        std::string path, name; // the file it writes, the name it gave the project
         bool temp = false, other = false, gone = false; // gone: its file deleted since (DELETE of the open project)
         bool changed = false;               // the project had changes as it was asked for (`dirty`)
         std::vector<std::string> prints;    // hdslaveOS: the print files it names (prints_saved once it is written)
+        bool replace = false;               // hdslaveOS: over another project
     };
     struct SaveAnchor {
-        std::string path, name, audio_sent;
+        std::string path, name;
         bool import_unsaved = false;
         int16_t overview_new = -1;
         bool changed = false; // the project holds changes this file lacks: a save since asked for with changes

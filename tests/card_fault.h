@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // hdslaveOS: a card that fails, for the tests that include it: a folder that cannot be read to its end, bytes that do not
-// reach it, or only slowly. In one source of a program: it stands in for fsync(), syncfs(), sync_file_range(), read() and
-// readdir().
+// reach it, or only slowly, one with no room left, and one that comes to a stop wherever it is asked to. In one source of a
+// program: it stands in for fsync(), syncfs(), sync_file_range(), read(), readdir(), write(), writev(), sendfile(),
+// copy_file_range() and remove().
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -12,19 +14,45 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <sys/sendfile.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 // While one lives: how often the card was waited for, how many files it was given before that, and what fails.
 struct CardFault {
     CardFault() { now().store(this); }
-    ~CardFault() { now().store(nullptr); }
+    ~CardFault() { release(); now().store(nullptr); }
     std::string folder;             // cannot be read past its first file,
     std::atomic<unsigned> times {~0u}; // so many times: then it can
     std::string file;               // cannot be read
     std::atomic<bool> lost {false}; // nothing written reaches the card
     std::atomic<unsigned> slow {0}; // milliseconds each wait takes
     std::string counted;            // how often this file is read
+    std::string under;              // in this folder only
+    std::atomic<int64_t> room {-1}; // so many bytes can be written yet (a file removed gives its own back), -1: as many as the card takes
+    // The thread that does the card's work (card()) stops before its (n + 1)th flush, copy or look into a folder of takes
+    // from now on, until release().
+    void hold(int n) { left = n; armed = true; }
+    bool holding() const { return held; }
+    void release() { armed = false; while (held) ::usleep(100); }
+    static std::atomic<int>& card() { static std::atomic<int> thread {0}; return thread; }
+    void work() {
+        if (!armed || int(::syscall(SYS_gettid)) != card() || left-- > 0) return;
+        held = true;
+        while (armed) ::usleep(100);
+        held = false;
+    }
+    ssize_t takes(int fd, size_t bytes) { // how many of them there is room for, -1: none
+        if (room < 0 || under.empty() || named(fd).compare(0, under.size(), under)) return ssize_t(bytes);
+        const int64_t some = std::min<int64_t>(room, int64_t(bytes));
+        room -= some;
+        if (some || !bytes) return ssize_t(some);
+        ++failed;
+        errno = ENOSPC;
+        return -1;
+    }
     unsigned reads() const { return seen; }
     unsigned waits() const { return waited; }
     unsigned given() const { return first; } // before the first wait
@@ -66,6 +94,8 @@ struct CardFault {
         ++read[dir];
     }
 private:
+    std::atomic<bool> armed {false}, held {false};
+    std::atomic<int> left {0};
     std::atomic<unsigned> waited {0}, failed {0}, seen {0}, begun {0}, first {0};
     std::mutex lock;
     std::map<DIR*, unsigned> read;
@@ -73,10 +103,12 @@ private:
 
 extern "C" int fsync(int fd) {
     auto* fault = CardFault::now().load();
+    if (fault) fault->work();
     return fault ? fault->wait(SYS_fsync, fd) : int(::syscall(SYS_fsync, fd));
 }
 extern "C" int syncfs(int fd) noexcept {
     auto* fault = CardFault::now().load();
+    if (fault) fault->work();
     return fault ? fault->wait(SYS_syncfs, fd) : int(::syscall(SYS_syncfs, fd));
 }
 extern "C" int sync_file_range(int fd, off64_t from, off64_t bytes, unsigned flags) {
@@ -91,8 +123,44 @@ extern "C" ssize_t read(int fd, void* to, size_t bytes) {
 extern "C" struct dirent* readdir(DIR* dir) {
     static const auto real = reinterpret_cast<dirent* (*)(DIR*)>(::dlsym(RTLD_NEXT, "readdir"));
     auto* fault = CardFault::now().load();
+    if (fault && !fault->under.empty() && CardFault::named(dirfd(dir)).find(" Audio") != std::string::npos) fault->work();
     if (fault && fault->ends(dir)) { errno = EIO; return nullptr; }
     auto* entry = real(dir);
     if (fault) fault->gave(dir, entry);
     return entry;
+}
+extern "C" ssize_t write(int fd, const void* from, size_t bytes) {
+    auto* fault = CardFault::now().load();
+    const ssize_t n = fault ? fault->takes(fd, bytes) : ssize_t(bytes);
+    return n < 0 ? n : ::syscall(SYS_write, fd, from, size_t(n));
+}
+extern "C" ssize_t writev(int fd, const struct iovec* from, int count) {
+    auto* fault = CardFault::now().load();
+    size_t bytes = 0;
+    for (int n = 0; n < count; ++n) bytes += from[n].iov_len;
+    if (fault && fault->takes(fd, bytes) < ssize_t(bytes)) { errno = ENOSPC; return -1; }
+    return ::syscall(SYS_writev, fd, from, count);
+}
+extern "C" ssize_t sendfile(int to, int from, off_t* at, size_t bytes) noexcept {
+    auto* fault = CardFault::now().load();
+    if (fault) fault->work();
+    if (fault && fault->dead(from)) { errno = EIO; return -1; }
+    const ssize_t n = fault ? fault->takes(to, bytes) : ssize_t(bytes);
+    return n < 0 ? n : ::syscall(SYS_sendfile, to, from, at, size_t(n));
+}
+extern "C" ssize_t copy_file_range(int from, off64_t* at, int to, off64_t* into, size_t bytes, unsigned flags) {
+    auto* fault = CardFault::now().load();
+    if (fault) fault->work();
+    if (fault && fault->dead(from)) { errno = EIO; return -1; }
+    const ssize_t n = fault ? fault->takes(to, bytes) : ssize_t(bytes);
+    return n < 0 ? n : ::syscall(SYS_copy_file_range, from, at, to, into, size_t(n), flags);
+}
+extern "C" int remove(const char* path) noexcept {
+    static const auto real = reinterpret_cast<int (*)(const char*)>(::dlsym(RTLD_NEXT, "remove"));
+    auto* fault = CardFault::now().load();
+    struct stat was {};
+    const bool gives = fault && fault->room >= 0 && !fault->under.empty() && !std::string(path).compare(0, fault->under.size(), fault->under) && !::lstat(path, &was) && S_ISREG(was.st_mode);
+    const int done = real(path);
+    if (!done && gives) fault->room += was.st_size;
+    return done;
 }

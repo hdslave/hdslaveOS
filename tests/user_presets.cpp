@@ -20,6 +20,7 @@
 #include "melodee/shell/track_copy.h"
 #include "print_files.h" // the prints- modes: print files as builds write them, and a card that fails
 #include "print_model.h"
+#include "audio_model.h"
 #include "runtime/controller.h"
 #include <chrono>
 #include <cmath>
@@ -463,8 +464,11 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         std::unique_ptr<PrintEngine> printer;
         std::unique_ptr<Shell> shell;
         SurfaceLights lights;
-        std::array<int32_t, EngineHost::block * 2> audio {};
+        std::array<int32_t, EngineHost::block * 2> audio {}, input {};
+        double tone = 0; // what comes in: its level, 64 frames a period
         uint32_t now = 1000;
+        std::thread server; // the card's work on a thread of its own, as in the app: serve()
+        std::atomic<bool> serving {false};
         House(Hardware& hardware, const std::string& card) : hw(hardware) {
             host->set_render_threads(0);
             host->set_audio_format(44100, EngineHost::block);
@@ -484,17 +488,28 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             shell->ui().settings.find_moved = Settings::FindOff;
         }
         ~House() {
+            serve(false);
             shell->set_plugins(nullptr);
             shell->set_printer(nullptr);
             shell->set_store(nullptr);
             shell->set_library(nullptr);
         }
         Context& c() { return shell->context(); }
+        void serve(bool on) {
+            serving = on;
+            if (server.joinable()) server.join();
+            if (!on) return;
+            server = std::thread([this] {
+                CardFault::card() = int(::syscall(SYS_gettid));
+                for (; serving; std::this_thread::sleep_for(std::chrono::microseconds(500))) { library->service(hw); store->service(hw); }
+            });
+        }
         void pass() {
-            library->service(hw);
-            store->service(hw);
+            if (!serving) { library->service(hw); store->service(hw); }
             shell->lights(lights, now += 5);
-            for (int n = 0; n < 2; ++n) host->render(audio.data(), EngineHost::block, 0.7f);
+            for (unsigned f = 0; f < EngineHost::block; ++f)
+                input[2 * f] = input[2 * f + 1] = int32_t(tone * 2147483647.0 * std::sin(6.283185307 * f / 64));
+            for (int n = 0; n < 2; ++n) host->render(audio.data(), EngineHost::block, 0.7f, tone != 0 ? input.data() : nullptr);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         void until(const char* what, const std::function<bool()>& done) {
@@ -546,6 +561,7 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         CHECK(bool(in));
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
+    auto bytes_in = [&](const fs::path& path) { const auto text = bytes_of(path); return std::vector<uint8_t>(text.begin(), text.end()); };
     auto print_of = [&](House& h, unsigned track = 0) { // what the project's own print of the track's first clip holds
         const auto* r = h.c().prints.find(track, 0);
         CHECK(r != nullptr);
@@ -1302,6 +1318,7 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             }
             return same;
         };
+        std::set<std::string> heard;
         auto save_as = [&](House& h, const char* name, bool replace = false) { // what the player is told by the time it is saved
             std::set<std::string> said;
             h.c().save_project_to(projects + "/" + name + ".mldp", replace);
@@ -1313,14 +1330,15 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             }
             h.until("saved", [&] { said.insert(h.notice()); return !h.c().file_save_out(); });
             for (int n = 0; n < 60; ++n) { h.pass(); said.insert(h.notice()); }
-            CHECK(whole("K") == 4);
+            CHECK(CardFault::now().load() || whole("K") == 4);
+            heard = said;
             return said;
         };
         auto saved = [&](House& h) { return !h.c().dirty && h.c().save_state(h.c().last_save) == Context::SaveState::Written; };
         auto told = [&](House& h, const std::string& what) {
             ProjectStore::View v;
             h.store->view(v);
-            return h.notice() == what && v.message == what && h.c().dirty && h.c().save_state(h.c().last_save) == Context::SaveState::Refused;
+            return heard.count(what) && v.message == what && h.c().dirty && h.c().save_state(h.c().last_save) == Context::SaveState::Refused;
         };
         { // its takes play on from where they are until the copies are there
             House h(hw, card);
@@ -1329,59 +1347,164 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             CHECK(saved(h) && whole("All") == 4);
             for (const auto& words : said) CHECK(words.find("missing") == std::string::npos);
         }
-        { // the folder read short: said, and the next save brings the rest
+        { // the folder read short: its takes are asked for by name, so they come
+            House h(hw, card);
+            h.open(file);
+            CardFault fault;
+            fault.folder = takes.string();
+            save_as(h, "Short");
+            CHECK(saved(h) && whole("Short") == 4);
+        }
+        const auto second = audio_take_name(2);
+        auto rest_of = [&](const fs::path& folder) { // what lies there but for the four and their overviews
+            std::vector<std::string> out;
+            for (const auto& e : fs::directory_iterator(folder))
+                if (const auto name = e.path().filename().string(); e.path().extension() != ".peaks" && !audio_take_of(name)) out.push_back(name);
+            std::sort(out.begin(), out.end());
+            return out;
+        };
+        { // one that cannot be read: said, and the next save brings it
             House h(hw, card);
             h.open(file);
             {
                 CardFault fault;
-                fault.folder = takes.string();
+                fault.file = (takes / second).string();
                 save_as(h, "L");
-                CHECK(fault.hits() == 1);
+                CHECK(fault.hits());
             }
-            CHECK(told(h, "Some takes not copied") && whole("L") < 4);
+            CHECK(told(h, "1 take not copied") && whole("L") == 3 && rest_of(there).empty());
             h.save();
             CHECK(saved(h) && whole("L") == 4);
+            ProjectStore::View v; // and nothing says so any more
+            h.store->view(v);
+            CHECK(v.message.empty());
         }
-        { // one that cannot be written, over a project with takes of its own: those are not played for what did not come
+        { // over a project with takes of its own: refused, and that one is as it was, until all of them come
             for (unsigned take = 1; take <= 4; ++take) write_file(there / audio_take_name(take), other);
             write_file(there / "Vocals.wav", "the player's own");
+            const auto before = bytes_of(projects + "/L.mldp");
             House h(hw, card);
             h.open(file);
             {
                 CardFault fault;
-                fault.folder = takes.string();
+                fault.file = (takes / second).string();
                 save_as(h, "L", true);
             }
-            CHECK(told(h, "Some takes not copied"));
-            for (unsigned take = 1; take <= 4; ++take) CHECK(!fs::exists(there / audio_take_name(take)) || bytes_of(there / audio_take_name(take)) != other);
-            h.open(file);
-            fs::remove(there / audio_take_name(2));
-            fs::create_directories(there / audio_take_name(2) / "x");
+            CHECK(h.c().project_path == file && heard.count("Could not save"));
+            CHECK(bytes_of(projects + "/L.mldp") == before && rest_of(there) == std::vector<std::string> {"Vocals.wav"});
+            for (unsigned take = 1; take <= 4; ++take) CHECK(bytes_of(there / audio_take_name(take)) == other);
             save_as(h, "L", true);
-            CHECK(told(h, "1 take not copied") && whole("L") == 3);
-            h.save();
-            CHECK(told(h, "1 take not copied"));
-            fs::remove_all(there / audio_take_name(2));
-            CHECK(bytes_of(there / "Vocals.wav") == "the player's own");
-            h.open(file); // and saved on from the one that lacks it: the third has it
-            fs::create_directories(there / audio_take_name(2) / "x");
-            save_as(h, "L", true);
-            save_as(h, "M");
-            CHECK(saved(h) && whole("M") == 4);
-            fs::remove_all(there / audio_take_name(2));
+            CHECK(saved(h) && whole("L") == 4 && rest_of(there) == std::vector<std::string> {"Vocals.wav"});
         }
-        { // so with its prints
+        { // where a folder of that name was left: what is not its own is never played for it, and stays
+            const fs::path left = projects + "/M Audio";
+            fs::create_directories(left);
+            write_file(left / second, other);
             House h(hw, card);
             h.open(file);
             {
                 CardFault fault;
-                fault.folder = prints.string();
-                save_as(h, "N");
+                fault.file = (takes / second).string();
+                save_as(h, "M");
             }
-            CHECK(told(h, "Some prints not copied") && h.plays());
+            CHECK(told(h, "1 take not copied") && whole("M") == 3 && !fs::exists(left / second));
+            CHECK(rest_of(left) == std::vector<std::string> {"Replaced take 1.wav"} && bytes_of(left / "Replaced take 1.wav") == other);
+            save_as(h, "N"); // and saved on from the one that lacks it: the first has it
+            CHECK(saved(h) && whole("N") == 4);
+        }
+        { // and where it cannot be set aside (no such name is free), it is not written over
+            const fs::path left = projects + "/Stuck Audio";
+            fs::create_directories(left);
+            write_file(left / second, other);
+            const auto taken = [&](unsigned n) { return left / ("Replaced take " + std::to_string(n) + ".wav"); };
+            for (unsigned n = 1; n < 10000; ++n) fs::create_symlink("none", taken(n));
+            House h(hw, card);
+            h.open(file);
+            save_as(h, "Stuck");
+            CHECK(told(h, "1 take not copied") && whole("Stuck") == 3 && bytes_of(left / second) == other);
+            for (unsigned n = 1; n < 10000; ++n) fs::remove(taken(n));
+            h.save();
+            CHECK(saved(h) && whole("Stuck") == 4 && bytes_of(taken(1)) == other);
+        }
+        { // no room: what came along and what did not, then saved back over the first with room again
+            House h(hw, card);
+            h.open(file);
+            {
+                CardFault fault;
+                fault.under = projects;
+                fault.room = 500 * 1000; // one of them, and a half
+                save_as(h, "Full");
+            }
+            ProjectStore::View v;
+            h.store->view(v);
+            CHECK(told(h, v.message) && v.message.find(std::to_string(4 - whole("Full")) + " takes") == 0 && v.message.find("not copied") != std::string::npos);
+            CHECK(!fs::exists(projects + "/Full Audio") || rest_of(projects + "/Full Audio").empty());
+            save_as(h, "K", true);
+            CHECK(saved(h) && h.c().project_path == file);
+            for (unsigned take = 1; take <= 4; ++take) CHECK(bytes_of(takes / audio_take_name(take)) == wav(0.1f * float(take)));
+        }
+        { // so with its prints
+            const auto print = prints / listed().front();
+            auto holds = bytes_of(print);
+            holds.back() = char(holds.back() ^ 1); // told from one made anew
+            write_file(print, holds);
+            House h(hw, card);
+            h.open(file);
+            for (const char* name : {"P", "Q"}) {
+                CardFault fault;
+                fault.file = print.string();
+                save_as(h, name);
+                CHECK(told(h, "1 print not copied") && h.plays());
+                fault.file.clear();
+                if (*name == 'Q') break;
+                h.freeze(); // it is brought along for the next freeze too, not made anew
+                CHECK(h.plays() && bytes_of(projects + "/P Prints/" + print.filename().string()) == holds);
+                h.open(file);
+            }
             h.save();
             CHECK(saved(h));
-            for (const auto& name : listed()) CHECK(bytes_of(projects + "/N Prints/" + name) == bytes_of(prints / name));
+            for (const auto& name : listed()) CHECK(bytes_of(projects + "/Q Prints/" + name) == bytes_of(prints / name));
+        }
+        { // a save cut off once its project's file was there: put right as it opens, and only by its own
+            const auto copying = [&](const std::string& name) { return takes / copying_name(name, file_mark(bytes_in(file))); };
+            fs::rename(takes / second, copying(second));
+            fs::copy_file(takes / audio_take_name(4), copying(audio_take_name(4))); // over one that is no project's we know of
+            write_file(takes / audio_take_name(4), other);
+            write_file(takes / copying_name(audio_take_name(3), 7), other);
+            House h(hw, card);
+            h.open(file);
+            CHECK(bytes_of(takes / second) == wav(0.2f) && bytes_of(takes / audio_take_name(3)) == wav(0.1f * 3) && bytes_of(takes / audio_take_name(4)) == wav(0.1f * 4));
+            CHECK(rest_of(takes) == std::vector<std::string> {"Replaced take 1.wav"} && bytes_of(takes / "Replaced take 1.wav") == other);
+            // Its file cannot be read: said, and what was open stays.
+            fs::copy_file(file, projects + "/Bad.mldp");
+            CardFault fault;
+            fault.file = projects + "/Bad.mldp";
+            h.store->load(projects + "/Bad.mldp");
+            h.until("told", [&] { return h.notice() == "Could not open"; });
+            CHECK(h.c().project_path == file);
+        }
+        { // an MPC project's takes wait beside the projects till it is saved: a kit of one loaded meanwhile leaves them
+            House h(hw, card);
+            h.open(file);
+            h.c().project.song.place({4, 0, 0, 2, false});
+            h.store->export_mpc3(file, save_project(h.c().project, h.c().patterns), "Out");
+            std::string out;
+            h.until("exported", [&] {
+                for (const auto& e : fs::recursive_directory_iterator(card)) if (e.path().extension() == ".xpj") out = e.path().string();
+                return !out.empty() && !h.store->exporting();
+            });
+            h.store->load(out);
+            h.until("imported", [&] { return h.c().import_unsaved; });
+            const fs::path waiting = audio_folder(h.c().audio_staging_from);
+            const unsigned take = [&] { for (const auto& t : h.c().patterns.at) for (const auto& p : t) if (p.audio.used()) return unsigned(p.audio.take); return 0u; }();
+            CHECK(take && fs::exists(waiting / audio_take_name(take)));
+            const auto held = bytes_of(waiting / audio_take_name(take));
+            h.c().load_kit_file(out, "Out");
+            h.until("a kit", [&] { return h.c().kit_from.empty(); });
+            for (int n = 0; n < 30; ++n) h.pass();
+            CHECK(fs::exists(waiting / audio_take_name(take)));
+            save_as(h, "Imported");
+            CHECK(!h.c().project_path.empty() && bytes_of(projects + "/Imported Audio/" + audio_take_name(take)) == held);
         }
     } else if (part == "pads") { // the Set Overview's pads: a list or a file not read to its end loses none
         for (const char* name : {"A", "B", "C", "D"}) { song(true); fs::rename(file, projects + "/" + name + ".mldp"); }
@@ -1578,6 +1701,27 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         swung = true;
         song(true);
         PrintModel<House> model {top, projects, [&] { return std::make_unique<House>(hw, card); }, away, seed};
+        model.run(steps);
+    } else if (part.rfind("audio", 0) == 0) { // prints-audio-SEED-STEPS: takes and samples, through what saves and the card do
+        using Model = AudioModel<House>;
+        unsigned seed = 0, steps = 0;
+        CHECK(std::sscanf(part.c_str(), "audio-%u-%u", &seed, &steps) == 2);
+        const auto one = [&](unsigned n) { return card + "/Samples/" + char('A' + n) + "/Long.wav"; };
+        for (unsigned n = 0; n < 3; ++n) {
+            SampleData d;
+            std::vector<float> x(22050);
+            for (size_t i = 0; i < x.size(); ++i) x[i] = float(Model::sample_level(n) * std::sin(6.283185307 * double(i) / 64));
+            adopt(d, std::vector<float>(x), std::vector<float>(x), 44100);
+            fs::create_directories(fs::path(one(n)).parent_path());
+            CHECK(write_wav(one(n), d).empty());
+        }
+        auto p = std::make_unique<Project>();
+        auto b = std::make_unique<PatternBank>();
+        Model::fill(*p, *b, one(0));
+        const auto bytes = save_project(*p, *b);
+        std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        Model model {projects, one, [&] { auto h = std::make_unique<House>(hw, card); h->open(file); return h; }, seed};
+        model.saved["K"];
         model.run(steps);
     } else CHECK(false);
     std::printf("prints-%s ok\n", part.c_str());

@@ -1475,7 +1475,10 @@ Compressor, Drive or Tape reacts to the level it is fed); playback then
 takes the level and pan relative to those. A track with an empty chain
 is printed at unity and centred. Each print has a record (PRNT) with a
 hash of what made it; a freeze (FRZN) keeps its tap, tail and clips
-with the project. Save As copies the Prints folder beside the new file.
+with the project. Save As copies the prints the project names beside the new
+file, as its audio takes: hdslaveOS's rules for both folders (what may be
+removed and when, where a file is played from while a copy is on its way, what
+a card that fails leaves) are at the top of `shell/project_files.h`.
 hdslaveOS: the rules for a print, its record and its file are at the top of
 `core/src/melodee/model/print.h`. In short: once a clip has a whole print,
 only the player freezing it again, with every sample and plug-in it needs

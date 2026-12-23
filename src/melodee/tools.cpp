@@ -8060,7 +8060,7 @@ unsigned undo_jobs() {
         auto lands = [&](const char* error = "") {
             with([&](Context& c) {
                 AudioTakeDone done;
-                done.job.folder = c.takes_folder(); done.job.take = 7; done.job.track = 1; done.job.tempo = 1200;
+                done.job.folder = c.takes_folder(); done.job.take = 7; done.job.track = 1; done.job.tempo = 1200; done.job.opening = c.audio_opening;
                 done.frames = 44100 * 8; done.rate = 44100; done.error = error;
                 *c.ui.notice = 0;
                 c.land_song_take(done);

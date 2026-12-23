@@ -48,7 +48,7 @@ template <typename House> struct PrintModel {
     std::string top, folder;
     std::function<std::unique_ptr<House>()> make;
     std::function<void(bool)> away;
-    std::mt19937 dice;
+    std::mt19937 dice, errors; // what the player does, what the card fails at
     std::unique_ptr<House> h;
     std::array<std::vector<Track>, tracks> may; // what each may be: one, but for a freeze still under way
     std::vector<Step> done, undone;
@@ -62,7 +62,7 @@ template <typename House> struct PrintModel {
     unsigned others_written = 0; // files an older build wrote
 
     PrintModel(std::string top_, std::string folder_, std::function<std::unique_ptr<House>()> make_, std::function<void(bool)> away_, unsigned seed)
-        : top(std::move(top_)), folder(std::move(folder_)), make(std::move(make_)), away(std::move(away_)), dice(seed) {
+        : top(std::move(top_)), folder(std::move(folder_)), make(std::move(make_)), away(std::move(away_)), dice(seed), errors(seed + 1) {
         saved[0].name = "K"; saved[1].name = "L";
         saved[0].there = true;
     }
@@ -228,7 +228,12 @@ template <typename House> struct PrintModel {
                     if (heard(prints(s) + r->second.file) != s.at[t].sound[p]) wrong(s.name + " lost its print of T" + std::to_string(t + 1) + ", " + r->second.file);
                 }
         }
-        for (const auto& [name, bytes] : others) if (bytes_of(name) != bytes) wrong("the player's " + name + " is gone");
+        for (const auto& [name, bytes] : others) { // or set aside for a print of that name, as a project was saved over this one
+            bool there = false;
+            for (const auto& e : std::filesystem::directory_iterator(std::filesystem::path(name).parent_path()))
+                there |= (e.path() == name || e.path().filename().string().rfind("Replaced print ", 0) == 0) && bytes_of(e.path()) == bytes;
+            if (!there) wrong("the player's " + name + " is gone");
+        }
     }
 
     // What the project's file holds now it is written: of each track, one of what it may be.
@@ -439,7 +444,11 @@ template <typename House> struct PrintModel {
             CardFault card; // a slow one: the player goes on before the new project has its prints
             const bool goes_on = roll(2);
             if (goes_on) card.slow = 60;
-            c.save_project_to(path(saved[1 - at]), true);
+            else if (const auto& all = c.prints.records; !all.empty() && errors() % 3 == 0) { // or one that cannot read a print
+                card.file = prints(saved[at]) + all[errors() % all.size()].file;
+                story.push_back("  (cannot read " + std::filesystem::path(card.file).filename().string() + ")");
+            }
+            c.save_project_to(path(saved[1 - at]), saved[1 - at].there);
             at = 1 - at;
             if (goes_on) {
                 const unsigned u = (t + 1 + roll(tracks - 1)) % tracks;
@@ -450,7 +459,15 @@ template <typename House> struct PrintModel {
                 undone.clear();
             }
             h->rest();
+            if (card.hits() && c.project_path == path(saved[1 - at])) { // over the other one: refused, and that is as it was
+                story.push_back("  refused");
+                at = 1 - at;
+                return true;
+            }
             written(could);
+            const bool lacks = card.hits();
+            card.file.clear();
+            if (lacks) save(); // brings it along
         } else leave();
         return true;
     }

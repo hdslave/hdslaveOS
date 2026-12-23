@@ -568,6 +568,7 @@ void PrintEngine::run() {
             running.store(false, std::memory_order_release);
             continue;
         }
+        fetch_prints(*job);
         std::vector<Written> made;
         for (uint8_t pattern : job->patterns) {
             if (cancelled.load()) break;
@@ -757,6 +758,24 @@ std::array<uint64_t, sample_slots> PrintEngine::sample_sounds(const Project& pro
         out[n] = at->second;
     }
     return out;
+}
+
+// hdslaveOS: a print the project names and a save could not bring along (shell/project_files.h, 5) is brought now: it is
+// there to play then, not made anew.
+void PrintEngine::fetch_prints(const PrintJob& job) {
+    const fs::path folder(prints_folder(job.project_path));
+    for (const auto& f : job.fetch) {
+        const fs::path to = folder / f.name, part = to.string() + ".part";
+        if (!name_free(to)) continue;
+        std::error_code e, error;
+        fs::create_directories(folder, e);
+        CardWait card(folder.string());
+        bool whole = false;
+        for (const auto& from : f.from) if ((whole = whole || fs::copy_file(fs::path(from) / f.name, part, fs::copy_options::overwrite_existing, error))) break;
+        whole = whole && card.wait();
+        if (whole) fs::rename(part, to, error);
+        if (!whole || error) fs::remove(part, e);
+    }
 }
 
 // hdslaveOS: the prints of a job put in place together: first all they hold on the card itself, with one wait for it, then

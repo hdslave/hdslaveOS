@@ -6,6 +6,7 @@
 #include "melodee/model/print.h"
 #include "melodee/shell/auto_sample.h"
 #include "melodee/shell/chain_notes.h"
+#include "melodee/shell/project_files.h"
 #include "melodee/model/project.h"
 #include <algorithm>
 #include <array>
@@ -58,6 +59,7 @@ struct PrintJob {
     std::unique_ptr<PatternBank> bank;
     std::array<std::vector<uint8_t>, max_plugins> states; // each plug-in's state now (PluginRack::states())
     PrintTable known;                    // the prints as they stand
+    std::vector<BroughtFile> fetch;      // hdslaveOS: those a save left in another project's folder (shell/project_files.h): brought first
     // Freeze plan F2b: once printed, the patterns' prints mapped for the audio thread to play (a FreezeReady).
     bool freeze = false;
     bool deep = false;                   // freeze plan F2d: its pack plays as a deep freeze (FreezePack::deep)
@@ -229,6 +231,7 @@ private:
     struct Written { PrintResult result; std::string part; std::unique_ptr<PrintRecord> stands; };
     Written print_one(const PrintJob& job, unsigned pattern, std::array<const SampleData*, sample_slots>& samples);
     void settle(const PrintJob& job, std::vector<Written>& written); // print thread
+    static void fetch_prints(const PrintJob& job);                   // print thread
     // `heard_by`: the check's own notes, opened already (an instrument outside, checked in the same job); none: opened here.
     AutoSampleResult sample_track(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples,
                                   std::unique_ptr<NoteSource> heard_by = nullptr);

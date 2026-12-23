@@ -4,6 +4,7 @@
 #include "melodee/shell/project_find.h"
 #include "melodee/model/sound_file.h"
 #include "melodee/shell/mpc_project_save.h"
+#include "melodee/shell/project_files.h"
 #include "melodee/shell/project_samples.h"
 #include "melodee/shell/save_end.h"
 #include "melodee/shell/xpj_document.h"
@@ -20,6 +21,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct Hardware;
@@ -117,21 +119,24 @@ public:
 
     // MIDI thread.
     void list(const std::string& folder);   // relative to the root; "" is the root
-    // `from`: the file it was saved as before (Save As, freeze plan F2d): its Prints folder copied beside the new one.
     // save(), save_collected() and save_temp() give the save a number (from 1, in the order asked); take_save_ends()
     // says how each ended, written or refused (task 8F). One the queue has no room for ends at once, refused.
-    uint32_t save(const std::string& path, std::vector<uint8_t> bytes, const std::string& from = "");
+    uint32_t save(const std::string& path, std::vector<uint8_t> bytes, std::vector<BroughtFile> files = {});
     // A file of project bytes that is not the open project (Save Kit): written as save() writes, not the one to resume.
     void save_copy(const std::string& path, std::vector<uint8_t> bytes);
     // Issue 90: a save that copies the samples in `collect` into the project's own folder (shell/project_samples.h)
     // first, `bytes` naming the copies. A copy that cannot be made: `linked` (the project naming the files where they
     // are) is written instead. `chops`: slices to write into a copy once made (Chop's, written this save). `replace`:
-    // another project is there (SAVE AS's REPLACE, issue 183): no sample of its own is taken for a copy.
+    // another project is there (SAVE AS's REPLACE, issue 183): no sample of its own is taken for a copy. `files`: the takes
+    // and prints that go along (hdslaveOS: shell/project_files.h), those of a Save As among them (freeze plans F2d, F3).
     uint32_t save_collected(const std::string& path, std::vector<uint8_t> bytes, std::vector<uint8_t> linked, std::vector<CollectedSample> collect,
-                            std::vector<std::pair<std::string, SampleChop>> chops, const std::string& from = "", bool replace = false);
+                            std::vector<std::pair<std::string, SampleChop>> chops, std::vector<BroughtFile> files = {}, bool replace = false);
     // Its number (loads_asked() just after it): the LoadedProject it ends in carries it (LoadedProject::load). Loads
     // are served in turn, so one ended ends every one before it too.
     uint32_t load(const std::string& path);
+    // hdslaveOS: MIDI thread: an import's takes the open project plays where they wait (LoadedProject::audio_from): no other
+    // import (a kit loaded into it) clears them away.
+    void keep_import_takes(const std::string& from) { import_kept = from; }
     void new_stock(); // stock_projects: the MPC's blank project, unsaved (shell/app_profile.h)
     // stock_projects: the open project as it is now (save_project's bytes) into the stock app's temp project
     // (/data/TempProjects), as the stock app's background save keeps it. Its own file is not touched. `serial`: the
@@ -182,8 +187,9 @@ public:
     // Files renamed or moved since the last call, in order: the open project takes its file's new path here, once the
     // file has it, and not when it asks (the card may refuse). Until then its saves name the old path; the store
     // writes them to the new one (follow_moves).
-    struct Moved { std::string from, to; };
+    struct Moved { std::string from, to; }; // hdslaveOS: `to` "": deleted
     std::vector<Moved> take_moves(); // MIDI thread
+    bool moving() const; // hdslaveOS: MIDI thread: a rename or move is on its way, or take_moves() has yet to tell of one
     // MIDI thread: what the service thread asks for the file of the project now at `path`, wherever it went since.
     std::function<std::string()> where(const std::string& path) const;
     // A project path in the folder in view for a typed name: the name itself,
@@ -248,7 +254,7 @@ private:
         enum class Kind : uint8_t { List, Find, Save, SaveCopy, Pad, Load, Duplicate, Remove, NewFolder, OpenAtStart, Opened, Settings, Rename, SaveSound, Move, ExportMpc3, Usage, ExportLive, NewStock, SaveTemp, Settle, Relink, Star, Unlist } kind;
         std::string path;
         std::vector<uint8_t> bytes;
-        std::string from = {}; // Save: the project's file before (Save As), whose prints come along; ExportMpc3, ExportLive: its file
+        std::string from = {}; // ExportMpc3, ExportLive: its file; Load: keep_import_takes()'s
         int pad = -1;          // Duplicate, Pad: the Set Overview's pad (shell/set_overview.h)
         uint32_t serial = 0;   // SaveTemp: the opening the bytes were made from; Settle: 1 RESOLVE, 0 ABORT; Load: its number
         uint32_t number = 0;   // Save, SaveTemp: the save's number (save()), its end reported by it
@@ -257,21 +263,32 @@ private:
         std::vector<CollectedSample> collect = {};
         std::vector<uint8_t> linked = {};
         std::vector<std::pair<std::string, SampleChop>> chops = {};
+        std::vector<BroughtFile> files = {}; // Save: the takes and prints that go along
         std::vector<std::string> missing = {}; // Relink: the files looked for
         bool replace = false;    // Save: over another project (issue 183), whose samples are not this one's
         std::string makes = {};  // Save, Rename, Move: the project file it is about to make (taken())
         unsigned moves_seen = 0; // the moves take_moves() had handed over when it was asked
     };
     // Issue 90: the copies a save's project names made in its folder; false when a copy could not be made. The files no
-    // slot names are taken out by prune_samples(), only once the project's file is written.
-    bool collect_samples(const Request& r);
+    // slot names are taken out by prune_samples(), only once the project's file is written. hdslaveOS: the copies are put
+    // in their places then too, by place_samples(). Both say how many could not be.
+    class Copies;
+    unsigned collect_samples(const Request& r, Copies& coming);
+    unsigned place_samples(const Request& r, Copies& coming);
+    // hdslaveOS: a save's takes and prints copied (shell/project_files.h, 4 and 5), and put in their places. What a project
+    // needs and does not get is counted.
+    struct Left { unsigned samples = 0, takes = 0, prints = 0; };
+    void bring_files(Request& r, Copies& coming, uint32_t mark, Left& left) const;
+    void place_files(Request& r, Copies& coming, const std::vector<std::string>& theirs, Left& left, std::vector<BroughtFile>& came) const; // `theirs`: the prints a replaced project named
+    std::string brought_to;                      // service thread: the project the last save was to,
+    std::unordered_set<std::string> brought;     // and what it and those before it there brought
     bool copy_of(const std::string& from, const std::string& copy);
     std::unordered_map<std::string, std::string> copies; // service thread: each copy known to be of its file (copy_of())
     void prune_samples(const Request& r);
     bool push(Request* request); // false: no room, the request gone (a numbered save ended, refused)
     uint32_t save_number = 0;    // MIDI thread: the last save's number
     std::vector<SaveEnd> save_ends; // under `lock`: for take_save_ends()
-    void end_save(uint32_t number, SaveRefusal refused, const std::string& left = {}); // any thread
+    void end_save(uint32_t number, SaveRefusal refused, const std::string& left = {}, const std::string& all_left = {}, std::vector<BroughtFile> brought = {}); // any thread
     SaveRefusal refusal_of(const std::string& path, size_t bytes) const; // service thread: a write to `path` failed
     SaveRefusal refuse_save(const Request& r, size_t bytes); // service thread: said on the Project page, and why
     SaveRefusal stock_refusal = SaveRefusal::Unknown;        // service thread: why save_stock() last returned false
@@ -299,9 +316,6 @@ private:
     // A Load whose samples were not all found (LoadedProject::missing), until settle_missing() answers.
     struct HeldLoad { std::string path; std::vector<uint8_t> bytes; std::vector<std::string> missing; uint32_t load = 0; };
     HeldLoad held;
-    // hdslaveOS: a Save As whose prints or takes did not all come along, until its next save or another project is opened.
-    struct LeftBehind { std::string from, to; };
-    LeftBehind left_behind;
     // Load of an .xpj: read, the temp project made from it, handed to the app; `ask`: held first while samples are missing.
     void open_stock(LoadedProject* l, bool ask = true);
     // `document` gets the stock app's MIDI settings first, as the stock app writes them into every project. `copy`:
@@ -343,6 +357,9 @@ private:
     std::vector<std::string> making; // under `lock`: what the requests waiting are about to make (Request::makes)
     std::vector<Moved> moves;        // under `lock`: for take_moves()
     unsigned moves_seen = 0;         // MIDI thread: how many it has handed over
+    std::vector<std::string> removed; // MIDI thread: the projects deleted since take_moves()
+    std::atomic<unsigned> moves_out {0}; // renames and moves asked for and not done
+    std::string import_kept;         // MIDI thread: keep_import_takes()
     std::vector<std::pair<unsigned, Moved>> moves_made; // service thread: every one, with its number (a rename is rare)
     unsigned move_count = 0;         // service thread
     std::vector<ProjectFound> found; // under `lock`: FIND's list until take_found()

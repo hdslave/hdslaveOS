@@ -53,7 +53,12 @@ void ask_delete(Context& c, const std::string& path, const std::string& name, De
 }
 } // namespace
 
+// hdslaveOS: a take or a print the open project has nowhere else, too (shell/project_files.h, 1), one still being
+// written, or the project it goes back to if the Save As on its way is refused.
 bool project_in_use(const Context& c, const std::string& path) {
+    if (c.take_on_its_way() || (c.saving_as() && c.save_anchor.path == path)) return true;
+    const auto prints = c.print_files_named();
+    if (c.files.only_in(path, [&](const std::string& name) { return audio_take_of(name) || std::binary_search(prints.begin(), prints.end(), name); })) return true;
     std::vector<std::string> folders;
     for (const char* tail : project_tails) folders.push_back(project_folder_of(path, tail).string());
     return slot_plays(c, folders);

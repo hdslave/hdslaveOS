@@ -12,6 +12,7 @@
 #include "melodee/shell/song_take.h"
 #include "melodee/shell/free_length.h"
 #include "melodee/shell/pattern_name.h"
+#include "melodee/shell/project_store.h"
 #include "melodee/shell/sample_library.h"
 #include <algorithm>
 #include <string>
@@ -27,10 +28,11 @@ std::vector<std::pair<uint8_t, AudioRegion>> takes_of(const Project& project, co
         if (bank.at[t][p].audio.used()) out.emplace_back(uint8_t(p), bank.at[t][p].audio);
     return out;
 }
-// The highest take number any pattern plays (0: none).
-unsigned last_take(const PatternBank& bank) {
+// The highest take number any pattern plays, or hdslaveOS: any take of this session has, one only an undo plays too (0: none).
+unsigned last_take(const PatternBank& bank, const FilePlaces& files) {
     unsigned most = 0;
     for (const auto& track : bank.at) for (const auto& p : track) most = std::max<unsigned>(most, p.audio.take);
+    for (const auto& [name, folders] : files.all()) most = std::max(most, audio_take_of(name));
     return most;
 }
 
@@ -46,23 +48,34 @@ void Context::sync_audio() {
         audio_tracks = std::make_shared<AudioTracks>(host);
         audio_tracks->set_pager(&host.streams());
     }
-    std::string folder = takes_folder();
-    if (const auto& before = save_anchor.path.empty() ? audio_staging_from : save_anchor.path; file_save_out() && save_anchor.path != project_path && !before.empty())
-        folder = audio_folder(before); // hdslaveOS: Save As, its takes being copied
-    const bool all = project_path != audio_sent_path;
-    audio_sent_path = project_path;
+    // hdslaveOS: each take from where it is whole (shell/project_files.h): its own folder, else the one it was saved from.
+    // One that goes on playing changes over at once only if the file it plays goes, else once the transport is stopped.
+    const std::string own = audio_folder(project_path.empty() ? audio_staging_from : project_path);
+    if (files.changes != audio_places_seen) audio_look = 0xffff;
+    audio_places_seen = files.changes;
     for (unsigned t = 0; t < track_count; ++t) {
         auto takes = takes_of(project, patterns, t);
-        const bool stale = all || ((audio_stale >> t) & 1);
-        if (!stale && takes == audio_sent[t]) continue;
+        const bool stale = (audio_stale >> t) & 1, changed = stale || takes != audio_sent[t];
+        if (!changed && !((audio_look >> t) & 1)) continue;
+        std::vector<std::string> from;
+        for (const auto& take : takes) from.push_back(files.from(audio_take_name(take.second.take), own));
+        if (!changed) {
+            bool there = true;
+            for (size_t n = 0; n < takes.size(); ++n) there &= from[n] == audio_from[t][n] || files.has(audio_take_name(takes[n].second.take), audio_from[t][n]);
+            if (from != audio_from[t] && there && host.playing()) continue; // looked at again
+            audio_look &= ~(1u << t);
+            if (from == audio_from[t]) continue;
+        }
         const bool had = stale || !audio_sent[t].empty();
+        audio_look &= ~(1u << t);
         audio_sent[t] = takes;
+        audio_from[t] = from;
         ++audio_serial[t];
-        if (takes.empty() || folder.empty()) {
+        if (takes.empty() || from.front().empty()) {
             if (had) { Command c {Type::AudioRegions, uint8_t(t)}; c.audio = nullptr; host.send(c); }
             continue;
         }
-        audio_tracks->build({t, audio_serial[t], folder, std::move(takes)});
+        audio_tracks->build({t, audio_serial[t], std::move(takes), std::move(from)});
     }
     audio_stale = 0;
 }
@@ -85,11 +98,12 @@ void Context::audio_tick() {
     }
     if (!printer) return;
     sync_audio(); // a few patterns' takes compared: what changed (a take, an undo, a copy) is made again
-    if (audio_prune && !project_path.empty() && audio_take_track < 0) {
-        audio_prune = false;
-        std::vector<unsigned> kept;
+    if (!audio_prune.empty() && audio_take_track < 0) {
+        std::vector<unsigned> kept; // hdslaveOS: every take of this session, not only those a pattern plays
+        for (const auto& [name, folders] : files.all()) if (const unsigned take = audio_take_of(name)) kept.push_back(take);
         for (const auto& track : patterns.at) for (const auto& p : track) if (p.audio.used()) kept.push_back(p.audio.take);
-        audio_tracks->prune_later(takes_folder(), std::move(kept));
+        audio_tracks->prune_later(audio_folder(audio_prune), std::move(kept));
+        audio_prune.clear();
     }
     AudioPack* done = nullptr;
     while (host.take_done_audio(done)) audio_tracks->discard(done);
@@ -119,7 +133,7 @@ void Context::audio_tick() {
             free_edit.reset();
         };
         // Another project since (its file stays in the old one's folder), or the track is no longer an audio track.
-        if (take.job.folder != takes_folder() || !project.tracks[t].is_audio()) continue;
+        if (!landed(take) || !project.tracks[t].is_audio()) continue;
         if (!take.error.empty() || take.pattern < 0) {
             back();
             if (!take.error.empty() && take.error != "nothing recorded") notice(ui::Icon::Warn, take_failed(take.error));
@@ -173,10 +187,34 @@ bool Context::close_audio_free() {
     return true;
 }
 
+// hdslaveOS: where a recording goes: beside the project as it surely is on the card (shell/project_files.h, 3), not where a
+// Save As on its way takes it; the first save's own folder only where there is no other.
 std::string Context::takes_folder() const {
-    if (!project_path.empty()) return audio_folder(project_path);
-    return audio_staging_from.empty() ? std::string() : audio_folder(audio_staging_from);
+    const std::string& there = file_save_out() ? save_anchor.path : project_path;
+    if (!there.empty()) return audio_folder(there);
+    return audio_folder(audio_staging_from.empty() ? project_path : audio_staging_from);
 }
+
+AudioTakeJob Context::take_job(unsigned track, unsigned tempo) {
+    AudioTakeJob job;
+    job.folder = takes_folder();
+    job.also = audio_folder(project_path);
+    job.take = last_take(patterns, files) + 1; // at least; the thread takes the next number free in both folders
+    job.track = track;
+    job.tempo = uint16_t(tempo);
+    job.opening = audio_opening;
+    return job;
+}
+
+// A take that was written, for the project open now: its file known from here on. (No project is renamed or moved while
+// one is: take_on_its_way().)
+bool Context::landed(const AudioTakeDone& take) {
+    if (take.job.opening != audio_opening) return false;
+    if (take.error.empty()) files.made(audio_take_name(take.job.take), take.job.folder);
+    return true;
+}
+
+bool Context::take_on_its_way() const { return audio_take_track >= 0 || loop_take.track >= 0 || (audio_tracks && audio_tracks->writing()); }
 
 void Context::add_peaks(TakePeaks&& more) {
     auto next = std::make_shared<TakePeaks>(audio_peaks ? *audio_peaks : TakePeaks {});
@@ -192,12 +230,8 @@ bool Context::record_audio(unsigned track) {
     if (!input_free(project.tracks[t].audio.source)) return false;
     sync_audio();
     if (audio_take_track >= 0 || audio_tracks->writing()) { notice(ui::Icon::Ban, "Still writing"); return false; } // the last take
-    AudioTakeJob job;
-    job.folder = takes_folder();
-    job.take = last_take(patterns) + 1; // at least; the thread takes the next free number in the folder
-    job.track = t;
-    job.tempo = uint16_t(tempo_now());
-    if (!audio_tracks->record(job)) { notice(ui::Icon::Ban, "Still writing"); return false; }
+    if (store && store->moving()) { notice(ui::Icon::Ban, "Still moving"); return false; } // hdslaveOS: a project's folder, this one's perhaps
+    if (!audio_tracks->record(take_job(t, tempo_now()))) { notice(ui::Icon::Ban, "Still writing"); return false; }
     if (!host.send({Type::AudioRecord, uint8_t(t), 0, 0, 0})) { notice(ui::Icon::Ban, "Busy"); return false; }
     audio_take_track = int(t);
     audio_began = false;
@@ -321,7 +355,7 @@ void Context::land_song_take(const AudioTakeDone& take) {
     const SongTake st = std::move(song_take);
     song_take = {};
     AudioRegion r;
-    if (take.error.empty() && take.job.folder == takes_folder()) {
+    if (landed(take) && take.error.empty()) {
         r.take = uint16_t(take.job.take);
         r.take_frames = uint32_t((uint64_t(take.frames) * uint32_t(dsp::model_rate) + take.rate / 2) / std::max(1u, take.rate));
         r.tempo = take.job.tempo;
@@ -388,6 +422,7 @@ bool Context::commit_loop_take(unsigned loop) {
         notice(ui::Icon::Ban, "Still writing");
         return false;
     }
+    if (store && store->moving()) { notice(ui::Icon::Ban, "Still moving"); return false; } // hdslaveOS
     if (!library->commit_loop({SampleLibrary::copy_slot, uint8_t(loop)})) { notice(ui::Icon::Ban, "Busy"); return false; }
     // Its length in ticks at the tempo now: a loop taken at another tempo lasts as long as it did then.
     const unsigned at = tempo_now(), was = v.tempo ? v.tempo : at;
@@ -413,12 +448,7 @@ void Context::loop_take_tick() {
             loop_take = {};
             return;
         }
-        AudioTakeJob job;
-        job.folder = takes_folder();
-        job.take = last_take(patterns) + 1; // at least; the thread takes the next free number in the folder
-        job.track = t;
-        job.tempo = loop_take.tempo;
-        if (!audio_tracks || !audio_tracks->write(job, loop_take.pattern, loop_take.loop, std::move(copy.left), std::move(copy.right), copy.rate)) {
+        if (!audio_tracks || !audio_tracks->write(take_job(t, loop_take.tempo), loop_take.pattern, loop_take.loop, std::move(copy.left), std::move(copy.right), copy.rate)) {
             notice(ui::Icon::Ban, "Still writing");
             loop_take = {};
         }
@@ -430,7 +460,7 @@ void Context::land_loop_take(const AudioTakeDone& take) {
     const LoopTake lt = loop_take;
     loop_take = {};
     const unsigned t = take.job.track % track_count, p = unsigned(std::max(take.pattern, 0)) % pattern_count;
-    if (lt.track != int(t) || lt.pattern != p || take.job.folder != takes_folder() || !project.tracks[t].is_audio()) return; // another project since
+    if (lt.track != int(t) || lt.pattern != p || !landed(take) || !project.tracks[t].is_audio()) return; // another project since
     if (!take.error.empty()) { notice(ui::Icon::Warn, take_failed(take.error)); return; }
     if (!take.peaks.empty()) { TakePeaks one; one[take.job.take] = take.peaks; add_peaks(std::move(one)); }
     AudioRegion r;

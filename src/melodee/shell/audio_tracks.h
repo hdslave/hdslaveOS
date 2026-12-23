@@ -24,12 +24,12 @@ namespace melodee {
 class EngineHost;
 class StreamPager;
 
-// A track's patterns' takes to make into a pack (pattern, take), and the folder their files are in.
+// A track's patterns' takes to make into a pack (pattern, take), and the folder each one's file is in.
 struct AudioPackJob {
     unsigned track = 0;
     uint32_t serial = 0;
-    std::string folder;
     std::vector<std::pair<uint8_t, AudioRegion>> takes;
+    std::vector<std::string> folders;
 };
 struct AudioPackMade {
     unsigned track = 0;
@@ -40,10 +40,14 @@ struct AudioPackMade {
 };
 
 // A take to record: its file's folder and number (at least), the track it is for, the tempo it is recorded at.
+// hdslaveOS: `also` another folder whose takes' numbers it leaves alone (a Save As is on its way there), `opening` which
+// opening of a project it is for (Context::audio_opening).
 struct AudioTakeJob {
     std::string folder;
     unsigned take = 0, track = 0;
     uint16_t tempo = 1200;
+    std::string also = {};
+    uint32_t opening = 0;
 };
 struct AudioTakeDone {
     AudioTakeJob job;
@@ -80,8 +84,11 @@ public:
     bool writing() const { return busy.load(std::memory_order_relaxed); }
     // The take number after every take in `folder` (files left by takes undone count too, so none is written twice).
     static unsigned next_take(const std::string& folder, unsigned at_least);
+    // hdslaveOS: the same of two folders at once.
+    static unsigned next_take(const std::string& folder, const std::string& also, unsigned at_least);
     // Files in `folder` no pattern of `kept` plays (takes undone, recorded over), removed; how many. prune_later():
-    // the same on this thread (asked as a project opens: its history is empty, so no undo can want them back).
+    // the same on this thread (asked as a project opens: its history is empty, so no undo can want them back). hdslaveOS:
+    // the takes written here since it was asked stay too.
     static unsigned prune(const std::string& folder, const std::vector<unsigned>& kept);
     void prune_later(std::string folder, std::vector<unsigned> kept);
 
@@ -97,7 +104,9 @@ private:
     std::condition_variable wake;
     bool stopping = false;
     std::deque<AudioPackJob> jobs;
-    std::deque<std::pair<std::string, std::vector<unsigned>>> prunes;
+    struct Prune { std::string folder; std::vector<unsigned> kept; size_t written; };
+    std::deque<Prune> prunes;
+    std::vector<unsigned> written; // under `lock`: the number of each take named here, in turn
     std::deque<AudioPackMade> made;
     std::vector<AudioPack*> trash;
     int packs = 0;        // under `lock`: made and not freed yet

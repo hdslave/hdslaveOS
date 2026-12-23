@@ -185,7 +185,7 @@ $(STEMS): tools/stems/build.py tools/stems/stems_engine.c tools/stems/convert_mo
 	python3 tools/stems/build.py build/stems
 
 # Exercise the same shortcut, synth rack, and preset browser as the device.
-build/test-user-presets: tests/user_presets.cpp tests/card_fault.h tests/print_files.h tests/print_model.h $(OBJECTS)
+build/test-user-presets: tests/user_presets.cpp tests/card_fault.h tests/print_files.h tests/print_model.h tests/audio_model.h $(OBJECTS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wall -Wextra -Werror $< $(filter-out build/obj/main.o,$(OBJECTS)) $(LDLIBS) -o $@
 
 # hdslaveOS: find moved files through the whole shell (tests/test_find_moved.py).

@@ -435,7 +435,7 @@ void Context::print_tick() {
     // Not while the card is lent or being put down (its files closed): the prints go beside the project's file. hdslaveOS:
     // nor while a sample just asked for (a kit loaded onto a frozen track) is read; a project's are waited for in the job.
     const bool reading = library && !ui.loading && (library->loads_waiting() || !slots_waiting.empty() || samples_to_load < sample_slots);
-    if (waiting && !delivery_blocked && card_hold == CardHold::None && !printer->busy() && !project_path.empty() && !reading) {
+    if (waiting && !delivery_blocked && card_hold == CardHold::None && !printer->busy() && !project_path.empty() && !reading && !saving_as() && !(store && store->moving())) { // (its prints on their way there)
         const unsigned t = unsigned(next_to_print(waiting, added_prints));
         const bool freeze_job = freeze_requested[t].frozen(); // else new clips of the freeze that plays
         const auto& f = freeze_job ? freeze_requested[t] : prints.freeze[t];
@@ -463,6 +463,7 @@ void Context::print_tick() {
         if (library) job.card_top = library->card();
         prints.use_rate(unsigned(std::lround(dsp::sample_rate())));
         job.known = prints;
+        job.fetch = prints_to_fetch(t);
         job.names = print_files_named();
         if (job.patterns.empty()) {
             if (freeze_job) { cancel_freeze_request(t); reject_freeze(t, "no clip with notes", true); }
@@ -473,6 +474,8 @@ void Context::print_tick() {
     PrintResult r;
     while (printer->take(r)) {
         if (r.project_path != project_path || !r.error.empty()) continue; // another project's, or not made
+        if (r.made) files.made(r.record.file, prints_folder(project_path)); // hdslaveOS
+        else files.add(r.record.file, prints_folder(project_path)); // found there
         const unsigned t = r.record.track % track_count;
         prints_sweep |= r.made; // where nothing below names it
         if (r.content != track_content[t]) continue; // hdslaveOS: of what the track held before it was moved, or another put in its place

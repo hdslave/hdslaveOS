@@ -105,14 +105,53 @@ void Context::send(const Command& command) {
     }
 }
 
+// hdslaveOS: the takes and prints a project just opened names are in its own folders, there or not (shell/project_files.h).
+void Context::files_opened(const std::string& path) {
+    files.clear();
+    if (path.empty()) return;
+    for (const auto& track : patterns.at) for (const auto& p : track) if (p.audio.used()) files.add(audio_take_name(p.audio.take), audio_folder(path));
+    for (const auto* list : {&prints.records, &prints.others}) for (const auto& r : *list) files.add(r.file, prints_folder(path));
+}
+
+// hdslaveOS: what a save to `path` has to bring there: the files it names and those only an undo does, but for those that
+// are there.
+std::vector<BroughtFile> Context::files_to_bring(const std::string& path) const {
+    std::vector<BroughtFile> out;
+    const std::string own = project_path.empty() ? audio_staging_from : project_path;
+    std::unordered_set<std::string> seen;
+    const auto want = [&](const std::string& name, bool take, bool needed) {
+        const std::string to = take ? audio_folder(path) : prints_folder(path);
+        auto from = files.of(name, own.empty() ? std::string() : take ? audio_folder(own) : prints_folder(own));
+        if (!seen.insert(name).second || from.empty() || std::find(from.begin(), from.end(), to) != from.end()) return;
+        out.push_back({name, take, needed, std::move(from)});
+    };
+    for (const auto& track : patterns.at) for (const auto& p : track) if (p.audio.used()) want(audio_take_name(p.audio.take), true, true);
+    for (const auto* list : {&prints.records, &prints.others}) for (const auto& r : *list) want(r.file, false, true);
+    for (const auto& [name, folders] : files.all()) if (audio_take_of(name)) want(name, true, false);
+    edits.each([&](const Edit& e) { for (const auto* t : {e.track_before.get(), e.track_after.get()}) if (t) for (const auto& r : t->prints) want(r.file, false, false); });
+    for (const auto& list : held_prints) for (const auto& h : list) want(h.record.file, false, false);
+    return out;
+}
+
+std::vector<BroughtFile> Context::prints_to_fetch(unsigned track) const {
+    std::vector<BroughtFile> out;
+    const std::string own = prints_folder(project_path);
+    for (const auto* list : {&prints.records, &prints.others})
+        for (const auto& r : *list)
+            if (auto from = files.of(r.file, own); r.track == track && std::find(from.begin(), from.end(), own) == from.end()) out.push_back({r.file, false, true, std::move(from)});
+    return out;
+}
+
 uint32_t Context::save_project_to(const std::string& path, bool replace) {
     if (!store || path.empty()) return 0;
     // A REVERT waiting for the save on its way (shell/ask.h leave_saved()): nothing more is written until it is asked,
     // so its yes brings back that save's file, not the changes it is to drop.
     if (held_leave.kind == UiState::Ask::RevertProject) { notice(ui::Icon::Ban, "Still saving"); return 0; }
+    // hdslaveOS: a name a project is just leaving, or taking: known once it has.
+    if (path != project_path && store->moving()) { notice(ui::Icon::Ban, "Still moving"); return 0; }
     const bool changed = dirty; // refused, changed again only if it was (fix round 1)
     if (!file_save_out()) // what is surely on the card, as this save is asked for (task 8F): back to it if it is refused
-        save_anchor = {project_path, project.name, audio_sent_path, import_unsaved, ui.overview_new, changed};
+        save_anchor = {project_path, project.name, import_unsaved, ui.overview_new, changed};
     else save_anchor.changed = save_anchor.changed || changed;
     const int new_pad = project_path.empty() ? ui.overview_new : -1; // the Set Overview's empty pad, at its first save
     if (project_path.empty()) ui.overview_new = -1;
@@ -124,13 +163,16 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     PluginStates states;
     uint32_t late = 0;
     if (plugins) states = plugins->states(&late); // each plug-in's state as it is now, beside the project
-    // Save As: its prints copied (F2d); an imported project's first save: its takes copied in (F3)
-    const std::string from = project_path.empty() ? audio_staging_from : project_path;
+    // Save As: its prints copied (F2d); an imported project's first save: its takes copied in (F3). hdslaveOS: each file it
+    // names that is not there (shell/project_files.h). A save asked for again before one over another project has ended is
+    // over that one still.
+    auto bring = files_to_bring(path);
+    for (const auto& s : saves_out) replace = replace || (!s.other && !s.temp && s.replace && s.path == path);
     auto bytes = melodee::save_project(project, patterns, &states, &prints);
     write_jams(bytes, jams); // jam capture: the jams kept (a JAMS section)
     write_selected_track(bytes, ui.track, in_seq_mode(ui)); // issues 187, 201: it opens on this track and mode again
     uint32_t number = 0;
-    if (app_profile().stock_projects) number = store->save(path, bytes, from);
+    if (app_profile().stock_projects) number = store->save(path, bytes, std::move(bring));
     else { // issue 90: the file names the project's own copies of its samples (shell/project_samples.h), made first
         auto plan = plan_collect(project, path, [this](unsigned slot) {
             for (const auto& f : pending_files) if (f.slot == int(slot)) return true; // still being written: the next save
@@ -151,18 +193,16 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
         name_copies(project, plan, true); // the open project plays on from the files it has
         write_jams(collected, jams);
         write_selected_track(collected, ui.track, in_seq_mode(ui));
-        number = store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), from, replace);
+        number = store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), std::move(bring), replace);
     }
     if (new_pad >= 0) store->claim_pad(path, new_pad); // once the file is there (refused: claimed at the next first save)
-    // Its takes play on from where they are (hdslaveOS: Save As too: their copies are not there yet).
-    if (project_path.empty() ? !audio_staging_from.empty() : audio_sent_path == project_path) audio_sent_path = path;
     project_path = path;
     plugins_late = late != 0;
     dirty = plugins_late; // a plug-in not read whole: still changed, until a save reads it
     import_unsaved = false;
     // Counted saved as the header shows it while it writes; refused, save_ends() makes it changed again if it was. An
     // edit made meanwhile sets `dirty` again and stays a change whichever way it ends.
-    saves_out.push_back({number, path, project.name, audio_sent_path, false, false, false, changed, {}});
+    saves_out.push_back({number, path, project.name, false, false, false, changed, {}, replace});
     for (const auto* list : {&prints.records, &prints.others}) for (const auto& r : *list) saves_out.back().prints.push_back(r.file);
     last_save = number;
     return number;
@@ -180,6 +220,7 @@ unsigned Context::save_ends() {
         saves_out.erase(it);
         if (s.other) continue; // a project no longer open
         const bool written = end.refused == SaveRefusal::None;
+        if (!s.gone) for (const auto& f : end.brought) files.add(f.name, f.take ? audio_folder(s.path) : prints_folder(s.path));
         if (s.temp) { // the stock app's temp project: the project's own file and `dirty` are not its
             if (!written && end.number == last_temp) { out |= TempRefused; say_refused(end.refused, true); }
             continue;
@@ -189,14 +230,15 @@ unsigned Context::save_ends() {
                 bool after = false;
                 for (const auto& o : saves_out) after = after || (!o.other && !o.temp && o.changed);
                 after = after || !end.left.empty();
-                save_anchor = {s.path, s.name, s.audio_sent, false, -1, after};
+                save_anchor = {s.path, s.name, false, -1, after};
                 prints_saved = s.prints; // hdslaveOS: the files it plays now: another one's may go
                 prints_sweep = true;
             }
+            // hdslaveOS: not all of it is there: said, and still to save. The Project page says it of the last one alone.
+            if (const auto& left = end.number == last_save ? end.left : end.all_left; !left.empty()) notice(ui::Icon::Warn, left);
             if (end.number != last_save) continue;
             save_refused = !end.left.empty();
-            if (save_refused) { // hdslaveOS: not all of it is there: said, and still to save
-                notice(ui::Icon::Warn, end.left);
+            if (save_refused) {
                 dirty = true;
                 out |= FileRefused;
             }
@@ -207,7 +249,6 @@ unsigned Context::save_ends() {
         dirty = dirty || save_anchor.changed; // as before it: changed (UNSAVED, the background save tries again, leaving asks), or clean
         project_path = save_anchor.path; // a first save refused: never saved, no file, no pad
         std::snprintf(project.name, sizeof(project.name), "%s", save_anchor.name.c_str());
-        audio_sent_path = save_anchor.audio_sent;
         import_unsaved = save_anchor.import_unsaved;
         if (project_path.empty()) ui.overview_new = save_anchor.overview_new;
         say_refused(end.refused, dirty);
@@ -361,8 +402,10 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     for (auto& file : pending_files) if (file.flatten) file = {};
     audio_stale = 0xffff; // freeze plan F3: its audio tracks' regions mapped again (the audio thread lets the last go)
     audio_peaks.reset();  // and their takes' overviews read again (another folder's)
-    audio_prune = true;   // and its takes no pattern plays removed (nothing in its history can bring them back)
+    audio_prune = std::filesystem::path(path).extension() == ".mldp" ? path : std::string(); // and its takes no pattern plays removed (nothing in its history can bring them back)
+    ++audio_opening;      // hdslaveOS: a take on its way is the last project's
     audio_staging_from.clear(); // an import's own are set by its loader
+    if (store) store->keep_import_takes({}); // hdslaveOS
     jams = JamList {}; jam.bars.clear(); jam_running = false; jam_scene = -1; // jam capture: the loader gives its own
     if (jam_auditioning) end_audition();
     ui.jam_sheet = false;
@@ -371,6 +414,7 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     if (plugins) plugins->set_states(plugin_states ? *plugin_states : PluginStates {});
     project = next;
     patterns = bank;
+    files_opened(path); // hdslaveOS
     ++heavy_serial;
     auto keep = ui.pots;
     auto settings = ui.settings; // Melodee's own: they belong to no project
@@ -428,7 +472,7 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     if (store) store->opened(path); // a file of its own: the one the next start resumes
     dirty = false;
     for (auto& s : saves_out) s.other = true; // the last project's saves end as they end, nothing here hangs on them
-    save_anchor = {path, project.name, {}, false, -1};
+    save_anchor = {path, project.name, false, -1};
     last_save = last_temp = 0;
     save_refused = false;
     held_leave = {}; // a way out waiting for the last project's save: this one is open now
@@ -1779,14 +1823,22 @@ void Context::rename_project(const std::string& path, const std::string& name) {
     open_name(NameTarget::ProjectRename, name, sizeof(project.name) - 1, false);
 }
 
+// hdslaveOS: any project's file was renamed or moved on the card, or (`to` "") deleted: what the open one has there goes
+// with it.
+void Context::project_moved(const std::string& from, const std::string& to) {
+    if (to.empty()) { files.gone(from); return; }
+    const std::string name = std::filesystem::path(to).stem().string();
+    files.moved(from, to);
+    samples_follow_project(project, from, to);
+    for (auto& s : saves_out) if (!s.other && s.path == from) { s.path = to; s.name = name; } // the store follows it too
+    if (save_anchor.path == from) { save_anchor.path = to; save_anchor.name = name; }
+    if (project_path == from) file_moved(to);
+}
+
 // The open project's file was renamed or moved on the card: its path, name and samples folder (issue 90) go with it.
 void Context::file_moved(const std::string& path) {
-    samples_follow_project(project, project_path, path);
-    const std::string name = std::filesystem::path(path).stem().string();
-    for (auto& s : saves_out) if (!s.other && s.path == project_path) { s.path = path; s.name = name; } // the store follows it too
-    if (save_anchor.path == project_path) { save_anchor.path = path; save_anchor.name = name; }
     project_path = path;
-    std::snprintf(project.name, sizeof(project.name), "%s", name.c_str());
+    std::snprintf(project.name, sizeof(project.name), "%s", std::filesystem::path(path).stem().string().c_str());
 }
 
 void Context::name_marker(unsigned bar) {
@@ -1952,6 +2004,7 @@ void Context::finish_name() {
     case NameTarget::ProjectFind: case NameTarget::Plugin: break; // above
     case NameTarget::ProjectRename:
         if (name_path.empty()) std::snprintf(project.name, sizeof(project.name), "%s", text.c_str());
+        else if (take_on_its_way()) notice(ui::Icon::Ban, "Still writing"); // hdslaveOS: a project's folder (shell/project_files.h)
         else if (store) {
             store->rename(name_path, text); // the open project takes the name once its file has it (file_moved)
             store->list(project_folder);
