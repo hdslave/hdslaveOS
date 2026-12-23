@@ -17,6 +17,7 @@
 #include "melodee/plugin/plugin_rack.h"
 #include "melodee/shell/app_profile.h"
 #include "melodee/shell/context.h"
+#include "melodee/shell/folder_entries.h"
 #include "melodee/shell/pad_tuner.h"
 #include "melodee/shell/print_engine.h"
 #include "melodee/shell/project_store.h"
@@ -59,7 +60,7 @@ std::string stock_edit_path(const std::string& name, const std::string& suffix) 
     const fs::path folder(stock_temp_data());
     std::vector<std::string> files; // lower case
     std::error_code e;
-    for (const auto& item : fs::directory_iterator(folder, e)) {
+    for (const auto& item : FolderEntries(folder, e)) {
         std::string have = item.path().filename().string();
         for (auto& c : have) c = char(std::tolower(static_cast<unsigned char>(c)));
         files.push_back(have);
@@ -67,7 +68,7 @@ std::string stock_edit_path(const std::string& name, const std::string& suffix) 
     const std::string stem = stock_edit_name(name, suffix, [&](const std::string& n) {
         std::string want = n + ".wav";
         for (auto& c : want) c = char(std::tolower(static_cast<unsigned char>(c)));
-        return std::find(files.begin(), files.end(), want) != files.end();
+        return std::find(files.begin(), files.end(), want) != files.end() || (e && !nothing_at(folder / (n + ".wav"))); // hdslaveOS: or the list was cut short
     }, sizeof(SampleRef::name) - 1);
     return stem.empty() ? std::string() : (folder / (stem + ".wav")).string();
 }
@@ -79,7 +80,7 @@ std::string stock_extract_path(const std::string& base) {
     const fs::path folder(stock_temp_data());
     std::vector<std::string> files; // lower case
     std::error_code e;
-    for (const auto& item : fs::directory_iterator(folder, e)) {
+    for (const auto& item : FolderEntries(folder, e)) {
         std::string have = item.path().filename().string();
         for (auto& c : have) c = char(std::tolower(static_cast<unsigned char>(c)));
         files.push_back(have);
@@ -91,6 +92,7 @@ std::string stock_extract_path(const std::string& base) {
         const std::string stem = n ? name + std::to_string(n) : name;
         std::string want = stem + ".wav";
         for (auto& c : want) c = char(std::tolower(static_cast<unsigned char>(c)));
+        if (e && !nothing_at(folder / (stem + ".wav"))) continue; // hdslaveOS: the list was cut short
         if (std::find(files.begin(), files.end(), want) == files.end()) return (folder / (stem + ".wav")).string();
     }
     return {};

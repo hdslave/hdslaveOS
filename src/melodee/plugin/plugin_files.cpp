@@ -5,6 +5,7 @@
 #include "melodee/plugin/plugin_kinds.h"
 #include "melodee/model/card_folders.h"
 #include "melodee/shell/app_profile.h"
+#include "melodee/shell/folder_entries.h"
 #include <juce_core/juce_core.h>
 #include <algorithm>
 #include <cctype>
@@ -68,7 +69,7 @@ bool screen_package(const fs::path& folder) {
 std::string builds_named(const fs::path& bundle) {
     std::error_code error;
     bool windows = false, mac = false, x86 = false, other = false;
-    for (const auto& entry : fs::directory_iterator(bundle / "Contents", error)) {
+    for (const auto& entry : FolderEntries(bundle / "Contents", error)) {
         auto name = entry.path().filename().string();
         if (name == "Resources") continue;
         if (name.find("-win") != std::string::npos) windows = true;
@@ -108,7 +109,7 @@ void describe_vst3(PluginFile& f) {
     f.format = PluginFormat::Vst3;
     f.name = stem(bundle);
     std::error_code error;
-    for (const auto& entry : fs::directory_iterator(bundle / "Contents/aarch64-linux", error))
+    for (const auto& entry : FolderEntries(bundle / "Contents/aarch64-linux", error))
         if (ends_with(entry.path().string(), ".so")) { f.library = entry.path().string(); break; }
     if (f.library.empty()) f.why = builds_named(bundle);
     f.instrument = vst3_instrument(bundle);
@@ -144,7 +145,7 @@ void describe_lv2(PluginFile& f) {
     f.name = stem(bundle);
     std::error_code error;
     bool arm32 = false, any = false;
-    for (const auto& entry : fs::directory_iterator(bundle, error)) {
+    for (const auto& entry : FolderEntries(bundle, error)) {
         auto name = entry.path().filename().string();
         if (ends_with(name, ".ttl")) {
             juce::File ttl(juce::String(entry.path().string()));
@@ -220,7 +221,7 @@ bool describe_mpc_folder(PluginFile& f) {
     for (const auto& file : named) consider(folder / file);
     if (arm64.empty() && arm32.empty()) {
         std::error_code error;
-        for (const auto& entry : fs::directory_iterator(folder, error))
+        for (const auto& entry : FolderEntries(folder, error))
             if (ends_with(entry.path().string(), ".so")) consider(entry.path());
     }
     const auto& library = arm64.empty() ? arm32 : arm64;
@@ -286,7 +287,7 @@ PluginFile describe_plugin(const std::string& path) {
 std::vector<PluginFile> list_plugins(const std::string& folder, bool zips) {
     std::vector<PluginFile> out;
     std::error_code error;
-    for (const auto& entry : fs::directory_iterator(folder, error)) {
+    for (const auto& entry : FolderEntries(folder, error)) {
         auto name = entry.path().filename().string();
         if (name.empty() || name[0] == '.' || name == "System Volume Information") continue;
         bool dir = entry.is_directory(error);
@@ -320,7 +321,7 @@ std::vector<std::string> unzip_plugins(const std::string& folder) {
     std::vector<std::string> placed;
     std::error_code error;
     std::vector<fs::path> zips;
-    for (const auto& entry : fs::directory_iterator(folder, error)) {
+    for (const auto& entry : FolderEntries(folder, error)) {
         auto name = entry.path().filename().string();
         if (name.rfind(unzip_prefix, 0) == 0) { fs::remove_all(entry.path(), error); continue; } // left by a stop mid-way
         if (!name.empty() && name[0] != '.' && is_zip(name) && !entry.is_directory(error)) zips.push_back(entry.path());
@@ -359,8 +360,9 @@ std::vector<std::string> unzip_plugins(const std::string& folder) {
         const fs::path screens = screens_beside(folder);
         auto place = [&](const fs::path& from) {
             std::vector<fs::path> out;
-            for (const auto& item : fs::directory_iterator(from, error))
+            for (const auto& item : FolderEntries(from, error))
                 if (item.path().filename().string().rfind("._", 0) != 0) out.push_back(item.path()); // a Mac's FAT sidecars go with their files
+            if (error) { done = false; return; } // hdslaveOS: not all of it is known: the zip stays
             for (const auto& item : out) {
                 fs::path into = folder;
                 if (!screens.empty() && screen_package(item)) fs::create_directories(into = screens, error);

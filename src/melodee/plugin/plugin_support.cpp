@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/plugin/plugin_support.h"
+#include "melodee/shell/folder_entries.h"
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -84,12 +85,12 @@ fs::path support_root() {
 
 void load_stubs(const fs::path& folder) {
     std::error_code error;
-    for (const auto& entry : fs::directory_iterator(folder / "stubs", error))
+    for (const auto& entry : FolderEntries(folder / "stubs", error))
         dlopen(entry.path().c_str(), RTLD_NOW | RTLD_GLOBAL); // its soname now satisfies any plug-in that lists it
     // The real libraries the MPC lacks (libsndfile and its codecs, libsamplerate, FFTW), in the order their names give: each before what
     // links it. One the MPC has after all is left alone.
     std::vector<fs::path> real;
-    for (const auto& entry : fs::directory_iterator(folder / "libs", error)) real.push_back(entry.path());
+    for (const auto& entry : FolderEntries(folder / "libs", error)) real.push_back(entry.path());
     std::sort(real.begin(), real.end());
     for (const auto& path : real) {
         auto name = path.filename().string();

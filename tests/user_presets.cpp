@@ -7,6 +7,7 @@
 #include "melodee/plugin/plugin_files.h" // clap_id_hash: the fixture's effect by name, for the fx modes
 #include "melodee/plugin/plugin_support.h" // plugin_support_folder: relative-stage
 #include "melodee/plugin/preset_rows.h"
+#include "melodee/shell/audio_tracks.h"
 #include "melodee/shell/packs.h" // picker-art
 #include "melodee/ui/covers.h"
 #include "melodee/shell/features.h" // stage_skip: the page Stage shows
@@ -993,6 +994,17 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         House h(hw, card);
         h.open(file);
         CHECK(h.plays() && listed().size() == 1); // whole again
+        // So with a project's takes, which cannot be made again: a new one goes over none, and none goes.
+        const fs::path takes = projects + "/K Audio";
+        fs::create_directories(takes);
+        for (unsigned take : {1u, 2u, 3u}) write_file(takes / audio_take_name(take), "a take");
+        write_file(takes / (audio_take_name(4) + ".part"), "one being written");
+        {
+            CardFault fault;
+            fault.folder = takes.string();
+            CHECK(AudioTracks::next_take(takes.string(), 1) == 5 && AudioTracks::prune(takes.string(), {2}) == 0 && fault.hits() == 2);
+        }
+        CHECK(fs::exists(takes / audio_take_name(1)) && AudioTracks::next_take(takes.string(), 1) == 5 && AudioTracks::prune(takes.string(), {2}) == 2);
     } else if (part == "flush") { // a job's prints reach the card together, before anything names them; or none of them is one
         clips = 16;
         song(true);

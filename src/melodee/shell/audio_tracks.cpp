@@ -3,6 +3,7 @@
 #include "melodee/shell/audio_tracks.h"
 #include "melodee/engine/engine_host.h"
 #include "melodee/engine/stream_pager.h"
+#include "melodee/shell/folder_entries.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -119,10 +120,15 @@ bool AudioTracks::take_recorded(AudioTakeDone& out) {
 unsigned AudioTracks::next_take(const std::string& folder, unsigned at_least) {
     unsigned next = std::max(at_least, 1u);
     std::error_code error;
-    for (const auto& entry : fs::directory_iterator(folder, error)) {
+    for (const auto& entry : FolderEntries(folder, error)) {
         unsigned take = take_in(entry.path().filename().string());
         if (take) next = std::max(next, take + 1);
     }
+    if (error) // hdslaveOS: the list may be short of some: a take that is there is never written over
+        for (; next < 65535; ++next) {
+            const auto path = fs::path(folder) / audio_take_name(next);
+            if (nothing_at(path) && nothing_at(path.string() + ".part")) break;
+        }
     return next;
 }
 
@@ -161,7 +167,7 @@ unsigned AudioTracks::prune(const std::string& folder, const std::vector<unsigne
     unsigned removed = 0;
     std::error_code error;
     std::vector<fs::path> going;
-    for (const auto& entry : fs::directory_iterator(folder, error)) {
+    for (const auto& entry : FolderEntries(folder, error)) {
         std::string name = entry.path().filename().string();
         const std::string overview = ".peaks"; // a take's overview goes with it
         if (name.size() > overview.size() && !name.compare(name.size() - overview.size(), overview.size(), overview))
@@ -169,6 +175,7 @@ unsigned AudioTracks::prune(const std::string& folder, const std::vector<unsigne
         unsigned take = audio_take_of(name);
         if (take && std::find(kept.begin(), kept.end(), take) == kept.end()) going.push_back(entry.path());
     }
+    if (error) return 0; // hdslaveOS: a folder that cannot be read to its end: nothing goes
     for (const auto& path : going) { std::error_code e; if (fs::remove(path, e)) ++removed; }
     return removed;
 }

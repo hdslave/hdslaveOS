@@ -8,6 +8,7 @@
 #include "melodee/engine/engine_info.h"
 #include "melodee/model/project_file.h"
 #include "melodee/shell/card_paths.h"
+#include "melodee/shell/folder_entries.h"
 #include "melodee/shell/track_colours.h"
 #include "melodee/shell/mpc_program.h"
 #include "melodee/shell/mpc_project.h"
@@ -111,7 +112,7 @@ fs::path file_in(const std::string& folder, const std::string& name) {
     if (folder.empty()) return {};
     const fs::path exact = fs::path(folder) / name;
     if (fs::is_regular_file(exact, error)) return exact;
-    for (const auto& item : fs::directory_iterator(folder, error))
+    for (const auto& item : FolderEntries(folder, error))
         if (lower(item.path().filename().string()) == lower(name) && item.is_regular_file(error)) return item.path();
     return {};
 }
@@ -131,7 +132,7 @@ void copy_factory_temp() {
         if (fs::copy_file(source, target, fs::copy_options::overwrite_existing, error)) fs::permissions(target, mode, error);
         error.clear();
     };
-    for (const auto& item : fs::directory_iterator(fs::path(from) / "Temp-Project_[ProjectData]", error))
+    for (const auto& item : FolderEntries(fs::path(from) / "Temp-Project_[ProjectData]", error))
         if (item.is_regular_file(error)) copy(item.path(), fs::path(temp_data) / item.path().filename());
     const std::string part = std::string(temp_file) + ".new";
     copy(fs::path(from) / "Temp-Project.xpj", part);
@@ -617,7 +618,7 @@ void ProjectStore::scan_sounds() {
     std::vector<UserSound> sounds;
     std::error_code error;
     if (!root.empty())
-        for (const auto& item : fs::directory_iterator(fs::path(root).parent_path() / "Sounds", error)) {
+        for (const auto& item : FolderEntries(fs::path(root).parent_path() / "Sounds", error)) {
             if (item.path().extension() != ".mlds") continue;
             UserSound s;
             unsigned version = 0;
@@ -851,7 +852,7 @@ bool is_hidden_folder(const fs::path& dir, const char* extension) {
 unsigned projects_in(const fs::path& dir, const char* extension) {
     unsigned count = 0;
     std::error_code error;
-    for (const auto& inner : fs::directory_iterator(dir, error))
+    for (const auto& inner : FolderEntries(dir, error))
         count += !dot_name(inner.path()) && (inner.path().extension() == extension || is_mpc_project(inner.path().string()));
     return count;
 }
@@ -861,7 +862,7 @@ constexpr const char* import_prefix = ".Import ";
 void clear_import_takes(const fs::path& root) {
     std::error_code error;
     std::vector<fs::path> going;
-    for (const auto& entry : fs::directory_iterator(root, error)) {
+    for (const auto& entry : FolderEntries(root, error)) {
         const auto name = entry.path().filename().string();
         if (!name.rfind(import_prefix, 0) && entry.is_directory(error)) going.push_back(entry.path());
     }
@@ -949,7 +950,7 @@ void copy_prints(const fs::path& from, const fs::path& to) {
         if (!fs::is_directory(source, error)) continue;
         auto target = project_folder_of(to, tail);
         std::filesystem::create_directories(target, error);
-        for (const auto& entry : fs::directory_iterator(source, error)) {
+        for (const auto& entry : FolderEntries(source, error)) {
             std::error_code e;
             if (!entry.is_regular_file(e) || entry.path().extension() == ".part") continue;
             fs::copy_file(entry.path(), target / entry.path().filename(), fs::copy_options::overwrite_existing, e);
@@ -1034,7 +1035,7 @@ std::string ProjectStore::stock_sample_name(const std::string& path) {
     std::error_code error;
     for (const std::string& dir : {std::string(temp_data), stock_open->source_data})
         if (!dir.empty())
-            for (const auto& item : fs::directory_iterator(dir, error))
+            for (const auto& item : FolderEntries(dir, error))
                 if (lower(item.path().extension().string()) == ".wav") taken.push_back(lower(item.path().stem().string()));
     for (const auto& [from, name] : stock_open->names) taken.push_back(lower(name));
     std::string name = mpc_sample_name(stem, [&](const std::string& n) { return std::find(taken.begin(), taken.end(), lower(n)) != taken.end(); });
@@ -1091,13 +1092,14 @@ void ProjectStore::prune_samples(const Request& r) {
     std::error_code error;
     if (!samples_folder_made(folder.string())) return; // a folder of that name made by hand: nothing taken out
     std::vector<fs::path> going;
-    for (const auto& entry : fs::directory_iterator(folder, error)) {
+    for (const auto& entry : FolderEntries(folder, error)) {
         std::error_code e;
         if (!entry.is_regular_file(e) || entry.path().extension() == ".part" || entry.path().filename() == samples_folder_mark) continue;
         bool kept = false;
         for (const auto& c : r.collect) kept |= fs::path(c.to) == entry.path();
         if (!kept) going.push_back(entry.path());
     }
+    if (error) return; // hdslaveOS: a folder that cannot be read to its end: nothing goes
     for (const auto& path : going) { std::error_code e; fs::remove(path, e); }
 }
 
@@ -1158,10 +1160,11 @@ bool ProjectStore::save_stock(const Request& r) {
     std::vector<fs::path> going;
     const auto* data_value = stock_open->document.root.find("data");
     if (data_value && data_value->find("samples") && data_value->find("samples")->is_array())
-        for (const auto& item : fs::directory_iterator(data, error)) {
+        for (const auto& item : FolderEntries(data, error)) {
             const std::string name = lower(item.path().filename().string());
             if (item.is_regular_file(error) && std::find(keep.begin(), keep.end(), name) == keep.end()) going.push_back(item.path());
         }
+    if (error) going.clear(); // hdslaveOS: a folder that cannot be read to its end: nothing goes
     for (const auto& path : going) fs::remove(path, error);
     error.clear();
     stock_open->map = std::move(map);
@@ -1447,11 +1450,11 @@ bool ProjectStore::write_temp(xpj::Document& document, const std::string& copy_a
     error.clear();
     const bool fresh = !stock_open || stock_open->path.empty();
     if (!copy_all_from.empty() || start_again) { // another project, or a new one: the folder starts again
-        for (const auto& item : fs::directory_iterator(temp_data, error)) fs::remove_all(item.path(), error);
+        for (const auto& item : FolderEntries(temp_data, error)) fs::remove_all(item.path(), error);
         error.clear();
     }
     if (!copy_all_from.empty()) // as the stock app's Load copies them: 0644
-        for (const auto& item : fs::directory_iterator(copy_all_from, error)) {
+        for (const auto& item : FolderEntries(copy_all_from, error)) {
             if (item.is_regular_file(error)) copy_sample(item.path(), fs::path(temp_data) / item.path().filename());
             error.clear();
         }
@@ -1544,7 +1547,7 @@ void ProjectStore::find_all(bool internal) {
     std::vector<ProjectFound> out;
     std::function<void(const fs::path&, const std::string&, unsigned)> walk = [&](const fs::path& at, const std::string& key, unsigned depth) {
         std::error_code error;
-        for (const auto& item : fs::directory_iterator(at, error)) {
+        for (const auto& item : FolderEntries(at, error)) {
             if (out.size() >= most) return;
             if (dot_name(item.path())) continue;
             const std::string path = item.path().string(), name = item.path().filename().string();
@@ -1608,7 +1611,7 @@ void ProjectStore::scan() {
             if (file_entry(entry)) entries.push_back(std::move(entry));
         }
     } else if (!dir.empty() && fs::is_directory(dir, error)) {
-        for (const auto& item : fs::directory_iterator(dir, error)) {
+        for (const auto& item : FolderEntries(dir, error)) {
             if (dot_name(item.path())) continue;
             ProjectEntry e;
             e.path = item.path().string();
@@ -1677,7 +1680,7 @@ void ProjectStore::scan() {
     std::vector<std::string> folders;
     if (!root.empty()) {
         std::function<void(const fs::path&, const std::string&, unsigned)> walk = [&](const fs::path& at, const std::string& rel, unsigned depth) {
-            for (const auto& item : fs::directory_iterator(at, error)) {
+            for (const auto& item : FolderEntries(at, error)) {
                 if (dot_name(item.path()) || !item.is_directory(error) || folders.size() >= 128 || is_hidden_folder(item.path(), extension)) continue;
                 auto name = rel.empty() ? item.path().filename().string() : rel + "/" + item.path().filename().string();
                 folders.push_back(name);

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // Plug-in zips left in Melodee/Plugins (src/melodee/plugin/plugin_files.h, unzip_plugins()): where each folder of a
 // release goes. tests/test_plugin_zips.py builds and runs it: plugin_zips <an empty folder>.
+#include "card_fault.h"
 #include "melodee/plugin/plugin_files.h"
 #include "melodee/plugin/plugin_folders.h"
 #include <juce_core/juce_core.h>
@@ -85,6 +86,16 @@ int main(int argc, char** argv) {
         other.join();
     }
     CHECK(fs::exists(plugins / "Late/plugin.json"));
+
+    // hdslaveOS: a folder of it that cannot be read to its end: the zip stays, and is taken out once it can.
+    write_zip(plugins / "part.zip", {"One/plugin.json", "Two/plugin.json"});
+    {
+        CardFault fault;
+        fault.folder = (plugins / ".unzipping-part").string();
+        CHECK(melodee::unzip_plugins(plugins.string()).empty() && fault.hits() && fs::exists(plugins / "part.zip"));
+    }
+    CHECK(melodee::unzip_plugins(plugins.string()) == Names {"part"} && !fs::exists(plugins / "part.zip"));
+    CHECK(fs::exists(plugins / "part/One/plugin.json") && fs::exists(plugins / "part/Two/plugin.json"));
 
     for (const auto& entry : fs::directory_iterator(plugins)) CHECK(entry.path().filename().string()[0] != '.');
     if (failed) return 1;

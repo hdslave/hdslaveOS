@@ -5,6 +5,7 @@
 #include "melodee/model/card_folders.h"
 #include "melodee/shell/app_profile.h"
 #include "melodee/shell/device_places.h"
+#include "melodee/shell/folder_entries.h"
 #include "melodee/model/project_file.h"
 #include "melodee/shell/notice.h"
 #include "melodee/shell/sf2_file.h"
@@ -1161,7 +1162,7 @@ bool take_mono = false; // the take in progress written as one channel (the serv
 std::string stock_take_path(const std::string& dir) {
     std::error_code error;
     std::vector<std::string> taken;
-    for (const auto& item : fs::directory_iterator(dir, error)) {
+    for (const auto& item : FolderEntries(dir, error)) {
         std::string name = item.path().filename().string();
         for (auto& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
         taken.push_back(name);
@@ -1171,6 +1172,7 @@ std::string stock_take_path(const std::string& dir) {
         std::snprintf(name, sizeof(name), "sample %03u.wav", n);
         if (std::find(taken.begin(), taken.end(), name) != taken.end()) continue;
         std::snprintf(name, sizeof(name), "Sample %03u.wav", n);
+        if (error && !nothing_at(dir + "/" + name)) continue; // hdslaveOS: the list was cut short
         return dir + "/" + name;
     }
     return {};

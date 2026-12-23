@@ -3,6 +3,7 @@
 #include "melodee/shell/midi_track_jobs.h"
 #include "melodee/model/card_folders.h"
 #include "melodee/engine/midi_engine.h"
+#include "melodee/shell/folder_entries.h"
 #include "melodee/shell/input_route.h"
 #include "melodee/shell/midi_ports.h"
 #include "melodee/shell/sample_library.h"
@@ -45,7 +46,7 @@ void list_sysex(Context& c) {
     for (const auto& folder : sysex_folders(c)) {
         std::error_code e;
         if (folder.empty() || !fs::is_directory(folder, e)) continue;
-        for (const auto& entry : fs::directory_iterator(folder, e)) {
+        for (const auto& entry : FolderEntries(folder, e)) {
             auto name = entry.path().filename().string();
             auto ext = entry.path().extension().string();
             std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
