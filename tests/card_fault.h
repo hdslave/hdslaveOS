@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // hdslaveOS: a card that fails, for the tests that include it: a folder that cannot be read to its end, bytes that do not
-// reach it, or only slowly. In one source of a program: it stands in for fsync(), syncfs(), read() and readdir().
+// reach it, or only slowly. In one source of a program: it stands in for fsync(), syncfs(), sync_file_range(), read() and
+// readdir().
 #pragma once
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <map>
 #include <mutex>
 #include <string>
 #include <sys/syscall.h>
 #include <unistd.h>
 
-// While one lives: how often the card was waited for, and what fails.
+// While one lives: how often the card was waited for, how many files it was given before that, and what fails.
 struct CardFault {
     CardFault() { now().store(this); }
     ~CardFault() { now().store(nullptr); }
@@ -25,11 +27,12 @@ struct CardFault {
     std::string counted;            // how often this file is read
     unsigned reads() const { return seen; }
     unsigned waits() const { return waited; }
+    unsigned given() const { return first; } // before the first wait
     unsigned hits() const { return failed; }
     static std::atomic<CardFault*>& now() { static std::atomic<CardFault*> fault {nullptr}; return fault; }
 
     int wait(long call, int fd) {
-        ++waited;
+        if (!waited++) first.store(begun);
         if (slow) ::usleep(slow * 1000);
         if (!lost) return int(::syscall(call, fd));
         errno = EIO;
@@ -44,6 +47,7 @@ struct CardFault {
         ++failed;
         return true;
     }
+    void begin() { ++begun; }
     bool dead(int fd) { // whether a read of it fails
         if (!counted.empty() && named(fd) == counted) ++seen;
         if (file.empty() || named(fd) != file) return false;
@@ -62,7 +66,7 @@ struct CardFault {
         ++read[dir];
     }
 private:
-    std::atomic<unsigned> waited {0}, failed {0}, seen {0};
+    std::atomic<unsigned> waited {0}, failed {0}, seen {0}, begun {0}, first {0};
     std::mutex lock;
     std::map<DIR*, unsigned> read;
 };
@@ -74,6 +78,10 @@ extern "C" int fsync(int fd) {
 extern "C" int syncfs(int fd) noexcept {
     auto* fault = CardFault::now().load();
     return fault ? fault->wait(SYS_syncfs, fd) : int(::syscall(SYS_syncfs, fd));
+}
+extern "C" int sync_file_range(int fd, off64_t from, off64_t bytes, unsigned flags) {
+    if (auto* fault = CardFault::now().load(); fault && !from && !bytes && flags == SYNC_FILE_RANGE_WRITE) fault->begin();
+    return int(::syscall(SYS_sync_file_range, fd, from, bytes, flags));
 }
 extern "C" ssize_t read(int fd, void* to, size_t bytes) {
     auto* fault = CardFault::now().load();

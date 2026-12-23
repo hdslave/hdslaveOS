@@ -957,6 +957,7 @@ PrintEngine::Written PrintEngine::print_one(const PrintJob& job, unsigned patter
         written = wav.add(interleaved.data(), n);
     }
     if (!wav.close() || !written) { fs::remove(part, e); r.error = "could not write " + r.record.file; return failed(); }
+    begin_write(part);
     w.part = part; // put in place with the job's others (settle())
     r.seconds = since(t0);
     r.times_real = rendering > 0 ? double(audio.rendered) / rate / rendering : 0;

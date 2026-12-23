@@ -1102,7 +1102,7 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         h.freeze();
         CHECK(h.plays() && listed().size() == clips);
         std::printf("waits for the card: %u\n", fault.waits());
-        CHECK(fault.waits() && fault.waits() <= 2);
+        CHECK(fault.waits() && fault.waits() <= 2 && fault.given() == clips); // each begun with as soon as it was made
         h.save();
         const auto names = listed();
         const auto records = h.c().prints.records;

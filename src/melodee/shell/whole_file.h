@@ -20,6 +20,16 @@ inline bool reach_card(const std::string& path) {
     return ok;
 }
 
+// hdslaveOS: has the card begin with a file's bytes, without waiting for them: a wait later finds less left to write.
+inline void begin_write(const std::string& path) {
+#if defined(__linux__)
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ::sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WRITE);
+    ::close(fd);
+#endif
+}
+
 // hdslaveOS: the same for many files with one wait: all that is written to the card `folder` lies on while this is open.
 // wait() says whether every byte of it got there; made before the files are, as it tells of what failed since.
 class CardWait {

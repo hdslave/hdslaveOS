@@ -1496,8 +1496,9 @@ and one without is, unless its name is another clip's first take as the project
 is read, which may be that clip's by now (`print_made_unsaid()`).
 A new print never overwrites a file: it is the next take
 (`Track 1 A1 2.wav`), and its record takes the last one's place once the
-freeze plays it. A job writes its prints as `.part` files, waits for the card
-once for all of them, gives them their names and waits once more; only then are they told of. What neither the
+freeze plays it. A job writes its prints as `.part` files, has the card
+begin with each as it is made, waits once for all of them, gives them their
+names and waits once more; only then are they told of. What neither the
 project's file on the card, nor the open project, nor an undo step names is
 removed from the folder after a save and on opening, `.part` files too: only
 files with the comment, and nothing where the folder or the project's file
