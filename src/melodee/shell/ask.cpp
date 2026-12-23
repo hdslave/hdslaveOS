@@ -195,9 +195,15 @@ std::string gone_text(Context& c, UiState::Ask kind, int target) {
     default: return {};
     }
 }
+// hdslaveOS: whether a question's yes leaves the open project (or Melodee).
+bool leaves_project(UiState::Ask kind) {
+    using A = UiState::Ask;
+    return kind == A::NewProject || kind == A::LoadProject || kind == A::LoadLoses || kind == A::RevertProject || kind == A::MissingSamples || kind == A::InstallUpdate;
+}
 } // namespace
 
 bool leave_saved(Context& c, const HeldLeave& leave) {
+    if (c.take_refuses()) return false; // hdslaveOS: a take is this project's until it is in its clip (shell/project_files.h, 3)
     if (c.held_leave.held()) { c.notice(ui::Icon::Ban, "Still saving"); return false; } // one way out at a time
     if (c.file_save_out()) { c.held_leave = leave; return false; } // SAVE or the background save first: decided once it has ended
     return leave_now(c, leave, false);
@@ -209,6 +215,7 @@ void leave_tick(Context& c) {
     if (c.ui.ask != UiState::Ask::None || c.ui.exit_open) return;       // another question, or the Exit sheet, first
     HeldLeave leave = std::move(held);
     held = {};
+    if (c.take_refuses()) return; // hdslaveOS: begun since
     if (leave_now(c, leave, true)) leave_go(c, leave);
 }
 
@@ -262,6 +269,7 @@ bool ask_button(Context& c, SurfaceButton button) {
         ui.ask = UiState::Ask::None;
         return true;
     }
+    if ((button == B::TopMiddle || button == B::TopRight) && leaves_project(ui.ask) && c.take_refuses()) return true; // hdslaveOS: asked still
     if (button == B::TopMiddle && ui.ask == UiState::Ask::FindMissing) { // hdslaveOS: FORGET, with no search
         ui.ask = UiState::Ask::None;
         if (c.moved) c.moved->forget(c);

@@ -141,6 +141,7 @@ void Context::load_kit(const Project& from, const std::string& name, bool effect
     int k = kit_track(from);
     if (k < 0) { notice(ui::Icon::Ban, "No kit \xc2\xb7 " + notice_name(name)); return; }
     if (ui.recording) { notice(ui::Icon::Ban, "Not in take"); return; }
+    if (take_refuses(int(ui.track))) return; // hdslaveOS: in the place of the audio track it is for
     if (kit_ask && track().engine == EngineKind::Sampler && kit_empty(track()) && filled_banks(from.tracks[unsigned(k)]) < 2) kit_ask = false; // one bank onto an empty kit: as WHOLE KIT
     if (kit_ask && track().engine == EngineKind::Sampler) { // the LOAD KIT sheet: its filled banks, the bank in view gets the first
         kit_ask = false;

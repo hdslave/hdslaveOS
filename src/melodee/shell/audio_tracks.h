@@ -88,7 +88,7 @@ public:
     static unsigned next_take(const std::string& folder, const std::string& also, unsigned at_least);
     // Files in `folder` no pattern of `kept` plays (takes undone, recorded over), removed; how many. prune_later():
     // the same on this thread (asked as a project opens: its history is empty, so no undo can want them back). hdslaveOS:
-    // the takes written here since it was asked stay too.
+    // the takes written here since it was asked stay too, and those made since the project's file was last saved.
     static unsigned prune(const std::string& folder, const std::vector<unsigned>& kept);
     void prune_later(std::string folder, std::vector<unsigned> kept);
 

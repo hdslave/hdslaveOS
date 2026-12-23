@@ -121,7 +121,9 @@ public:
     void list(const std::string& folder);   // relative to the root; "" is the root
     // save(), save_collected() and save_temp() give the save a number (from 1, in the order asked); take_save_ends()
     // says how each ended, written or refused (task 8F). One the queue has no room for ends at once, refused.
-    uint32_t save(const std::string& path, std::vector<uint8_t> bytes, std::vector<BroughtFile> files = {});
+    // hdslaveOS: `when`: the date the file gets, as its bytes were made then (shell/project_files.h surely_older()).
+    uint32_t save(const std::string& path, std::vector<uint8_t> bytes, std::vector<BroughtFile> files = {},
+                  std::filesystem::file_time_type when = std::filesystem::file_time_type::max());
     // A file of project bytes that is not the open project (Save Kit): written as save() writes, not the one to resume.
     void save_copy(const std::string& path, std::vector<uint8_t> bytes);
     // Issue 90: a save that copies the samples in `collect` into the project's own folder (shell/project_samples.h)
@@ -130,7 +132,8 @@ public:
     // another project is there (SAVE AS's REPLACE, issue 183): no sample of its own is taken for a copy. `files`: the takes
     // and prints that go along (hdslaveOS: shell/project_files.h), those of a Save As among them (freeze plans F2d, F3).
     uint32_t save_collected(const std::string& path, std::vector<uint8_t> bytes, std::vector<uint8_t> linked, std::vector<CollectedSample> collect,
-                            std::vector<std::pair<std::string, SampleChop>> chops, std::vector<BroughtFile> files = {}, bool replace = false);
+                            std::vector<std::pair<std::string, SampleChop>> chops, std::vector<BroughtFile> files = {}, bool replace = false,
+                            std::filesystem::file_time_type when = std::filesystem::file_time_type::max());
     // Its number (loads_asked() just after it): the LoadedProject it ends in carries it (LoadedProject::load). Loads
     // are served in turn, so one ended ends every one before it too.
     uint32_t load(const std::string& path);
@@ -148,6 +151,7 @@ public:
     // Any thread: how many loads have been asked for. The app reads the card's folders ahead before it serves each
     // (shell/card_warm.h), so a project's plug-ins and samples never meet folders that have gone from memory.
     unsigned loads_asked() const { return load_count.load(std::memory_order_acquire); }
+    bool loading(uint32_t ended) const { return load_sent > ended; } // hdslaveOS: MIDI thread: a load after `ended` (its number) is on its way
     void duplicate(const std::string& path, int pad = -1); // `pad`: the copy's in the Set Overview (-1 the first free)
     void star(const std::string& path);                             // issue 182: on STARRED, or off it
     void unlist(const std::string& list, const std::string& path);  // off STARRED or RECENT (`list`); the file stays
@@ -246,6 +250,7 @@ public:
         std::vector<std::string> folders; // every folder under the root, relative ("Live/Set 1"), by name
     };
     void view(View& out) const;
+    void say(const std::string& message) { publish_message(message); } // hdslaveOS: View::message from now on
     unsigned generation() const { return changes.load(std::memory_order_acquire); }
     unsigned saves() const { return saved.load(std::memory_order_acquire); }
 
@@ -266,6 +271,7 @@ private:
         std::vector<BroughtFile> files = {}; // Save: the takes and prints that go along
         std::vector<std::string> missing = {}; // Relink: the files looked for
         bool replace = false;    // Save: over another project (issue 183), whose samples are not this one's
+        std::filesystem::file_time_type when = std::filesystem::file_time_type::max(); // Save: its file's date (max(): as it is written)
         std::string makes = {};  // Save, Rename, Move: the project file it is about to make (taken())
         unsigned moves_seen = 0; // the moves take_moves() had handed over when it was asked
     };
@@ -277,11 +283,19 @@ private:
     unsigned place_samples(const Request& r, Copies& coming);
     // hdslaveOS: a save's takes and prints copied (shell/project_files.h, 4 and 5), and put in their places. What a project
     // needs and does not get is counted.
-    struct Left { unsigned samples = 0, takes = 0, prints = 0; };
+    struct Left {
+        unsigned samples = 0, takes = 0, prints = 0;
+        std::vector<std::pair<std::string, std::filesystem::path>> sources; // those takes, and where each stays
+        void stays(const BroughtFile& f, const std::vector<std::string>& in) {
+            ++(f.take ? takes : prints);
+            if (f.take) for (const auto& at : in) sources.emplace_back(f.name, at);
+        }
+    };
     void bring_files(Request& r, Copies& coming, uint32_t mark, Left& left) const;
     void place_files(Request& r, Copies& coming, const std::vector<std::string>& theirs, Left& left, std::vector<BroughtFile>& came) const; // `theirs`: the prints a replaced project named
     std::string brought_to;                      // service thread: the project the last save was to,
     std::unordered_set<std::string> brought;     // and what it and those before it there brought
+    bool copy_project(const std::filesystem::path& from, const std::filesystem::path& to);
     bool copy_of(const std::string& from, const std::string& copy);
     std::unordered_map<std::string, std::string> copies; // service thread: each copy known to be of its file (copy_of())
     void prune_samples(const Request& r);
@@ -360,6 +374,7 @@ private:
     std::vector<std::string> removed; // MIDI thread: the projects deleted since take_moves()
     std::atomic<unsigned> moves_out {0}; // renames and moves asked for and not done
     std::string import_kept;         // MIDI thread: keep_import_takes()
+    uint32_t load_sent = 0;          // MIDI thread: the last load the service thread was given
     std::vector<std::pair<unsigned, Moved>> moves_made; // service thread: every one, with its number (a rename is rare)
     unsigned move_count = 0;         // service thread
     std::vector<ProjectFound> found; // under `lock`: FIND's list until take_found()

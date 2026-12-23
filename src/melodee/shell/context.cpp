@@ -150,6 +150,8 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     // hdslaveOS: a name a project is just leaving, or taking: known once it has.
     if (path != project_path && store->moving()) { notice(ui::Icon::Ban, "Still moving"); return 0; }
     const bool changed = dirty; // refused, changed again only if it was (fix round 1)
+    // hdslaveOS: its file's date: a take not in these bytes, and not undone, is never older than it (shell/project_files.h).
+    const auto when = take_on_its_way() ? take_since : std::filesystem::file_time_type::clock::now();
     if (!file_save_out()) // what is surely on the card, as this save is asked for (task 8F): back to it if it is refused
         save_anchor = {project_path, project.name, import_unsaved, ui.overview_new, changed};
     else save_anchor.changed = save_anchor.changed || changed;
@@ -172,7 +174,7 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     write_jams(bytes, jams); // jam capture: the jams kept (a JAMS section)
     write_selected_track(bytes, ui.track, in_seq_mode(ui)); // issues 187, 201: it opens on this track and mode again
     uint32_t number = 0;
-    if (app_profile().stock_projects) number = store->save(path, bytes, std::move(bring));
+    if (app_profile().stock_projects) number = store->save(path, bytes, std::move(bring), when);
     else { // issue 90: the file names the project's own copies of its samples (shell/project_samples.h), made first
         auto plan = plan_collect(project, path, [this](unsigned slot) {
             for (const auto& f : pending_files) if (f.slot == int(slot)) return true; // still being written: the next save
@@ -193,7 +195,7 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
         name_copies(project, plan, true); // the open project plays on from the files it has
         write_jams(collected, jams);
         write_selected_track(collected, ui.track, in_seq_mode(ui));
-        number = store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), std::move(bring), replace);
+        number = store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), std::move(bring), replace, when);
     }
     if (new_pad >= 0) store->claim_pad(path, new_pad); // once the file is there (refused: claimed at the next first save)
     project_path = path;
@@ -237,6 +239,7 @@ unsigned Context::save_ends() {
             // hdslaveOS: not all of it is there: said, and still to save. The Project page says it of the last one alone.
             if (const auto& left = end.number == last_save ? end.left : end.all_left; !left.empty()) notice(ui::Icon::Warn, left);
             if (end.number != last_save) continue;
+            say_gone = !end.all_left.empty() ? SayGone::No : s.background ? SayGone::Page : SayGone::Notice; // those that are nowhere (audio_tick())
             save_refused = !end.left.empty();
             if (save_refused) {
                 dirty = true;
@@ -336,7 +339,8 @@ bool Context::autosave() {
         path = name.empty() || name == "Untitled" ? store->free_path("") : store->named_path(name);
     }
     if (path.empty()) return false;
-    save_project_to(path);
+    if (const uint32_t number = save_project_to(path))
+        for (auto& s : saves_out) if (s.number == number) s.background = true;
     return true;
 }
 
@@ -404,6 +408,8 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     audio_peaks.reset();  // and their takes' overviews read again (another folder's)
     audio_prune = std::filesystem::path(path).extension() == ".mldp" ? path : std::string(); // and its takes no pattern plays removed (nothing in its history can bring them back)
     ++audio_opening;      // hdslaveOS: a take on its way is the last project's
+    takes_gone.fill(0);
+    say_gone = SayGone::No;
     audio_staging_from.clear(); // an import's own are set by its loader
     if (store) store->keep_import_takes({}); // hdslaveOS
     jams = JamList {}; jam.bars.clear(); jam_running = false; jam_scene = -1; // jam capture: the loader gives its own
@@ -2004,7 +2010,7 @@ void Context::finish_name() {
     case NameTarget::ProjectFind: case NameTarget::Plugin: break; // above
     case NameTarget::ProjectRename:
         if (name_path.empty()) std::snprintf(project.name, sizeof(project.name), "%s", text.c_str());
-        else if (take_on_its_way()) notice(ui::Icon::Ban, "Still writing"); // hdslaveOS: a project's folder (shell/project_files.h)
+        else if (take_refuses()) {} // hdslaveOS: a project's folder (shell/project_files.h)
         else if (store) {
             store->rename(name_path, text); // the open project takes the name once its file has it (file_moved)
             store->list(project_folder);

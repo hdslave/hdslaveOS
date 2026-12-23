@@ -720,7 +720,13 @@ public:
     uint32_t audio_places_seen = 0, audio_look = 0, audio_opening = 0;
     AudioTakeJob take_job(unsigned track, unsigned tempo);
     bool landed(const AudioTakeDone& take);
-    bool take_on_its_way() const; // recorded, or a loop's, and not in its clip yet: no project is renamed or moved then
+    // Recorded, or a loop's, and not in its clip yet (`track`: on that one): no project is renamed or moved then, nor this one
+    // left. take_refuses(): said too. Since when: `take_since`.
+    bool take_on_its_way(int track = -1) const;
+    bool take_refuses(int track = -1);
+    std::filesystem::file_time_type take_since {};
+    std::array<int, track_count> takes_gone {}; // each track's clips whose take could not be read, -1 while they are looked at
+    enum class SayGone : uint8_t { No, Page, Notice } say_gone = SayGone::No; // once they are: a save has ended, and it lacks them
     void files_opened(const std::string& project); // of a project just opened: in its own folders
     std::vector<BroughtFile> files_to_bring(const std::string& path) const; // for a save there
     std::vector<BroughtFile> prints_to_fetch(unsigned track) const; // for a print job of it: those a save left behind
@@ -1007,6 +1013,7 @@ public:
         bool changed = false;               // the project had changes as it was asked for (`dirty`)
         std::vector<std::string> prints;    // hdslaveOS: the print files it names (prints_saved once it is written)
         bool replace = false;               // hdslaveOS: over another project
+        bool background = false;            // hdslaveOS: nobody asked for it: a take missing is not said again
     };
     struct SaveAnchor {
         std::string path, name;

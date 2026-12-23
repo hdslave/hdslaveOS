@@ -172,7 +172,14 @@ of this project's takes but was not its own: it was left in a folder of that
 name, or belonged to a project you saved over.
 
 When a project opens, take files that no clip plays any more (takes you
-undid or recorded over) are deleted.
+undid or recorded over) are deleted, if you saved the project after they were
+made. Others stay until you save it and open it again. So do all of them if
+the clock was set back.
+
+Until a take is in its clip, the project cannot be left: **LOAD**, **NEW** and
+the other ways out say **Still writing**. While another project loads,
+recording says **Still loading**. A project that lacks takes says how many as
+it opens (**1 take missing**) and with each save.
 
 When you [export to MPC 3](song.md#export), each audio track becomes an MPC 3
 Audio track, and each clip's take an audio region in its scene.

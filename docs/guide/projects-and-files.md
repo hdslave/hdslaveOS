@@ -18,6 +18,9 @@ Press **SHIFT** + **Pad 16**.
   plays them from the old project, which keeps all of its own and cannot be
   deleted meanwhile (**In use**). Over another project (**REPLACE**) nothing
   is saved if one cannot be copied, and that project stays as it was.
+  If the power goes while a project is saved, or copied with **DUPLICATE**,
+  you have the project as it was before or as it was saved, never half of it.
+  What a new name had so far goes when you next open the project list.
 - **B2** (**OPEN**): the list of projects.
 - **B3** (**NEW**): start a new project (asks first). The question says
   whether the open project is saved first or its changes are lost.
@@ -69,6 +72,9 @@ own the first time: **Project 1**, **Project 2** and so on.
 - **NEW** and **LOAD** of another project save the open project first
   (**SAVES FIRST**). A project not saved yet says **CHANGES LOST**, and
   **LOAD** asks first.
+- While a take is recorded or written, the project stays open: **LOAD**,
+  **NEW**, **REVERT**, the Set Overview, a lesson, **POWER OFF** and **MPC
+  APP** say **Still writing**. Stop the recording first.
 - Undo and redo are not saved with the project.
 - To keep an earlier state, press **SHIFT** + **B1** (**SAVE AS**) before
   you go on.

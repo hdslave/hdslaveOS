@@ -53,8 +53,9 @@ private:
 // Written beside, then put in place: a pulled card or a power cut never leaves half a file. It keeps the permissions
 // of the file it replaces (the stock app's are 0644; the app's own umask would make 0600), a new one gets 0644.
 // `through`: on the card before this returns, so a reboot right after finds the old file or the new one, never an
-// empty one (reach_card()).
-inline bool write_whole(const std::string& path, const void* data, size_t size, bool through = false) {
+// empty one (reach_card()). hdslaveOS: `when`: the date it gets, where that is not now.
+inline bool write_whole(const std::string& path, const void* data, size_t size, bool through = false,
+                        std::filesystem::file_time_type when = std::filesystem::file_time_type::max()) {
     namespace fs = std::filesystem;
     std::error_code error;
     const auto temporary = path + ".new";
@@ -68,6 +69,7 @@ inline bool write_whole(const std::string& path, const void* data, size_t size, 
         if (!file) { fs::remove(temporary, error); return false; }
     }
     fs::permissions(temporary, mode, error);
+    if (when != fs::file_time_type::max()) fs::last_write_time(temporary, when, error);
     error.clear();
     if (through && !reach_card(temporary)) { fs::remove(temporary, error); return false; }
     fs::rename(temporary, path, error);

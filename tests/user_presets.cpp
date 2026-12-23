@@ -7,6 +7,7 @@
 #include "melodee/plugin/plugin_files.h" // clap_id_hash: the fixture's effect by name, for the fx modes
 #include "melodee/plugin/plugin_support.h" // plugin_support_folder: relative-stage
 #include "melodee/plugin/preset_rows.h"
+#include "melodee/shell/ask.h" // leave_saved: prints-leaving
 #include "melodee/shell/audio_tracks.h"
 #include "melodee/shell/mpc3_export.h" // export_mpc3_project: prints-stock opens one
 #include "melodee/shell/packs.h" // picker-art
@@ -16,11 +17,13 @@
 #include "melodee/shell/stage_map.h"
 #include "melodee/shell/print_engine.h"
 #include "melodee/shell/project_store.h"
+#include "melodee/shell/set_overview.h" // prints-leaving opens a project from it
 #include "melodee/shell/screen_view.h" // plugin_screen_place: shared-frozen checks where a frozen track's PANEL shows its screen
 #include "melodee/shell/track_copy.h"
 #include "print_files.h" // the prints- modes: print files as builds write them, and a card that fails
 #include "print_model.h"
 #include "audio_model.h"
+#include "cut_off.h"
 #include "runtime/controller.h"
 #include <chrono>
 #include <cmath>
@@ -626,6 +629,48 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         return print_of(h);
     };
     auto write_file = [](const fs::path& path, const std::string& bytes) { std::ofstream(path, std::ios::binary) << bytes; };
+    auto wav = [&](float level, unsigned frames) { // a take of that level
+        SampleData d;
+        adopt(d, std::vector<float>(frames, level), std::vector<float>(frames, level), 44100);
+        CHECK(write_wav(top + "/take.wav", d).empty());
+        return bytes_of(top + "/take.wav");
+    };
+    auto with_takes = [&](unsigned frames) { // the song, frozen, with four takes on track 5
+        clips = 2;
+        song(true);
+        House h(hw, card);
+        h.open(file);
+        h.freeze();
+        fs::create_directories(projects + "/K Audio");
+        for (unsigned take = 1; take <= 4; ++take) write_file(projects + "/K Audio/" + audio_take_name(take), wav(0.1f * float(take), frames));
+        load_sound(h.c().project.tracks[4], EngineKind::Audio, 0);
+        for (unsigned n = 0; n < 4; ++n) {
+            auto& r = h.c().patterns.at[4][n].audio;
+            r.take = uint16_t(n + 1);
+            r.frames = r.take_frames = frames;
+            r.tempo = 1200;
+        }
+        h.save();
+    };
+    auto begin_take = [&](House& h, unsigned clip) { // recording onto track 5, until end_take()
+        auto& c = h.c();
+        c.ui.track = 4;
+        c.project.tracks[4].pattern = uint8_t(clip);
+        h.host->send({Command::Type::Pattern, 4, 0, 0, int16_t(clip)});
+        h.pass();
+        CHECK(c.record_audio(4));
+        h.tone = 0.5;
+        h.host->send({Command::Type::Play});
+        h.until("a take", [&] { return h.host->audio_take().running(); });
+        for (int n = 0; n < 40; ++n) h.pass();
+    };
+    auto end_take = [&](House& h) {
+        h.c().end_audio(true);
+        h.until("the take written", [&] { return !h.c().take_on_its_way(); });
+        h.tone = 0;
+        h.host->send({Command::Type::Stop});
+        for (int n = 0; n < 4; ++n) h.pass();
+    };
     auto away = [&](bool gone) { // every copy of the sample from the card, or back
         const fs::path keep = fs::path(top) / "keep", copy = projects + "/K Samples";
         for (const auto& [at, name] : {std::pair<fs::path, const char*> {card + "/Samples", "a"}, {copy, "b"}, {projects + "/L Samples", "c"}}) {
@@ -1144,7 +1189,10 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         // So with a project's takes, which cannot be made again: a new one goes over none, and none goes.
         const fs::path takes = projects + "/K Audio";
         fs::create_directories(takes);
-        for (unsigned take : {1u, 2u, 3u}) write_file(takes / audio_take_name(take), "a take");
+        for (unsigned take : {1u, 2u, 3u}) {
+            write_file(takes / audio_take_name(take), "a take");
+            fs::last_write_time(takes / audio_take_name(take), fs::last_write_time(file) - std::chrono::hours(1)); // the project was saved since
+        }
         write_file(takes / (audio_take_name(4) + ".part"), "one being written");
         {
             CardFault fault;
@@ -1506,6 +1554,343 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             save_as(h, "Imported");
             CHECK(!h.c().project_path.empty() && bytes_of(projects + "/Imported Audio/" + audio_take_name(take)) == held);
         }
+    } else if (part == "cut") { // a save or a copy cut off at any step: each project opens with whole files, its own
+        const fs::path takes = projects + "/K Audio", there = projects + "/L Audio", cuts = projects + "/Cuts";
+        constexpr unsigned frames = 1500;
+        with_takes(frames);
+        auto theirs = [&] { for (unsigned take = 1; take <= 4; ++take) write_file(there / audio_take_name(take), wav(0.9f - 0.1f * float(take), frames)); };
+        auto save_as = [&](House& h, bool replace) {
+            h.c().save_project_to(projects + "/L.mldp", replace);
+            h.until("saved", [&] { return !h.c().file_save_out(); });
+        };
+        auto look = [](CutOff::Files files) { // but for the takes' overviews, made anew where one is missing
+            for (auto at = files.begin(); at != files.end();) at = at->first.find(".peaks") != std::string::npos ? files.erase(at) : std::next(at);
+            return files;
+        };
+        ProjectStore store;
+        auto served = [&](const char* what, const std::function<bool()>& done) {
+            for (const auto end = std::chrono::steady_clock::now() + patience; !done(); store.service(hw))
+                if (std::chrono::steady_clock::now() > end) throw std::runtime_error(std::string("not within the time: ") + what);
+        };
+        served("the store", [&] { ProjectStore::View v; store.view(v); return v.settings_read; });
+        // `ready` goes before `save`, which is cut off. `same`: the project's file is the same after it as before.
+        auto run = [&](const std::string& what, const std::string& name, bool same, const std::function<void(House&)>& ready, const std::function<void(House&)>& save) {
+            CutOff cut;
+            cut.projects = projects;
+            cut.into = cuts;
+            cut.name = name;
+            CutOff::Files before, after;
+            {
+                House h(hw, card);
+                h.open(file);
+                if (ready) ready(h);
+                before = look(CutOff::files(projects, name));
+                CardFault fault;
+                CardFault::card() = int(::syscall(SYS_gettid));
+                fault.each = [&] { cut.look(fault); };
+                save(h);
+                fault.each = nullptr;
+            }
+            after = look(CutOff::files(projects, name));
+            const std::string its = name + ".mldp";
+            const auto wrong = [&](const fs::path& at, const std::string& why) {
+                std::string text = what + ", cut off at " + at.filename().string() + " of " + std::to_string(cut.cards.size()) + ": " + why;
+                for (const auto& [f, holds] : look(CutOff::files(at, name))) text += "\n  " + f + " " + std::to_string(holds.size());
+                throw std::runtime_error(text + "\n" + why);
+            };
+            CHECK(cut.cards.size() > 8 && after.count(its) && (before.count(its) && before.at(its) == after.at(its)) == same);
+            for (unsigned take = 1; take <= 4; ++take) CHECK(after.at(name + " Audio/" + audio_take_name(take)) == bytes_of(takes / audio_take_name(take)));
+            for (const auto& at : cut.cards) {
+                if (!fs::exists(at / its)) { // it was never there: neither is anything of it, and its name is free
+                    if (before.count(its)) wrong(at, "the project is gone");
+                    if (CutOff::files(at, name).empty()) continue; // a folder just made, if anything
+                    const std::string folder = "Cuts/" + at.filename().string();
+                    store.list(folder);
+                    ProjectStore::View v;
+                    served("a folder listed", [&] { store.view(v); return v.folder == folder; });
+                    if (project_there(at / its) || !v.entries.empty()) wrong(at, "its name is not free");
+                    continue;
+                }
+                const auto file_now = CutOff::holds(at / its);
+                const bool old = before.count(its) && file_now == before.at(its), done = file_now == after.at(its);
+                if (!old && !done) wrong(at, "its file is neither");
+                store.load((at / its).string());
+                std::unique_ptr<LoadedProject> loaded;
+                served("a project read", [&] { loaded = store.take_loaded(); return loaded && loaded->path == (at / its).string(); });
+                if (!loaded->error.empty()) wrong(at, loaded->error);
+                const auto now = look(CutOff::files(at, name));
+                for (const auto* all : {&before, &after}) {
+                    if (all == &before ? !old : !done) continue;
+                    for (const auto& [f, holds] : *all) { // where the file is the same, some may still be as they were
+                        const auto is = now.find(f), was = std::as_const(before).find(f), will = std::as_const(after).find(f);
+                        const bool fits = is != now.end() && (is->second == holds || (old && done && ((was != before.end() && is->second == was->second) || (will != after.end() && is->second == will->second))));
+                        if (!fits && !(old && done && is == now.end() && was == before.end())) wrong(at, f + (is == now.end() ? " is gone" : " is not whole, or another's"));
+                    }
+                }
+                for (const auto& [f, holds] : now) {
+                    if (before.count(f) || after.count(f) || f == its + ".new") continue;
+                    bool aside = false; // only what the new one's took the place of
+                    if (f.find("/Replaced ") != std::string::npos) for (const auto& [name_then, was] : before) aside |= was == holds && !(after.count(name_then) && after.at(name_then) == was);
+                    if (!aside) wrong(at, f + " is left there");
+                }
+            }
+            std::printf("%s: %zu cards\n", what.c_str(), cut.cards.size());
+            fs::remove_all(cuts);
+        };
+        run("a new name", "L", false, nullptr, [&](House& h) { save_as(h, false); });
+        run("over its earlier copy", "L", true, nullptr, [&](House& h) { save_as(h, true); });
+        run("over takes of the same names", "L", true, [&](House&) { theirs(); }, [&](House& h) { save_as(h, true); });
+        run("over another project", "L", false, [&](House& h) { h.swing(12); save_as(h, true); h.open(file); theirs(); }, [&](House& h) { save_as(h, true); });
+        run("again, once a take was not copied", "L", true, [&](House& h) {
+            for (const auto& e : fs::directory_iterator(projects)) if (!e.path().filename().string().compare(0, 1, "L")) fs::remove_all(e.path());
+            CardFault fault;
+            fault.file = (takes / audio_take_name(2)).string();
+            save_as(h, false);
+            CHECK(fault.hits() && !fs::exists(there / audio_take_name(2)));
+        }, [&](House& h) { h.save(); });
+        run("a copy of it", "K copy", false, nullptr, [&](House& h) {
+            h.store->duplicate(file);
+            h.until("copied", [&] { return fs::exists(projects + "/K copy.mldp"); });
+            for (int n = 0; n < 5; ++n) h.pass();
+        });
+    } else if (part == "dates") { // a take its project does not name goes as that opens, if it was saved since: else it stays
+        with_takes(11025);
+        const fs::path takes = projects + "/K Audio";
+        const std::string other = projects + "/L.mldp";
+        std::string wrong;
+        const auto check = [&](bool so, const std::string& what) { if (!so) wrong += "\n  " + what; };
+        const auto lies = [&](unsigned take) { return fs::exists(takes / audio_take_name(take)); };
+        const auto opened = [&] { // K opened, and what goes then gone: one from before its last save does
+            write_file(takes / audio_take_name(99), "a take");
+            fs::last_write_time(takes / audio_take_name(99), fs::last_write_time(file) - std::chrono::hours(1));
+            House h(hw, card);
+            h.open(file);
+            h.until("an old take gone", [&] { return !lies(99); });
+            for (int n = 0; n < 20; ++n) h.pass();
+            for (unsigned take = 1; take <= 4; ++take) CHECK(lies(take));
+        };
+        const auto said = [](House& h) { ProjectStore::View v; h.store->view(v); return v.message; };
+        const auto save_short = [&](House& h, unsigned take, const std::string& to) { // saved there without that take
+            CardFault fault;
+            fault.file = (takes / audio_take_name(take)).string();
+            h.c().save_project_to(to, fs::exists(to));
+            h.until("saved", [&] { return !h.c().file_save_out(); });
+            CHECK(fault.hits() && said(h) == "1 take not copied");
+        };
+        const auto takes_of = [&](House& h, unsigned clip) { return unsigned(h.c().patterns.at[4][clip].audio.take); };
+        { // recorded, and saved as another project that did not get it
+            House h(hw, card);
+            h.open(file);
+            begin_take(h, 5);
+            end_take(h);
+            CHECK(takes_of(h, 5) == 5 && lies(5));
+            save_short(h, 5, other);
+        }
+        opened();
+        check(lies(5), "a take another project could not copy is gone");
+        { // that one says so as it opens, and with each save
+            House h(hw, card);
+            h.store->load(other);
+            std::set<std::string> told;
+            h.until("opened", [&] { told.insert(h.notice()); return h.c().project_path == other && told.count("1 take missing"); });
+            h.rest();
+            h.shell->ui().notice[0] = 0;
+            h.save();
+            check(h.notice() == "1 take missing" && said(h) == "1 take missing", "a save does not say what is missing: '" + h.notice() + "', '" + said(h) + "'");
+            h.shell->ui().notice[0] = 0;
+            h.swing(3);
+            CHECK(h.c().autosave());
+            h.until("saved", [&] { return !h.c().file_save_out(); });
+            h.rest();
+            check(h.notice().empty() && said(h) == "1 take missing", "a background save says '" + h.notice() + "', '" + said(h) + "'");
+        }
+        { // K saved without it: the next opening removes it
+            House h(hw, card);
+            h.open(file);
+            h.swing(4);
+            h.save();
+        }
+        opened();
+        check(!lies(5), "a take nothing names stays for good");
+        { // recorded and undone as K is saved, then done again and not copied
+            House h(hw, card);
+            h.open(file);
+            begin_take(h, 6);
+            end_take(h);
+            const unsigned take = takes_of(h, 6);
+            CHECK(take && lies(take));
+            h.c().undo();
+            CHECK(!takes_of(h, 6));
+            h.save();
+            h.c().redo();
+            CHECK(takes_of(h, 6) == take);
+            save_short(h, take, projects + "/M.mldp");
+            h.c().project_path.clear();
+            h.c().dirty = false;
+            write_file(takes / "of M", std::to_string(take));
+        }
+        opened();
+        check(lies(unsigned(std::stoul(bytes_of(takes / "of M")))), "a take undone, saved without and done again is gone");
+        for (const bool named : {false, true}) { // K saved as a take was on its way (its file `named` already, or not): without it, and written after it
+            for (unsigned take = 5; take < 20; ++take) fs::remove(takes / audio_take_name(take));
+            {
+                House h(hw, card);
+                h.open(file);
+                begin_take(h, 7);
+                if (named) {
+                    h.c().end_audio(true);
+                    for (const auto end = std::chrono::steady_clock::now() + patience; !lies(5); std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
+                        CHECK(std::chrono::steady_clock::now() < end);
+                        h.host->render(h.audio.data(), EngineHost::block, 0.7f, h.input.data());
+                    }
+                    CHECK(!takes_of(h, 7));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                h.serving = true; // the card's thread is at something else
+                h.c().save_project();
+                CHECK(h.c().file_save_out());
+                end_take(h);
+                h.serving = false;
+                CHECK(takes_of(h, 7) == 5 && lies(5));
+                h.until("saved", [&] { return !h.c().file_save_out(); });
+            }
+            opened();
+            check(lies(5), named ? "a take named as its project was saved is gone" : "a take that came as its project was saved is gone");
+        }
+        // Dates that say nothing: it stays.
+        const auto saved = fs::last_write_time(file), now = fs::file_time_type::clock::now();
+        const auto dated = [&](unsigned take, fs::file_time_type when) { write_file(takes / audio_take_name(take), "a take"); fs::last_write_time(takes / audio_take_name(take), when); };
+        for (unsigned take = 5; take < 20; ++take) fs::remove(takes / audio_take_name(take));
+        dated(5, saved - std::chrono::hours(24));
+        dated(6, now - std::chrono::hours(24 * 365 * 40)); // a clock never set
+        dated(7, saved);
+        dated(8, saved + std::chrono::seconds(1));
+        AudioTracks::prune(takes.string(), {1, 2, 3, 4});
+        check(!lies(5), "an old take nothing names stays");
+        check(lies(6), "a take from a clock never set is gone");
+        check(lies(7) && lies(8), "a take as new as the project's file is gone");
+        for (unsigned take = 6; take < 9; ++take) dated(take, now);
+        fs::last_write_time(file, now + std::chrono::hours(24)); // the clock was set back since
+        AudioTracks::prune(takes.string(), {1, 2, 3, 4});
+        check(lies(6) && lies(7) && lies(8), "a take goes by a date still to come");
+        fs::remove(file);
+        AudioTracks::prune(takes.string(), {1, 2, 3, 4});
+        check(lies(6) && lies(7) && lies(8), "a take goes with no project's date");
+        if (!wrong.empty()) throw std::runtime_error("dates:" + wrong);
+    } else if (part == "leaving") { // while a take is on its way its project is not left, nor does another come in
+        with_takes(11025);
+        const std::string other = projects + "/L.mldp";
+        fs::copy_file(file, other);
+        std::string wrong;
+        const auto press = [](House& h, SurfaceButton b) {
+            for (const bool down : {true, false}) {
+                SurfaceEvent e;
+                e.input.kind = SurfaceInput::Kind::Button;
+                e.input.index = uint8_t(b);
+                e.input.pressed = down;
+                h.shell->surface(e, h.now += 5);
+                h.pass();
+            }
+        };
+        const auto listed_there = [&](House& h) { h.until("listed", [&] { ProjectStore::View v; h.store->view(v); return v.entries.size() >= 2; }); };
+        // `leaves` as a take is recorded: said, nothing opens, and the take lands where it began.
+        const auto one = [&](const std::string& what, const std::function<void(House&)>& leaves, const std::function<void(House&)>& before = {}) {
+            for (const auto& e : fs::directory_iterator(projects + "/K Audio")) if (audio_take_of(e.path().filename().string()) > 4) fs::remove(e.path());
+            House h(hw, card);
+            h.open(file);
+            if (before) before(h);
+            begin_take(h, 5);
+            std::set<std::string> told;
+            h.shell->ui().notice[0] = 0;
+            const auto look = [&] { h.pass(); told.insert(h.notice()); };
+            leaves(h);
+            for (int n = 0; n < 60; ++n) look();
+            std::string why;
+            if (!told.count("Still writing")) why += ", not a word";
+            if (h.c().project_path != file || h.shell->ui().loading) why += ", left";
+            if (h.shell->leaving() || h.shell->powering_off() || h.shell->ui().exit_open) why += ", Melodee left";
+            if (h.c().project.tracks[4].engine != EngineKind::Audio) why += ", its track gone";
+            if (!h.c().take_on_its_way()) why += ", the take ended";
+            if (why.empty()) {
+                end_take(h);
+                const unsigned take = h.c().patterns.at[4][5].audio.take;
+                if (take != 5 || !fs::exists(projects + "/K Audio/" + audio_take_name(take))) why += ", the take is not in its clip";
+            }
+            if (!why.empty()) wrong += "\n  " + what + ": " + why.substr(2);
+        };
+        const auto by = [&](UiState::Ask kind, HeldLeave::Asks asks) {
+            HeldLeave leave;
+            leave.kind = kind;
+            leave.asks = asks;
+            leave.path = other;
+            leave.name = "L";
+            return leave;
+        };
+        one("LOAD", [&](House& h) {
+            h.c().project_list_opened = true;
+            h.c().project_folder.clear();
+            h.c().open(PageId::Project);
+            h.c().ui.project_list = true;
+            h.store->list("");
+            listed_there(h);
+            h.c().project_row_path = other;
+            h.until("its row", [&] { project_listed(h.c()); return h.c().project_row_path.empty(); });
+            press(h, SurfaceButton::WheelPush); // its sheet
+            CHECK(h.shell->ui().sheet_open);
+            press(h, SurfaceButton::WheelPush); // LOAD
+        });
+        one("NEW", [&](House& h) { h.c().open(PageId::Project); h.c().ui.project_list = false; press(h, SurfaceButton::TopRight); if (h.shell->ui().ask != UiState::Ask::None) press(h, SurfaceButton::TopRight); });
+        one("the Set Overview", [&](House& h) {
+            h.c().project_folder.clear();
+            overview_open(h.c());
+            int pad = -1;
+            h.until("its pads", [&] { ProjectStore::View v; h.store->view(v); for (const auto& e : v.entries) if (e.path == other) pad = e.pad; return pad >= 0; });
+            overview_pick(h.c(), unsigned(pad));
+            overview_enter(h.c());
+        });
+        one("REVERT", [&](House& h) { h.c().dirty = true; leave_saved(h.c(), by(UiState::Ask::RevertProject, HeldLeave::Asks::Always)); if (h.shell->ui().ask != UiState::Ask::None) press(h, SurfaceButton::TopRight); });
+        for (const auto kind : {UiState::Ask::NewProject, UiState::Ask::LoadProject, UiState::Ask::LoadLoses, UiState::Ask::RevertProject})
+            one("a question open already, " + std::to_string(int(kind)), [&](House& h) {
+                h.c().load_asked = other;
+                ask(h.c(), kind, 3);
+                press(h, SurfaceButton::TopRight);
+                if (h.shell->ui().ask != kind) wrong += "\n  the question is closed";
+                press(h, SurfaceButton::TopLeft);
+                CHECK(h.shell->ui().ask == UiState::Ask::None);
+            });
+        one("one held for a save", [&](House& h) { h.serving = false; }, [&](House& h) {
+            h.serving = true; // the card's thread is at something else
+            h.swing(5);
+            h.c().save_project();
+            CHECK(!leave_saved(h.c(), by(UiState::Ask::LoadLoses, HeldLeave::Asks::IfLost)) && h.c().held_leave.held());
+        });
+        one("a kit in its track's place", [&](House& h) { h.c().load_kit_file(file, "K"); h.until("the kit", [&] { return h.c().kit_from.empty(); }); });
+        for (const auto button : {SurfaceButton::TopMiddle, SurfaceButton::TopRight})
+            one(button == SurfaceButton::TopRight ? "MPC APP" : "POWER OFF", [&](House& h) {
+                h.shell->power_pressed();
+                h.until("the Exit sheet", [&] { return h.shell->ui().exit_open; });
+                press(h, button);
+            });
+        { // the other way round: a project on its way in
+            House h(hw, card);
+            h.open(file);
+            h.serving = true;
+            h.store->load(other);
+            h.c().ui.track = 4;
+            if (h.c().record_audio(4) || h.notice() != "Still loading") wrong += "\n  recording as a project comes in: '" + h.notice() + "'";
+            h.c().end_audio(true);
+            h.serving = false;
+            h.until("opened", [&] { return h.c().project_path == other && !h.shell->ui().loading; });
+            h.rest();
+            begin_take(h, 5); // and then it records
+            load_sound(h.c().project.tracks[4], EngineKind::Sampler, 0); // its track made another's: said
+            std::set<std::string> told;
+            h.c().end_audio(true);
+            h.until("the take written", [&] { told.insert(h.notice()); return !h.c().take_on_its_way(); });
+            for (int n = 0; n < 5; ++n) { h.pass(); told.insert(h.notice()); }
+            if (!told.count("Take not kept")) wrong += "\n  a take with no place to go: not a word";
+        }
+        if (!wrong.empty()) throw std::runtime_error("leaving:" + wrong);
     } else if (part == "pads") { // the Set Overview's pads: a list or a file not read to its end loses none
         for (const char* name : {"A", "B", "C", "D"}) { song(true); fs::rename(file, projects + "/" + name + ".mldp"); }
         song(true);

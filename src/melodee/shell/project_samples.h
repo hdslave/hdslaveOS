@@ -37,6 +37,14 @@ inline bool samples_folder_made(const std::string& folder) {
 // the project goes.
 constexpr std::array<const char*, 4> project_tails {" Loops", " Prints", " Audio", " Samples"};
 inline std::filesystem::path project_folder_of(const std::filesystem::path& project, const char* tail) { return project.parent_path() / (project.stem().string() + tail); }
+// hdslaveOS: the project a folder of such a name is of, its file there or not; "" for any other name.
+inline std::filesystem::path project_of_folder(const std::filesystem::path& folder) {
+    const std::string name = folder.filename().string();
+    for (const std::string tail : project_tails)
+        if (name.size() > tail.size() && !name.compare(name.size() - tail.size(), tail.size(), tail))
+            return folder.parent_path() / (name.substr(0, name.size() - tail.size()) + ".mldp");
+    return {};
+}
 // A project's name is in use where its file is, or one of its folders without it: another project's files, or a folder
 // made by hand, which nothing new of that name may write into.
 inline bool project_there(const std::filesystem::path& project) {

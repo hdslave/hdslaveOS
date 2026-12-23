@@ -4,6 +4,8 @@
 #include "melodee/engine/engine_host.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/shell/folder_entries.h"
+#include "melodee/shell/project_files.h"
+#include "melodee/shell/project_samples.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -181,13 +183,17 @@ unsigned AudioTracks::prune(const std::string& folder, const std::vector<unsigne
     unsigned removed = 0;
     std::error_code error;
     std::vector<fs::path> going;
+    const auto project = project_of_folder(folder);
     for (const auto& entry : FolderEntries(folder, error)) {
         std::string name = entry.path().filename().string();
         const std::string overview = ".peaks"; // a take's overview goes with it
         if (name.size() > overview.size() && !name.compare(name.size() - overview.size(), overview.size(), overview))
             name = name.substr(0, name.size() - overview.size()) + ".wav";
         unsigned take = audio_take_of(name);
-        if (take && std::find(kept.begin(), kept.end(), take) == kept.end()) going.push_back(entry.path());
+        if (!take || std::find(kept.begin(), kept.end(), take) != kept.end()) continue;
+        // hdslaveOS: one not surely from before the project was last saved stays (shell/project_files.h, 1), an overview with it.
+        const auto file = fs::path(folder) / audio_take_name(take);
+        if (nothing_at(file) || surely_older(file, project)) going.push_back(entry.path());
     }
     if (error) return 0; // hdslaveOS: a folder that cannot be read to its end: nothing goes
     for (const auto& path : going) { std::error_code e; if (fs::remove(path, e)) ++removed; }
@@ -346,6 +352,7 @@ void AudioTracks::drain() {
     if (done.error.empty()) {
         { std::lock_guard<std::mutex> held(lock); written.push_back(take_job.take); }
         fs::rename(take_part, final_path, error);
+        date_as_new(final_path, project_of_folder(take_job.folder));
         write_peaks((fs::path(take_job.folder) / audio_peaks_name(take_job.take)).string(), take_peaks);
         done.peaks = std::move(take_peaks);
     }
@@ -398,6 +405,7 @@ void AudioTracks::write_loop() {
         else {
             { std::lock_guard<std::mutex> held(lock); written.push_back(done.job.take); }
             fs::rename(part, path, error);
+            date_as_new(path, project_of_folder(done.job.folder));
             if (error) done.error = "cannot name the take";
             else {
                 write_peaks((fs::path(done.job.folder) / audio_peaks_name(done.job.take)).string(), peaks);

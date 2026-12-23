@@ -328,7 +328,7 @@ void move_here(Context& c) {
     if (!e || !c.store) return;
     auto list = destinations(v, e->path);
     if (list.empty()) return;
-    if (c.take_on_its_way()) { c.notice(ui::Icon::Ban, "Still writing"); return; } // hdslaveOS: a project's folder (shell/project_files.h)
+    if (c.take_refuses()) return; // hdslaveOS: a project's folder (shell/project_files.h)
     c.store->move(e->path, list[std::min<size_t>(c.ui.move_cursor, list.size() - 1)]);
     c.store->list(c.project_folder);
 }

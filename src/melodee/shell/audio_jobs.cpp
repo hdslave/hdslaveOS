@@ -70,6 +70,7 @@ void Context::sync_audio() {
         audio_look &= ~(1u << t);
         audio_sent[t] = takes;
         audio_from[t] = from;
+        takes_gone[t] = takes.empty() || from.front().empty() ? 0 : -1;
         ++audio_serial[t];
         if (takes.empty() || from.front().empty()) {
             if (had) { Command c {Type::AudioRegions, uint8_t(t)}; c.audio = nullptr; host.send(c); }
@@ -115,7 +116,16 @@ void Context::audio_tick() {
         Command c {Type::AudioRegions, uint8_t(t)};
         c.audio = made.pack;
         if (!host.send(c)) { audio_tracks->discard(made.pack); audio_stale |= 1u << t; continue; } // again next pass
+        takes_gone[t] = int(made.missing);
         if (made.missing) notice(ui::Icon::Warn, std::to_string(made.missing) + (made.missing == 1 ? " take missing" : " takes missing"));
+    }
+    if (say_gone != SayGone::No && std::find(takes_gone.begin(), takes_gone.end(), -1) == takes_gone.end()) { // hdslaveOS
+        int gone = 0;
+        for (int n : takes_gone) gone += n;
+        const std::string text = std::to_string(gone) + (gone == 1 ? " take missing" : " takes missing");
+        if (gone && store) store->say(text);
+        if (gone && say_gone == SayGone::Notice) notice(ui::Icon::Warn, text);
+        say_gone = SayGone::No;
     }
     loop_take_tick();
     AudioTakeDone take;
@@ -133,7 +143,10 @@ void Context::audio_tick() {
             free_edit.reset();
         };
         // Another project since (its file stays in the old one's folder), or the track is no longer an audio track.
-        if (!landed(take) || !project.tracks[t].is_audio()) continue;
+        if (!landed(take) || !project.tracks[t].is_audio()) {
+            if (take.error.empty()) notice(ui::Icon::Warn, "Take not kept"); // hdslaveOS: never without a word
+            continue;
+        }
         if (!take.error.empty() || take.pattern < 0) {
             back();
             if (!take.error.empty() && take.error != "nothing recorded") notice(ui::Icon::Warn, take_failed(take.error));
@@ -214,7 +227,15 @@ bool Context::landed(const AudioTakeDone& take) {
     return true;
 }
 
-bool Context::take_on_its_way() const { return audio_take_track >= 0 || loop_take.track >= 0 || (audio_tracks && audio_tracks->writing()); }
+bool Context::take_on_its_way(int track) const {
+    if (track >= 0) return audio_take_track == track || loop_take.track == track;
+    return audio_take_track >= 0 || loop_take.track >= 0 || (audio_tracks && audio_tracks->writing());
+}
+bool Context::take_refuses(int track) {
+    if (!take_on_its_way(track)) return false;
+    notice(ui::Icon::Ban, "Still writing");
+    return true;
+}
 
 void Context::add_peaks(TakePeaks&& more) {
     auto next = std::make_shared<TakePeaks>(audio_peaks ? *audio_peaks : TakePeaks {});
@@ -231,6 +252,8 @@ bool Context::record_audio(unsigned track) {
     sync_audio();
     if (audio_take_track >= 0 || audio_tracks->writing()) { notice(ui::Icon::Ban, "Still writing"); return false; } // the last take
     if (store && store->moving()) { notice(ui::Icon::Ban, "Still moving"); return false; } // hdslaveOS: a project's folder, this one's perhaps
+    if (store && store->loading(load_ended)) { notice(ui::Icon::Ban, "Still loading"); return false; } // hdslaveOS: another project, or a kit on this track
+    take_since = std::filesystem::file_time_type::clock::now();
     if (!audio_tracks->record(take_job(t, tempo_now()))) { notice(ui::Icon::Ban, "Still writing"); return false; }
     if (!host.send({Type::AudioRecord, uint8_t(t), 0, 0, 0})) { notice(ui::Icon::Ban, "Busy"); return false; }
     audio_take_track = int(t);
@@ -423,11 +446,13 @@ bool Context::commit_loop_take(unsigned loop) {
         return false;
     }
     if (store && store->moving()) { notice(ui::Icon::Ban, "Still moving"); return false; } // hdslaveOS
+    if (store && store->loading(load_ended)) { notice(ui::Icon::Ban, "Still loading"); return false; } // hdslaveOS
     if (!library->commit_loop({SampleLibrary::copy_slot, uint8_t(loop)})) { notice(ui::Icon::Ban, "Busy"); return false; }
     // Its length in ticks at the tempo now: a loop taken at another tempo lasts as long as it did then.
     const unsigned at = tempo_now(), was = v.tempo ? v.tempo : at;
     const double ticks = v.ticks > 0 ? v.ticks * at / was : double(frames_to_ticks(uint64_t(v.length) * uint32_t(dsp::model_rate) / std::max(1u, v.rate), at));
     loop_take = {};
+    take_since = std::filesystem::file_time_type::clock::now();
     loop_take.track = int(t);
     loop_take.pattern = uint8_t(p);
     loop_take.loop = uint8_t(loop);
@@ -460,7 +485,10 @@ void Context::land_loop_take(const AudioTakeDone& take) {
     const LoopTake lt = loop_take;
     loop_take = {};
     const unsigned t = take.job.track % track_count, p = unsigned(std::max(take.pattern, 0)) % pattern_count;
-    if (lt.track != int(t) || lt.pattern != p || !landed(take) || !project.tracks[t].is_audio()) return; // another project since
+    if (lt.track != int(t) || lt.pattern != p || !landed(take) || !project.tracks[t].is_audio()) { // another project since
+        if (take.error.empty()) notice(ui::Icon::Warn, "Take not kept"); // hdslaveOS
+        return;
+    }
     if (!take.error.empty()) { notice(ui::Icon::Warn, take_failed(take.error)); return; }
     if (!take.peaks.empty()) { TakePeaks one; one[take.job.take] = take.peaks; add_peaks(std::move(one)); }
     AudioRegion r;
