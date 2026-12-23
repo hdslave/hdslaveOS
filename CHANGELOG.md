@@ -12,7 +12,7 @@ What hdslave's fork fixes on top of Melodee 1.1.0, not released yet.
 
 ### Fixed
 
-- **A print stays until you freeze its clip again.** A lost sample or plug-in, a project left without saving, an export, another sample rate or a print cut short no longer costs a frozen clip its sound. A freeze that needs a missing sample or plug-in says which, a clip's first one too: that printed silence. Files of your own in a project's **Prints** folder are never deleted.
+- **A print stays until you freeze its clip again.** A lost sample or plug-in, a project left without saving, an export, another sample rate or a print cut short no longer costs a frozen clip its sound. A freeze that needs a missing sample or plug-in says which, a clip's first one too: that printed silence. The first time you freeze a clip that an earlier version printed, it is printed once more, as nothing tells whether that print has all of its sound. Files of your own in a project's **Prints** folder are never deleted.
 - **A folder the card cannot read to its end no longer ends Melodee.** What can be read of it is listed, and nothing is replaced, removed or taken for missing because of it. A plug-in the card cannot read says **Could not read**.
 - **SAVE AS says what did not come along.** When the card fails while a project's audio takes or prints are copied, a notice says how many (**3 takes not copied**), the project stays **UNSAVED**, and its next save copies them. The first project keeps all of its own.
 - **Audio takes play on after SAVE AS.** They were silent until you opened the project again.

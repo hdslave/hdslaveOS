@@ -96,11 +96,10 @@ bool print_layout(const std::string& path, unsigned rate, unsigned channels, uin
     return false;
 }
 
-// hdslaveOS: which print a file is (PrintRecord::made): the number in its mark, or, for one an older build wrote, a hash of
-// its length and of 64 pieces of its frames. 0: it cannot be read.
+// hdslaveOS: which print a file without a mark is, one an older build wrote (PrintRecord::made): a hash of its length and
+// of eight pieces of its frames, spread over it. It is read each time the project opens. 0: it cannot be read.
 uint64_t print_number(const std::string& path, uint64_t offset, uint64_t bytes) {
-    if (const uint64_t marked = print_mark_number(wav_comment(path))) return marked;
-    constexpr uint64_t piece = 4096, pieces = 64;
+    constexpr uint64_t piece = 4096, pieces = 8;
     std::ifstream in(path, std::ios::binary);
     std::array<char, piece> data;
     uint64_t h = 0xcbf29ce484222325ull;
@@ -114,19 +113,26 @@ uint64_t print_number(const std::string& path, uint64_t offset, uint64_t bytes) 
     return h ? h : 1;
 }
 
+struct PrintFile {
+    uint64_t frames = 0; // how many it holds
+    uint64_t made = 0;   // which it is
+    bool marked = false; // by this build's mark; else an older build wrote it
+};
+
 // hdslaveOS: the record has its own file (model/print.h): there, whole, at whatever rate, and the one it was made as.
-// `frames`: how many it holds, `made`: which it is.
-bool print_its_own(const fs::path& folder, const PrintRecord& r, uint64_t& frames, uint64_t& made) {
+bool print_its_own(const fs::path& folder, const PrintRecord& r, PrintFile& file) {
     if (r.file.empty() || fs::path(r.file).filename() != r.file) return false; // a name, no path out of the folder
     const auto path = (folder / r.file).string();
     uint64_t offset = 0, bytes = 0;
     std::error_code e;
     if (!fs::is_regular_file(path, e) || !print_layout(path, r.rate, r.channels(), offset, bytes)) return false;
     const auto size = fs::file_size(path, e);
-    frames = bytes / (r.channels() * sizeof(float));
-    if (e || !frames || size < offset + bytes) return false;
-    made = print_number(path, offset, bytes);
-    return made && (!r.made || r.made == made);
+    file.frames = bytes / (r.channels() * sizeof(float));
+    if (e || !file.frames || size < offset + bytes) return false;
+    file.made = print_mark_number(wav_comment(path));
+    file.marked = file.made != 0;
+    if (!file.marked) file.made = print_number(path, offset, bytes);
+    return print_is_its_own(r, file.made, file.marked);
 }
 
 // hdslaveOS: whether a print may be written as `path` (as a .part first): nothing is there under either name, but for the
@@ -134,30 +140,6 @@ bool print_its_own(const fs::path& folder, const PrintRecord& r, uint64_t& frame
 bool name_free(const fs::path& path) {
     const fs::path part = path.string() + ".part";
     return nothing_at(path) && (nothing_at(part) || print_mark_number(wav_comment(part.string())));
-}
-
-// hdslaveOS: a print whose end is not as this build makes it: a Ring print of an older build that stopped at its limit,
-// ten seconds after the pass, where more of the sound may have followed (its last frames say nothing: an echo's next
-// repeat may have been still to come), or one made over another's file, its record with the old length. Asked only for a
-// clip the player freezes (PrintJob::again): everywhere else such a print plays as it is.
-bool end_outdated(const PrintRecord& r, uint64_t frames) {
-    if (frames != r.frames) return true;
-    if (r.full_tail || r.tail != PrintTail::Ring || !r.rate) return false;
-    const double after = double(frames) / r.rate - double(r.pass) / dsp::model_rate; // (the pass is counted in another rate's frames)
-    return std::fabs(after - print_ring_limit_seconds) < 0.01;
-}
-
-// hdslaveOS: whether the clip may play one of its kit's sounds in reverse. An older build's print of a reversed one shot
-// that is stretched (Warp, Follow, a pitch of its own) is silent where its first segment is, so it is made anew as one
-// whose end is not as this build makes it, at the player's freeze alone. One not stretched comes out as it was.
-bool plays_reversed(const Project& project, const PatternBank& bank, unsigned t, unsigned pattern) {
-    const Track& track = project.tracks[t % track_count];
-    if (track.engine != EngineKind::Sampler) return false;
-    for (const auto& pad : track.pads) if (pad.used() && pad.reverse) return true;
-    for (unsigned n = 0; n < sample_slots; ++n) if (project.chops[n].used() && project.chops[n].slices.any_reversed()) return true;
-    for (const auto& e : bank.at[t % track_count][pattern % pattern_count].events)
-        if (const auto play = step_play(e.flags); play == StepPlay::Reverse || play == StepPlay::Random) return true;
-    return false;
 }
 
 // hdslaveOS: whether a print of the clip would be without a sample it plays, as that one is not loaded. `project` and
@@ -820,7 +802,6 @@ PrintEngine::Written PrintEngine::print_one(const PrintJob& job, unsigned patter
     r.record.pattern = uint8_t(pattern % pattern_count);
     r.record.tap = job.tap;
     r.record.tail = job.tail;
-    r.record.full_tail = true;
     r.freeze = job.freeze;
     r.takes_over = job.takes_over;
     r.serial = job.serial;
@@ -841,12 +822,12 @@ PrintEngine::Written PrintEngine::print_one(const PrintJob& job, unsigned patter
     std::error_code e;
     const auto* known = job.known.find(t, pattern);
     // hdslaveOS: right, kept or neither, as model/print.h has it.
-    uint64_t frames = 0, number = 0;
-    const bool own = known && print_its_own(folder, *known, frames, number), again = has_clip(job.again, pattern);
+    PrintFile there;
+    const bool own = known && print_its_own(folder, *known, there);
     const bool plays = own && known->rate == r.record.rate && known->tap == job.tap; // (its tap is its freeze's, its tail its own)
     if (plays && r.standing) { // kept: it plays, and what its record says of it stays, whatever the clip is now
         r.record = *known;
-        r.record.made = number;
+        r.record.made = there.made;
         return w;
     }
     const bool same = known && known->hash == r.record.hash;
@@ -856,13 +837,14 @@ PrintEngine::Written PrintEngine::print_one(const PrintJob& job, unsigned patter
     auto sounds = [&] { return print_sound_hash(*project, *bank, job.states, job.tap, job.tail, r.record.rate, sample_sounds(*project)); };
     if (!same) r.record.sound = sounds();
     const bool stands = plays && print_stands(*known, r.record);
-    const bool anew = stands && again && (end_outdated(*known, frames) || (!known->full_tail && plays_reversed(*project, *bank, t, pattern)));
+    // An older build's, or its record with another one's length: made anew once, for the player's freeze alone.
+    const bool anew = stands && has_clip(job.again, pattern) && (!there.marked || there.frames != known->frames);
     if (stands) {
         w.stands = std::make_unique<PrintRecord>(*known);
         w.stands->hash = r.record.hash; // proven just now
-        w.stands->made = number;
+        w.stands->made = there.made;
     }
-    // Made anew for what an older build left out alone, and it cannot be (its plug-in or a sample is gone, the card is full): it stands as it is.
+    // To be made anew, and it cannot be (its plug-in or a sample is gone, the card is full): it stands as it is.
     auto failed = [&] {
         r.seconds = since(t0);
         if (anew && !cancelled.load()) { r.record = *w.stands; r.kept = std::move(r.error); r.error.clear(); }

@@ -147,8 +147,6 @@ chain. This saves CPU. The pads still play the sound live.
    Ring goes on until the sound has died away, 30 seconds after the clip ends at most, and keeps 200 ms of trailing silence.
    A sound that does not die away (a drone, a delay that feeds itself, a plug-in that says its tail has no end, or that
    cannot say how long it is) stops after ten seconds. A tail that is stopped fades out over its last half second.
-   Earlier versions cut every tail off after ten seconds. Opening a project leaves such a print as it is: freeze the clip
-   again to print its whole tail.
 6. Press **B3** (**FREEZE**).
 
 ![The PRINT sheet](../images/screens/print.png)
@@ -170,10 +168,13 @@ Each new print is a file of its own, and the one before it goes when you
 save: a project you leave without saving plays as you saved it.
 A track you move takes its prints along and plays them as they are. Freeze it
 again after a change of swing or tempo, as you would any other track.
+A print that an earlier version made plays as it is until you freeze its clip
+again. That first freeze prints the clip once more, changed or not: earlier
+versions could leave out a sample that was missing, cut every tail off after
+ten seconds, and left a reversed one shot with **WARP** silent for its first
+sixteenth.
 Prints of earlier versions and files of your own in the project's **Prints**
 folder are never deleted.
-A reversed one shot with **WARP** on was silent for its first sixteenth in
-earlier versions. A clip frozen then keeps that sound until you freeze it again.
 Changing the selection reuses the clip starts already held in memory. If memory cannot hold
 the requested starts, Freeze reports the error and keeps the previous selection playing. A first
 freeze that fails leaves the track live. A track cannot record notes or Motion while
@@ -260,8 +261,8 @@ To unfreeze, open the **PRINT** sheet and press **SHIFT** + **B1**
 (**UNFREEZE**), or press **B3** (**UNFREEZE**) with no clip lit. A
 deep-frozen track shows **THAWING** while its plug-ins load again; the
 prints play meanwhile. The prints stay on the card. At the next freeze,
-only clips you changed are printed again, and those whose tail an earlier
-version cut off.
+only clips you changed are printed again, and those whose print an earlier
+version made.
 
 ---
 

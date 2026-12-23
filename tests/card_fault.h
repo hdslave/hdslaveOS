@@ -22,6 +22,8 @@ struct CardFault {
     std::string file;               // cannot be read
     std::atomic<bool> lost {false}; // nothing written reaches the card
     std::atomic<unsigned> slow {0}; // milliseconds each wait takes
+    std::string counted;            // how often this file is read
+    unsigned reads() const { return seen; }
     unsigned waits() const { return waited; }
     unsigned hits() const { return failed; }
     static std::atomic<CardFault*>& now() { static std::atomic<CardFault*> fault {nullptr}; return fault; }
@@ -43,6 +45,7 @@ struct CardFault {
         return true;
     }
     bool dead(int fd) { // whether a read of it fails
+        if (!counted.empty() && named(fd) == counted) ++seen;
         if (file.empty() || named(fd) != file) return false;
         ++failed;
         return true;
@@ -59,7 +62,7 @@ struct CardFault {
         ++read[dir];
     }
 private:
-    std::atomic<unsigned> waited {0}, failed {0};
+    std::atomic<unsigned> waited {0}, failed {0}, seen {0};
     std::mutex lock;
     std::map<DIR*, unsigned> read;
 };

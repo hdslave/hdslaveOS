@@ -9,8 +9,8 @@
 // - From then on it stays that, whatever changes around it: swing, tempo, a move, a save, an opening, the sample gone.
 // - Given another one's content (a copy onto it), or its file made another one by an older build: as the clip is now, or
 //   nothing without its sample. A copy undone brings back what it was.
-// - Of a project saved by an older build: what the file it names holds. Did that build print over it afterwards and leave
-//   that unsaved, nothing in the project says so: the player's freeze may find it right then.
+// - Of a project saved by an older build: what the file it names holds, also one it wrote afterwards and left unsaved. A
+//   clip whose track was moved here it may leave as it is, if it cannot print it: that keeps its print.
 #pragma once
 #include "print_files.h"
 #include "melodee/model/project_file.h"
@@ -57,7 +57,6 @@ template <typename House> struct PrintModel {
     bool sample = true;   // on the card
     std::map<uint64_t, uint64_t> known;        // what a clip is, and what it sounds like
     std::map<uint64_t, std::string> files;     // a sound, and a file that holds it, as an older build writes it
-    std::array<std::set<uint64_t>, clips> unsaid; // of each clip, those that nothing in the project tells from its own print
     std::map<std::string, std::string> others; // the player's own files
     std::vector<std::string> story;
     unsigned others_written = 0; // files an older build wrote
@@ -295,8 +294,10 @@ template <typename House> struct PrintModel {
             for (unsigned q = 0; q < clips; ++q) {
                 const auto own = melodee::print_file_name(t, q);
                 const auto* r = table.find(t, q);
-                const bool stays = r && r->file == own && s.at[t].sound[q] && roll(2); // it takes it as it is
-                if (stays) { wrote.emplace(own, s.at[t].sound[q]); continue; }
+                if (r && s.at[t].sound[q] && roll(2)) { // it takes it as it is, or cannot print it
+                    if (r->file == own) wrote.emplace(own, s.at[t].sound[q]);
+                    continue;
+                }
                 // Printed as the clip is, or as the player there made it, or without its sample. Any sound does here that no clip
                 // has, and no file before: one that was there once would be its own again.
                 auto file = files.begin()->second;
@@ -316,10 +317,17 @@ template <typename House> struct PrintModel {
         }
         if (saves) {
             const auto then = melodee::save_project(*p, *b, nullptr, &table);
-            write_file(path(s), saved_by_older(std::string(then.begin(), then.end())));
+            write_file(path(s), saved_by_older(std::string(then.begin(), then.end()), roll(3) != 0));
             s.older = true;
             for (unsigned t = 0; t < tracks; ++t)
-                if (s.at[t].frozen) for (unsigned q = 0; q < clips; ++q) s.at[t].sound[q] = wrote[melodee::print_file_name(t, q)];
+                for (unsigned q = 0; q < clips; ++q) {
+                    if (!s.at[t].frozen) continue;
+                    const auto name = table.find(t, q)->file;
+                    if (name == melodee::print_file_name(t, q)) { s.at[t].sound[q] = wrote[name]; continue; }
+                    bool first = false; // of another clip's first take a file without a mark is that clip's, for all one knows
+                    for (unsigned k = 0; k < tracks * clips; ++k) first |= name == melodee::print_file_name(k / clips, k % clips);
+                    if (first && bytes_of(prints(s) + name).substr(0, 4096).find("hdslaveOS print") == std::string::npos) s.at[t].sound[q] = 0;
+                }
             return;
         }
         for (unsigned t = 0; t < tracks; ++t) // a file it wrote is no other's print
@@ -328,8 +336,7 @@ template <typename House> struct PrintModel {
                 if (!s.at[t].frozen || !r) continue;
                 const auto now = wrote.find(r->file);
                 if (now == wrote.end() || now->second == s.at[t].sound[q]) continue;
-                s.at[t].sound[q] = s.older ? now->second : 0;
-                if (s.older) unsaid[q].insert(now->second);
+                s.at[t].sound[q] = s.older && r->file == melodee::print_file_name(t, q) ? now->second : 0;
             }
     }
 
@@ -341,11 +348,7 @@ template <typename House> struct PrintModel {
         const auto now = as_is(t);
         if (sample) {
             may[t] = {Track {true, now}};
-            for (unsigned p = 0; p < clips; ++p)
-                for (size_t n = may[t].size(); n--;)
-                    for (auto s : unsaid[p]) { may[t].push_back(may[t][n]); may[t].back().sound[p] = s; }
-        }
-        else {
+        } else {
             may[t] = {was};
             if (now[0] && now[1]) may[t].push_back({true, now}); // where there is a print of just that
         }

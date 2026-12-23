@@ -46,13 +46,14 @@ inline std::vector<std::string> prints_named_by(const std::string& project) {
     return out;
 }
 
-// The same project without what older builds do not write of a print: they end its record after its samples' sound.
-inline std::string saved_by_older(const std::string& project) {
+// The same project without what older builds do not write of a print: they end its record after its samples' sound, the
+// oldest before it.
+inline std::string saved_by_older(const std::string& project, bool sound = true) {
     std::string out = project.substr(0, 8);
     for (size_t at = 8; at + 8 <= project.size();) {
         const size_t size = word_at(project, at + 4);
         std::string section = project.substr(at + 8, size);
-        if (!project.compare(at, 4, "PRNT")) section.resize(1 + 4 + 4 * 4 + 1 + size_t(uint8_t(section[21])) + 4 + 1 + 8);
+        if (!project.compare(at, 4, "PRNT")) section.resize(1 + 4 + 4 * 4 + 1 + size_t(uint8_t(section[21])) + 4 + 1 + (sound ? 8 : 0));
         out += project.substr(at, 4);
         for (unsigned k = 0; k < 4; ++k) out += char(section.size() >> (8 * k));
         out += section;

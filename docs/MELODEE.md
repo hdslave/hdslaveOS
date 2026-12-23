@@ -1488,23 +1488,25 @@ clips are printed again, as the track is in the hash).
 Which file a record is of is in both: the file's header holds a comment
 (LIST/INFO, ICMT: `hdslaveOS print <16 hex digits>`) in the room before its
 frames, which other readers step over, and PRNT ends with that number. A file
-without the comment is an older build's and is known by its length and 64
-pieces of it. An older build writes `Track 1 A1.wav` whatever else names it,
-and saves PRNT without the number: then a record of the clip's own name, or of
-a later take, is taken as it is, and one of another clip's name is left out.
+without the comment is an older build's and is known by its length and eight
+pieces of 4 KB spread over it. An older build writes `Track 1 A1.wav` whatever
+else names it, and saves PRNT without the number. Then a file with the comment
+is the record's if the number in it is the record's `sound` (or it has none),
+and one without is, unless its name is another clip's first take as the project
+is read, which may be that clip's by now (`print_made_unsaid()`).
 A new print never overwrites a file: it is the next take
 (`Track 1 A1 2.wav`), and its record takes the last one's place once the
 freeze plays it. A job writes its prints as `.part` files, waits for the card
-once for all of them, gives them their names and waits once more; only then
-are they told of. What neither the project's file on the card, nor the open
-project, nor an undo step names is removed from the folder after a save and on
-opening, `.part` files too: only files with the comment, and nothing where the
-folder or the project's file cannot be read to its end. So prints of older
-builds stay, one a clip. PRNT has a byte that says the Ring tail is whole;
-one of exactly ten seconds without it is an older build's and is made anew
-at the player's next freeze. So is one of a kit clip that plays in reverse:
-older builds left out the first segment of a reversed one shot stretched. A print for another rate is a second PRNT of the
-clip, before its record's, so an older build (which keeps the last) reads
+once for all of them, gives them their names and waits once more; only then are they told of. What neither the
+project's file on the card, nor the open project, nor an undo step names is
+removed from the folder after a save and on opening, `.part` files too: only
+files with the comment, and nothing where the folder or the project's file
+cannot be read to its end. So prints of older builds stay, one a clip. One of those is made anew at the player's first freeze
+of its clip, right or not, as nothing says what it lacks: older builds printed
+silence for a sample that was missing, cut every Ring tail off after ten
+seconds, and left out the first segment of a reversed one shot stretched. If it
+cannot be made, the old one stays. A print for another rate is a second PRNT of
+the clip, before its record's, so an older build (which keeps the last) reads
 the one in use. An older build prints a take 2 again, as `Track 1 A1.wav`.
 `tests/print_model.h` runs all of this at random against a plain model
 (`build/test-user-presets CARD PLUGIN prints-model-SEED-STEPS`).
