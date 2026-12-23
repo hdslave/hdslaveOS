@@ -28,10 +28,10 @@ void send_track(Context& c, unsigned t) {
 
 TrackState track_state(const Context& c, unsigned t) {
     t %= track_count;
-    return {c.project.tracks[t], c.patterns.at[t]};
+    return {c.project.tracks[t], c.patterns.at[t], c.frozen(t) ? c.prints.of_track(t) : std::vector<PrintRecord> {}};
 }
 
-void restore_track(Context& c, unsigned t, const TrackState& state) {
+void restore_track(Context& c, unsigned t, const TrackState& state, bool with_prints) {
     t %= track_count;
     c.project.tracks[t] = state.track;
     c.patterns.at[t] = state.patterns;
@@ -40,6 +40,12 @@ void restore_track(Context& c, unsigned t, const TrackState& state) {
     c.added_prints[t] = {}; // the clips that failed to print were the last content's
     c.free_retired();
     freeze_takes(c.prints.freeze[t], c.project, c.patterns, t);
+    const bool brought = with_prints && !state.prints.empty();
+    if (brought || (c.frozen(t) && can_freeze(c.project.tracks[t]))) {
+        c.prints.drop_track(t);
+        if (brought) for (const auto& r : state.prints) c.prints.add(r);
+        c.prints_sweep = true;
+    }
     send_track(c, t);
     if (c.frozen(t) && !can_freeze(c.project.tracks[t])) c.go_live(t);
     c.dirty = true;
@@ -85,12 +91,12 @@ void trade_tracks(Context& c, unsigned a, unsigned b) {
     c.stage_tick(UINT32_MAX); // a sound still waiting to load lands on the track it was turned on first
     auto changed = swap_tracks(c.project, c.patterns, a, b);
     swap_track_views(c.ui, a, b);
-    { // freeze plan F2b: a frozen track stays frozen where it goes; its prints are made again under its new number
+    { // freeze plan F2b: a frozen track stays frozen where it goes; hdslaveOS: its prints go with it, their files as they are
         std::swap(c.prints.freeze[a], c.prints.freeze[b]);
         std::swap(c.added_prints[a], c.added_prints[b]);
-        auto& records = c.prints.records;
-        records.erase(std::remove_if(records.begin(), records.end(), [&](const PrintRecord& r) { return r.track == a || r.track == b; }),
-                      records.end());
+        c.prints.swap_tracks(a, b);
+        const uint32_t live = c.freeze_live;
+        c.freeze_live = (live & ~(1u << a | 1u << b)) | ((live >> a) & 1) << b | ((live >> b) & 1) << a;
     }
     for (auto* t : {&c.note_target.track, &c.ui.note_track}) *t = uint8_t(swapped(*t, a, b)); // a take's notes go with its track
     std::swap(c.chain_queued[a], c.chain_queued[b]);

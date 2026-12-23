@@ -132,7 +132,7 @@ void Context::print_sheet_go(bool deep_freeze) {
     if (project.tracks[t].engine == EngineKind::Midi) { notice(ui::Icon::Ban, "Not for MIDI"); return; }
     if (project_path.empty()) { notice(ui::Icon::Ban, "Save first"); return; }
     if (!printer) return;
-    if (deep_freeze && deep(t)) { notice(ui::Icon::DeepSnow, "Deep frozen"); return; }
+    if (deep_freeze && deep(t) && !((freeze_live >> t) & 1)) { notice(ui::Icon::DeepSnow, "Deep frozen"); return; }
     // Nothing lit on a frozen track: it plays live again, as Seq held + Sample Record does with no pattern left.
     if (!deep_freeze && freeze_protects_track(t) && none_of(sheet.picks)) { print_sheet_unfreeze(); return; }
     // Freeze plan F2d: a deep freeze takes every pattern that prints, lit or not, and those lit, at Post FX.
@@ -185,7 +185,7 @@ void Context::seq_print_start() {
     ui.seq_used = true;
     if (!tr.used() || tr.engine == EngineKind::Midi) { notice(ui::Icon::Ban, tr.used() ? "Not for MIDI" : "Empty track"); return; }
     if (project_path.empty()) { notice(ui::Icon::Ban, "Save first"); return; }
-    if (deep(t)) { notice(ui::Icon::DeepSnow, "Deep frozen"); return; } // freeze plan F2d: the whole track, no pattern alone
+    if (deep(t) && !((freeze_live >> t) & 1)) { notice(ui::Icon::DeepSnow, "Deep frozen"); return; } // freeze plan F2d: the whole track, no pattern alone
 
     ui.seq_print = true;
     ui.seq_frozen = frozen(t) ? prints.freeze[t].patterns : decltype(ui.seq_frozen) {};
@@ -230,7 +230,7 @@ void Context::deep_freeze(unsigned track) {
     const auto& tr = project.tracks[t];
     if (!tr.used() || tr.engine == EngineKind::Midi) { notice(ui::Icon::Ban, tr.used() ? "Not for MIDI" : "Empty track"); return; }
     if (project_path.empty()) { notice(ui::Icon::Ban, "Save first"); return; }
-    if (deep(t)) { notice(ui::Icon::DeepSnow, "Deep frozen"); return; }
+    if (deep(t) && !((freeze_live >> t) & 1)) { notice(ui::Icon::DeepSnow, "Deep frozen"); return; }
     // Every pattern that prints, and those frozen now that only print when picked (a plug-in's own sequence).
     ClipSet kept = clips_to_print(project, patterns, t);
     const ClipSet can = freezable(t);

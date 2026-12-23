@@ -374,6 +374,12 @@ class PluginHostTests(unittest.TestCase):
         """hdslaveOS: opening a project never touches a print that is there; a freeze that cannot make it keeps it."""
         self.run_rack_fixture("print-again")
 
+    def test_a_print_is_replaced_silenced_or_dropped_by_the_player_alone(self):
+        """hdslaveOS: a sample or plug-in gone, a freeze not saved, an export, another rate, a track moved or copied over."""
+        for part in ("sample", "plugin", "deep", "partial", "takes", "held", "export", "rate", "tracks"):
+            with self.subTest(part=part):
+                self.run_rack_fixture("prints-" + part)
+
     def test_freeze_and_unfreeze_retry_when_the_audio_queue_is_full(self):
         self.run_rack_fixture("freeze-queue")
 

@@ -7,6 +7,7 @@
 #include "melodee/plugin/plugin_sleep.h"
 #include "melodee/shell/chain_notes.h"
 #include "melodee/shell/print_engine.h"
+#include "melodee/shell/project_store.h"
 #include "melodee/shell/sample_library.h"
 #include <filesystem>
 
@@ -41,7 +42,9 @@ void Context::print(const PrintAsk& ask) {
     job.bank = std::make_unique<PatternBank>(patterns);
     if (plugins) job.states = plugins->states();
     if (library) job.card_top = library->card();
+    prints.use_rate(unsigned(std::lround(dsp::sample_rate())));
     job.known = prints;
+    job.names = print_files_named();
     if (!printer->start(std::move(job))) printer->note("busy: a print is under way");
 }
 
@@ -112,6 +115,7 @@ void Context::request_freeze(unsigned t, const TrackFreeze& selection, const Cli
     if (++freeze_serial[t] == 0) ++freeze_serial[t]; // zero means no active pack in the engine
     freeze_requested[t] = selection;
     freeze_again[t] = again;
+    if (!held_prints[t].empty()) { held_prints[t].clear(); prints_sweep = true; } // one asked for before did not take over
     freeze_waiting |= bit;
     unfreeze_waiting &= ~bit;
     thawing &= ~bit;
@@ -132,20 +136,51 @@ void Context::cancel_freeze_request(unsigned t) {
     freeze_waiting &= ~(1u << t);
 }
 
-void Context::reject_freeze(unsigned t, const std::string& error) {
+void Context::reject_freeze(unsigned t, const std::string& error, bool nothing) {
     const uint32_t bit = 1u << t;
+    bool live = false; // nothing of it plays, and it stays frozen in the project
     if (freeze_restoring & bit) {
         // A project or track load dropped the old pack, so there is no old audio to keep.
         freeze_restoring &= ~bit;
         deep_hold &= ~bit;
         deep_serial[t] = deep_active_at[t] = 0;
-        prints.freeze[t] = {};
         print_peaks[t].clear();
-        dirty = true;
+        if (nothing) {
+            prints.freeze[t] = {};
+            dirty = true;
+        } else { // hdslaveOS: the player froze it, and only the player unfreezes it: a missing file may be back next time
+            live = true;
+            freeze_live |= bit;
+        }
     }
     // Three words at most (N9-A): the why in the print log.
-    if (printer) printer->note("track " + std::to_string(t + 1) + (frozen(t) ? " kept its print: " : " stays live: ") + error);
-    notice(ui::Icon::Warn, "T" + std::to_string(t + 1) + (frozen(t) ? " print kept" : " not frozen"));
+    const std::string name = "T" + std::to_string(t + 1);
+    if (printer) printer->note("track " + std::to_string(t + 1) + (live ? " plays live, its freeze kept: " : frozen(t) ? " kept its print: " : " stays live: ") + error);
+    if (error.rfind("a sample is not loaded", 0) == 0) notice(ui::Icon::Warn, name + " sample missing");
+    else if (error.rfind("plug-in did not open", 0) == 0) notice(ui::Icon::PlugBroken, name + " plug-in missing");
+    else notice(ui::Icon::Warn, name + (live ? " plays live" : frozen(t) ? " print kept" : " not frozen"));
+}
+
+std::vector<std::string> Context::print_files_named() const {
+    std::vector<std::string> out = prints_saved;
+    const auto add = [&](const std::vector<PrintRecord>& list) { for (const auto& r : list) out.push_back(r.file); };
+    add(prints.records);
+    add(prints.others);
+    add(export_prints.records);
+    for (const auto& list : held_prints) for (const auto& h : list) out.push_back(h.record.file);
+    edits.each([&](const Edit& e) { for (const auto* t : {e.track_before.get(), e.track_after.get()}) if (t) add(t->prints); });
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+void Context::keep_print(const PrintRecord& record, bool standing) {
+    if (standing) prints.add(record); // the one at another rate waits for it beside this one
+    else {
+        prints.drop_others(record.track, record.pattern);
+        prints.put(record);
+    }
+    prints_sweep = true; // the one before it goes, once nothing names it
 }
 
 void Context::clear_submitted_freeze(unsigned t) {
@@ -167,6 +202,9 @@ void Context::confirm_freeze(unsigned t) {
         deep_serial[t] = deep_active_at[t] = 0;
     }
     dirty |= !(prints.freeze[t] == selection);
+    for (const auto& h : held_prints[t]) if (h.serial == freeze_submitted_serial[t]) { keep_print(h.record, h.standing); dirty = true; } // they play now
+    held_prints[t].clear();
+    freeze_live &= ~bit;
     prints.freeze[t] = freeze_last[t] = selection;
     print_peaks[t] = std::move(freeze_submitted_peaks[t]);
     clear_submitted_freeze(t);
@@ -181,7 +219,7 @@ uint32_t Context::plugins_asleep() const {
     uint32_t out = 0;
     for (unsigned t = 0; t < track_count; ++t) {
         const uint32_t bit = 1u << t;
-        if (deep(t) && !((deep_hold | thawing) & bit) && freeze_requested[t].state != FreezeState::Frozen &&
+        if (deep(t) && !((deep_hold | thawing | freeze_live) & bit) && freeze_requested[t].state != FreezeState::Frozen &&
             freeze_submitted[t].state != FreezeState::Frozen) out |= bit;
     }
     return out;
@@ -221,7 +259,7 @@ void Context::unfreeze(unsigned track) {
     cancel_freeze_request(t);
     clock_thawing &= ~bit;
     // A sleeping plug-in reloads beside its prints and goes live once ready (thaw_tick).
-    if (deep(t) && !(deep_hold & bit)) {
+    if (deep(t) && !((deep_hold | freeze_live) & bit)) {
         begin_thaw(*this, t);
     } else if (go_live(t)) {
         notice(ui::Icon::Check, name + " live");
@@ -245,6 +283,7 @@ void Context::finish_unfreeze(unsigned t) {
     clock_thawing &= ~bit;
     clock_live_waiting &= ~bit;
     freeze_restoring &= ~bit;
+    freeze_live &= ~bit;
     unfreeze_waiting &= ~bit;
     deep_serial[t] = deep_active_at[t] = 0;
     added_prints[t] = {};
@@ -333,7 +372,7 @@ void Context::print_tick() {
         if (silent && !left) {
             printer->discard(ready.pack);
             cancel_freeze_request(t);
-            reject_freeze(t, "silent");
+            reject_freeze(t, "silent", true);
             continue;
         }
         Command c {Command::Type::Freeze, uint8_t(t), 0, 0, 1}; // on the next bar while playing
@@ -346,6 +385,11 @@ void Context::print_tick() {
         freeze_submitted[t] = freeze_requested[t];
         freeze_submitted_serial[t] = ready.serial;
         freeze_submitted_peaks[t] = std::move(ready.peaks);
+        if (ready.left_out) { // hdslaveOS: a freeze taken up again, without all of its prints
+            const std::string count = std::to_string(ready.left_out);
+            printer->note("track " + std::to_string(t + 1) + ": " + count + " clip(s) without a print");
+            notice(ui::Icon::Warn, count + (ready.left_out == 1 ? " print missing" : " prints missing"));
+        }
         cancel_freeze_request(t);
         if (host.playing() && !(freeze_restoring & (1u << t)))
             notice(ui::Icon::Clock, "Track " + std::to_string(t + 1) + " waiting"); // for its bar
@@ -376,15 +420,17 @@ void Context::print_tick() {
         const uint32_t bit = 1u << t;
         const bool asked = ui.print_sheet.printing && ui.print_sheet.track == t; // its sheet waits for the prints under way
         auto& more = added_prints[t];
-        if (!deep(t) || asked || freeze_pending(t) || ((freeze_waiting | thawing | unfreeze_waiting) & bit) || project_path.empty() || printer->busy() || more.adding != ClipSet {}) continue;
+        if (!deep(t) || asked || freeze_pending(t) || ((freeze_waiting | thawing | unfreeze_waiting | freeze_live) & bit) || project_path.empty() || printer->busy() || more.adding != ClipSet {}) continue;
         more.adding = clips_to_add(project, patterns, t, prints.freeze[t], more);
         if (more.adding != ClipSet {}) freeze_waiting |= bit;
     }
     uint32_t waiting = freeze_waiting;
     for (unsigned t = 0; t < track_count; ++t)
         if (freeze_submitted_serial[t]) waiting &= ~(1u << t);
-    // Not while the card is lent or being put down (its files closed): the prints go beside the project's file.
-    if (waiting && !delivery_blocked && card_hold == CardHold::None && !printer->busy() && !project_path.empty()) {
+    // Not while the card is lent or being put down (its files closed): the prints go beside the project's file. hdslaveOS:
+    // nor while a sample just asked for (a kit loaded onto a frozen track) is read; a project's are waited for in the job.
+    const bool reading = library && !ui.loading && (library->loads_waiting() || !slots_waiting.empty() || samples_to_load < sample_slots);
+    if (waiting && !delivery_blocked && card_hold == CardHold::None && !printer->busy() && !project_path.empty() && !reading) {
         const unsigned t = unsigned(next_to_print(waiting, added_prints));
         const bool freeze_job = freeze_requested[t].frozen(); // else new clips of the freeze that plays
         const auto& f = freeze_job ? freeze_requested[t] : prints.freeze[t];
@@ -399,28 +445,52 @@ void Context::print_tick() {
         job.opening = ui.loading;
         job.added = added_prints[t].adding;
         if (freeze_job) job.again = freeze_again[t];
+        job.takes_over = freeze_job;
+        job.restoring = freeze_job && ((freeze_restoring >> t) & 1);
+        job.standing = f.patterns;
+        for (size_t n = 0; n < job.standing.size(); ++n) job.standing[n] &= ~job.again[n];
         job.patterns = clips_in_job(project, patterns, t, f, job.added);
         job.project = std::make_unique<Project>(project);
         if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // slice hits as Chop has them (issue 24)
         job.bank = std::make_unique<PatternBank>(patterns);
         if (plugins) job.states = plugins->states();
         if (library) job.card_top = library->card();
+        prints.use_rate(unsigned(std::lround(dsp::sample_rate())));
         job.known = prints;
+        job.names = print_files_named();
         if (job.patterns.empty()) {
-            if (freeze_job) { cancel_freeze_request(t); reject_freeze(t, "no clip with notes"); }
+            if (freeze_job) { cancel_freeze_request(t); reject_freeze(t, "no clip with notes", true); }
             else { added_prints[t].adding = {}; freeze_waiting &= ~(1u << t); }
         } else if (printer->start(std::move(job))) freeze_waiting &= ~(1u << t);
     }
+    const bool idle = !printer->busy(); // asked first: every print it made is among the results then
     PrintResult r;
     while (printer->take(r)) {
         if (r.project_path != project_path || !r.error.empty()) continue; // another project's, or not made
-        const auto* known = prints.find(r.record.track, r.record.pattern);
+        const unsigned t = r.record.track % track_count;
+        if (!r.freeze && export_waiting) export_prints.put(r.record);
+        const auto* known = prints.find(t, r.record.pattern);
         if (known && *known == r.record) continue;
-        prints.put(r.record);
-        const auto& more = added_prints[r.record.track % track_count];
+        const bool plays = frozen(t) && prints.freeze[t].plays(r.record.pattern); // hdslaveOS: the freeze that plays has a print of it
+        // An export's own (it takes them Post FX and as a loop): the clip keeps the one a freeze plays, or would play again.
+        if (r.made && !r.freeze && known && (plays || known->tap != r.record.tap || known->tail != r.record.tail)) continue;
+        if (r.made && plays && r.takes_over) { held_prints[t].push_back({r.record, r.serial, r.standing}); continue; }
+        if (r.made) keep_print(r.record, r.standing);
+        else prints.put(r.record);
+        const auto& more = added_prints[t];
         if (has_clip(more.adding, r.record.pattern) || has_clip(more.failed, r.record.pattern)) continue; // not the freeze's yet, or no pack came
         if (!r.made) continue; // the same print, its samples in another place: nothing to save
         dirty = true; // its record goes with the project
+    }
+    for (unsigned t = 0; t < track_count; ++t) { // hdslaveOS: the freeze they were for was refused or called off
+        if (held_prints[t].empty() || freeze_pending(t) || ((freeze_waiting >> t) & 1)) continue;
+        if (!frozen(t)) for (const auto& h : held_prints[t]) { keep_print(h.record, h.standing); dirty = true; } // for the next one
+        held_prints[t].clear();
+        prints_sweep = true;
+    }
+    if (prints_sweep && idle && !printer->busy() && !project_path.empty() && card_hold == CardHold::None && !file_save_out() && !export_waiting && !(store && store->exporting())) {
+        prints_sweep = false;
+        printer->sweep(project_path, print_files_named());
     }
 }
 

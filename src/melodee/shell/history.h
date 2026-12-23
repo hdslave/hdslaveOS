@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "melodee/model/jam_log.h"
+#include "melodee/model/print.h"
 #include "melodee/model/project.h"
 #include "melodee/shell/chop.h"
 #include "melodee/shell/notice.h"
@@ -50,6 +51,7 @@ inline bool same_trims(const PadState& a, const PadState& b) {
 struct TrackState {
     Track track;
     std::array<Pattern, pattern_count> patterns;
+    std::vector<PrintRecord> prints {}; // hdslaveOS: of a frozen track, its prints (PrintTable::of_track): they come back with it
 };
 
 // Parity phase 10: the rest a pot gesture or a page's button may change.
@@ -276,7 +278,7 @@ inline size_t edit_bytes(const Edit& e) {
     size_t n = sizeof(Edit) + e.what.size() + (e.pads_before.size() + e.pads_after.size()) * sizeof(PadState);
     for (const auto* p : {e.pattern_before.get(), e.pattern_after.get()}) if (p) n += pattern_bytes(*p);
     for (const auto* t : {e.track_before.get(), e.track_after.get()})
-        if (t) { n += sizeof(TrackState); for (const auto& p : t->patterns) n += pattern_bytes(p) - sizeof(Pattern); }
+        if (t) { n += sizeof(TrackState) + t->prints.size() * sizeof(PrintRecord); for (const auto& p : t->patterns) n += pattern_bytes(p) - sizeof(Pattern); }
     for (const auto* list : {&e.column_before, &e.column_after}) for (const auto& c : *list) n += sizeof(c) + pattern_bytes(c.second);
     for (const auto* list : {&e.patterns_before, &e.patterns_after}) for (const auto& c : *list) n += sizeof(c) + pattern_bytes(c.value);
     if (e.song_before) n += sizeof(Song);

@@ -161,7 +161,8 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     import_unsaved = false;
     // Counted saved as the header shows it while it writes; refused, save_ends() makes it changed again if it was. An
     // edit made meanwhile sets `dirty` again and stays a change whichever way it ends.
-    saves_out.push_back({number, path, project.name, audio_sent_path, false, false, false, changed});
+    saves_out.push_back({number, path, project.name, audio_sent_path, false, false, false, changed, {}});
+    for (const auto* list : {&prints.records, &prints.others}) for (const auto& r : *list) saves_out.back().prints.push_back(r.file);
     last_save = number;
     return number;
 }
@@ -187,6 +188,9 @@ unsigned Context::save_ends() {
                 bool after = false;
                 for (const auto& o : saves_out) after = after || (!o.other && !o.temp && o.changed);
                 save_anchor = {s.path, s.name, s.audio_sent, false, -1, after};
+                prints_saved = s.prints; // hdslaveOS: the files it plays now: another one's may go
+                prints.unread = false;
+                prints_sweep = true;
             }
             if (end.number == last_save) save_refused = false;
             continue;
@@ -322,7 +326,12 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     prints = next_prints ? *next_prints : PrintTable {}; // a print still under way for the last project is dropped (print_tick)
     freeze_requested = {};
     for (unsigned t = 0; t < track_count; ++t) clear_submitted_freeze(t);
-    freeze_waiting = freeze_restoring = unfreeze_waiting = 0;
+    freeze_waiting = freeze_restoring = unfreeze_waiting = freeze_live = 0;
+    held_prints.fill({});
+    export_prints = {};
+    prints_saved.clear();
+    if (!path.empty()) for (const auto* list : {&prints.records, &prints.others}) for (const auto& r : *list) prints_saved.push_back(r.file);
+    prints_sweep = !path.empty() && !prints.unread; // what a session left there that was not saved, or was cut short
     deep_hold = thawing = clock_thawing = clock_live_waiting = 0; // saved deep freezes stay asleep while checked
     deep_serial.fill(0);
     program_waiting.fill(-1);
@@ -431,12 +440,13 @@ bool Context::reformat() {
     audio_stale = 0xffff;
     for (unsigned t = 0; t < track_count; ++t) {
         const uint32_t bit = 1u << t;
-        const TrackFreeze next = freeze_requested[t].frozen() ? freeze_requested[t] : freeze_submitted[t].frozen() ? freeze_submitted[t] : prints.freeze[t];
+        const bool asked = freeze_pending(t); // by the player: its prints are not the project's yet
+        const TrackFreeze next = freeze_requested[t].frozen() ? freeze_requested[t] : asked ? freeze_submitted[t] : prints.freeze[t];
         if (!next.frozen() || ((thawing | unfreeze_waiting) & bit)) continue; // live, or on its way there
         clear_submitted_freeze(t);
         if (frozen(t)) freeze_restoring |= bit;
         added_prints[t].adding = {};
-        request_freeze(t, next, freeze_requested[t].frozen() ? freeze_again[t] : ClipSet {});
+        request_freeze(t, next, asked ? freeze_again[t] : ClipSet {});
     }
     return true;
 }
@@ -2609,7 +2619,7 @@ void Context::apply_edit(const Edit& e, bool after) {
     const auto& motion = after ? e.motion_after : e.motion_before;
     if (motion) restore_motion(*motion);
     const auto& whole = after ? e.track_after : e.track_before;
-    if (whole) restore_track(*this, e.track, *whole); // last: its pack carries the motion as restored
+    if (whole) restore_track(*this, e.track, *whole, true); // last: its pack carries the motion as restored
     if (e.swap_a >= 0) trade_tracks(*this, unsigned(e.swap_a), unsigned(e.swap_b)); // a move: the same swap again
     if (e.column >= 0)
         for (const auto& [t, value] : after ? e.column_after : e.column_before) restore_pattern(t, unsigned(e.column), value);
@@ -2661,6 +2671,7 @@ void Context::undo() {
     if (const Edit* last = edits.last(); last && edit_covers(*last)) { ask_unfreeze(edit_track(*last)); return; } // freeze plan F2c
     Edit* e = edits.undo();
     if (!e) { notice(ui::Icon::Undo, "Nothing"); return; }
+    if (e->track_after) e->track_after->prints = track_state(*this, e->track).prints; // hdslaveOS: made since: a redo has them again
     apply_edit(*e, false);
     plugins_follow(); // the rack as the project is now, before a plug-in swap reads it or the next step of a jump
     swap_plugin(*e, false);
@@ -2678,6 +2689,7 @@ void Context::redo() {
     if (const Edit* next = edits.next(); next && edit_covers(*next)) { ask_unfreeze(edit_track(*next)); return; } // freeze plan F2c
     Edit* e = edits.redo();
     if (!e) { notice(ui::Icon::Redo, "Nothing"); return; }
+    if (e->track_before) e->track_before->prints = track_state(*this, e->track).prints;
     restore_let_go(*e, true); // their states as heard now, before it lets go of them again
     apply_edit(*e, true);
     plugins_follow();

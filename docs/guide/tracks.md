@@ -148,8 +148,7 @@ chain. This saves CPU. The pads still play the sound live.
    A sound that does not die away (a drone, a delay that feeds itself, a plug-in that says its tail has no end, or that
    cannot say how long it is) stops after ten seconds. A tail that is stopped fades out over its last half second.
    Earlier versions cut every tail off after ten seconds. Opening a project leaves such a print as it is: freeze the clip
-   again to print its whole tail. The old print stays if the new one cannot be made (a plug-in or a sample is missing, or
-   the card is full).
+   again to print its whole tail.
 6. Press **B3** (**FREEZE**).
 
 ![The PRINT sheet](../images/screens/print.png)
@@ -162,6 +161,13 @@ are made, **B1** (**CANCEL**) calls them off. The track plays live until the
 prints are ready, then switches on a bar line. The first freeze after updating to 0.7.1-hdslave.7
 regenerates prints made with the earlier renderer. Version 0.7.1-hdslave.8 also rebuilds Post FX prints
 with a track Limiter whose lookahead starts at zero. Later freezes reuse matching files.
+A print stays until you freeze its clip again:
+opening the project, losing a sample or a plug-in, an export or another
+sample rate never replaces one. Freezing a changed clip prints it only when
+everything it needs is there. If not, the track keeps what it plays, and a
+notice names what is missing (**T1 sample missing**, **T1 plug-in missing**).
+Each new print is a file of its own, and the one before it goes when you
+save: a project you leave without saving plays as you saved it.
 Changing the selection reuses the clip starts already held in memory. If memory cannot hold
 the requested starts, Freeze reports the error and keeps the previous selection playing. A first
 freeze that fails leaves the track live. A track cannot record notes or Motion while
@@ -227,9 +233,22 @@ live. **SEQ RECORD** asks on every frozen track. If you arm it on another
 track and then press **PLAY** on a frozen one, the clips play, Melodee asks,
 and nothing is recorded.
 
-Another track copied onto a frozen one is printed again. A deep-frozen
+A frozen track you move takes its prints along. Another track copied onto a
+frozen one is printed again, and undo brings the first one's prints back. A deep-frozen
 track takes all the clips that came. A MIDI track, or a kit with pads sent
 to submixes, plays live there.
+
+If a frozen track's prints are missing when the project opens (the **Prints**
+folder was not copied with it), Melodee prints them again. When a sample or a
+plug-in is missing too, the track plays live and stays frozen in the project:
+the next time you open it with everything there, it is printed. When only some
+prints are missing, the others play (**1 print missing**).
+
+A print is made at the project's tempo and swing. After a tempo change the
+clips of a frozen track play live, until you freeze them again or go back;
+a new swing is heard on them once you freeze them again. At another sample
+rate (**SETTINGS** > **AUDIO**) the clips are printed again beside the first
+prints, which play when that rate is back.
 
 To unfreeze, open the **PRINT** sheet and press **SHIFT** + **B1**
 (**UNFREEZE**), or press **B3** (**UNFREEZE**) with no clip lit. A

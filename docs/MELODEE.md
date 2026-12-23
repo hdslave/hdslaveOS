@@ -1476,6 +1476,23 @@ takes the level and pan relative to those. A track with an empty chain
 is printed at unity and centred. Each print has a record (PRNT) with a
 hash of what made it; a freeze (FRZN) keeps its tap, tail and clips
 with the project. Save As copies the Prints folder beside the new file.
+hdslaveOS: once a clip has a whole print, only the player freezing it
+again, with every sample and plug-in it needs loaded, replaces it. A
+project just opened, a card that is back or a moved track plays the print
+its record names if its file is whole and at the device's rate, whatever
+its hash says. A new print never overwrites a file: it is the next take
+(`Track 1 A1 2.wav`), and its record takes the last one's place once the
+freeze plays it. What neither the saved project, nor the open one, nor an
+undo step names is removed from the folder after a save and on opening,
+and so are the `.part` files of prints cut short; only names print_file_name()
+gives are touched. PRNT ends with a byte that says the Ring tail is whole;
+one of exactly ten seconds without it is an older build's and is made anew
+at the player's next freeze. A print for another rate is a second PRNT of the
+clip, before its record's, so an older build (which keeps the last) reads
+the one in use. An older build prints a take 2 again, as `Track 1 A1.wav`.
+A freeze that cannot be taken up on opening (its prints gone, and a sample or
+plug-in) leaves the track live and frozen in the project (`Context::freeze_live`).
+An export's own prints (Post FX, Loop) never replace a frozen clip's.
 Not handled yet: Knob FX on kit pads, a Sidechain key pad on a frozen
 track; chance and random trig conditions print once.
 

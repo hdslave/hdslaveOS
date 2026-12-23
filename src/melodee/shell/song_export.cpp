@@ -37,11 +37,13 @@ std::vector<uint8_t> Context::export_bytes(unsigned& left) {
     PluginStates states;
     if (plugins) states = plugins->states();
     left = 0;
-    if (!any_slice_hits(patterns)) return melodee::save_project(project, patterns, &states, &prints);
+    PrintTable table = prints; // hdslaveOS: with what it printed for itself (a frozen clip keeps its own print)
+    for (const auto& r : export_prints.records) table.put(r);
+    if (!any_slice_hits(patterns)) return melodee::save_project(project, patterns, &states, &table);
     auto laid = std::make_unique<Project>(project);
     auto bank = std::make_unique<PatternBank>(patterns);
     left = lay_slice_hits(*laid, *bank, [this](unsigned sample) -> const Slices& { return live_chop(sample); });
-    return melodee::save_project(*laid, *bank, &states, &prints);
+    return melodee::save_project(*laid, *bank, &states, &table);
 }
 
 // The export just handed over: the header's job pill shows it while it runs (Context::job_tick); slice hits that found no
@@ -81,6 +83,7 @@ void Context::export_project(const std::string& name, bool live) {
         export_live = live;
         export_pending = tracks;
         export_printing = -1;
+        if (!export_prints.records.empty()) { export_prints = {}; prints_sweep = true; } // the last one's go
         export_waiting = true; // the header's job pill shows it while it runs (Context::job_tick)
         return;
     }
@@ -105,7 +108,9 @@ void Context::export_tick() {
         job.bank = std::make_unique<PatternBank>(patterns);
         if (plugins) job.states = plugins->states();
         if (library) job.card_top = library->card();
+        prints.use_rate(unsigned(std::lround(dsp::sample_rate())));
         job.known = prints;
+        job.names = print_files_named();
         if (!printer->start(std::move(job))) return; // busy after all: the next pass
         export_pending &= ~(1u << t);
         export_printing = int(t); // the header's job pill shows it while it runs (Context::job_tick)

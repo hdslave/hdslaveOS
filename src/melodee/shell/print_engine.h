@@ -44,6 +44,12 @@ struct PrintJob {
     std::vector<uint8_t> patterns;       // to print, in this order
     ClipSet added {};                    // those of them the freeze does not hold yet: one that fails is left out of its pack
     ClipSet again {};                    // hdslaveOS: those the player freezes, now: only here is a print that stands made anew, if its end was cut off
+    // hdslaveOS: those frozen already (a project opened, the card back, a track moved). What their prints hold is what the
+    // project does, so one that is there and plays at this rate plays as it is, whatever its hash says.
+    ClipSet standing {};
+    bool takes_over = false;             // hdslaveOS: a freeze asked for, its prints the project's once it plays (else new clips of the one that plays)
+    bool restoring = false;              // hdslaveOS: a freeze taken up again: its pack holds what it can, and leaves out the rest
+    std::vector<std::string> names;      // hdslaveOS: the print files something names (Context::print_files_named()): a new one takes none of them
     PrintTap tap = PrintTap::PostFx;
     PrintTail tail = PrintTail::Loop;
     std::unique_ptr<Project> project;    // copies, as they are now
@@ -109,6 +115,7 @@ struct FreezeReady {
     uint32_t serial = 0;
     FreezePack* pack = nullptr; // the caller's to send or give back (discard()); nullptr: failed
     ClipSet added {}, in_pack {}; // PrintJob::added, and the patterns `pack` holds
+    unsigned left_out = 0;        // hdslaveOS: how many of the freeze's own are not in it (PrintJob::restoring)
     std::string error;
     std::vector<std::pair<uint8_t, PrintPeaks>> peaks; // freeze plan F2c: each pattern's print, in small
     // Patterns without notes whose prints are silent (their plug-in plays nothing by itself there): left out of the
@@ -122,6 +129,9 @@ struct PrintResult {
     bool made = false;     // a new file (false: skipped as unchanged, or failed)
     std::string error;     // empty: made or skipped
     std::string kept;      // skipped, though it was to be made anew: why (PrintJob::again)
+    bool freeze = false, takes_over = false; // hdslaveOS: for a freeze (else an export's, or melodee-print's), as PrintJob has it, and its serial
+    uint32_t serial = 0;
+    bool standing = false; // hdslaveOS: of a clip that has not changed (PrintJob::standing)
     double seconds = 0;    // wall time, the plug-ins' opening included
     double times_real = 0; // the pattern's frames rendered against the wall time of the rendering alone
     double host_mb = 0;    // the print host's resident memory (and its rack's plug-ins), measured as it was made
@@ -174,6 +184,10 @@ public:
     void leave_project() { left_project.store(true); project_loading.store(true); }
     void set_loading(bool on) { project_loading.store(on); } // whether the open project's samples are still on their way
     bool busy() const { return running.load(std::memory_order_acquire); }
+    // MIDI thread, hdslaveOS: the print files in the project's Prints folder that nothing names any more (`named`: what
+    // does) are removed, and what a print cut short left there. Asked while no job runs and with every result taken: it is
+    // done before the next one starts.
+    void sweep(const std::string& project_path, std::vector<std::string> named);
     // Whether a print may be mapped from the card: a job running, or a freeze's pack not freed yet (card_tick()).
     bool holding() const;
     // MIDI thread: each pattern's result, in order.
@@ -214,6 +228,8 @@ private:
     AutoProbeResult probe_track(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples,
                                 std::unique_ptr<NoteSource>* keep = nullptr);
     FreezeReady freeze_pack(const PrintJob& job, const PrintTable& known);
+    struct Sweep { std::string project_path; std::vector<std::string> named; };
+    void sweep_now(const Sweep& s); // print thread
     FlattenResult flatten_one(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples);
     FlattenResult normalize_one(const PrintJob& job); // the stock app's Normalize (PrintJob::normalize)
     void empty_trash(); // print thread: the packs discarded, freed
@@ -235,6 +251,8 @@ private:
     mutable std::mutex lock;
     std::condition_variable wake;
     std::unique_ptr<PrintJob> waiting; // under lock
+    std::unique_ptr<Sweep> sweeping;   // under lock
+    bool in_sweep = false;             // under lock
     std::deque<PrintResult> results;   // under lock
     std::deque<AutoSampleResult> sampled; // under lock
     std::deque<AutoProbeResult> probed;   // under lock

@@ -172,7 +172,8 @@ static void native_ring_wav(const std::string& card, const std::string& plugin) 
 
 // hdslaveOS: a Ring print of an older build, stopped ten seconds after the pass in the middle of its sound. Opening its
 // project plays it as it is: the file and its record stay, whatever this build would make of them. It is made anew when
-// the player freezes that clip again, and only when the new one can be made whole: the old one stands until then.
+// the player freezes that clip again, and only when the new one can be made whole, in a file of its own: the old one
+// stays for the project as it was saved.
 static void print_again(const std::string& card, const std::string& plugin) {
     dsp::device_rate.store(44100);
     const float rate = 44100;
@@ -217,6 +218,13 @@ static void print_again(const std::string& card, const std::string& plugin) {
             settle();
             CHECK(!shell->ui().print_sheet.printing);
         }
+        void swept() { // until what nothing names is gone from the Prints folder
+            for (int n = 0; n < 200 && (context().prints_sweep || printer->holding()); ++n) {
+                context().print_tick();
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                if (!context().prints_sweep && !printer->busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        }
         void seq_pad(unsigned clip) { // Seq held + Sample Record, a clip's pad, let go
             context().seq_print_start();
             CHECK(shell->ui().seq_print);
@@ -240,12 +248,13 @@ static void print_again(const std::string& card, const std::string& plugin) {
         CHECK(read_wav(file_of(b, clip).string(), wav).empty());
         return std::abs(int64_t(wav.frames) - int64_t(32 * rate)) <= 2 && wav.left.back() == 0 && b.context().prints.find(0, clip)->frames == wav.frames;
     };
-    auto cut = [&](Bench& b, unsigned clip) { // the clip's print as the older build left it, its record too
+    auto cut = [&](Bench& b, unsigned clip, bool between = false) { // the clip's print as the older build left it, its record too
         const auto file = file_of(b, clip);
         SampleData wav;
         CHECK(read_wav(file.string(), wav).empty() && whole(b, clip));
         const auto frames = uint32_t(12 * rate);
         CHECK(*std::max_element(wav.left.begin() + frames - 32, wav.left.begin() + frames) > 0.001f); // in the middle of its sound
+        if (between) for (auto* side : {&wav.left, &wav.right}) std::fill(side->begin() + frames - 4410, side->begin() + frames, 0.0f); // or between two repeats of an echo
         std::vector<float> both(size_t(frames) * 2);
         for (uint32_t n = 0; n < frames; ++n) { both[2 * n] = wav.left[n]; both[2 * n + 1] = wav.right[n]; }
         const fs::path beside = file.string() + ".old"; // put in place, as the one there may be playing
@@ -254,6 +263,7 @@ static void print_again(const std::string& card, const std::string& plugin) {
         fs::rename(beside, file);
         auto record = *b.context().prints.find(0, clip);
         record.frames = frames;
+        record.full_tail = false;
         b.context().prints.put(record);
     };
     auto song = [&](Project& project, PatternBank& bank) { // two clips of one note into a loop that fades slowly
@@ -301,31 +311,46 @@ static void print_again(const std::string& card, const std::string& plugin) {
         CHECK(bytes_of(file) == old && *c.prints.find(0, 0) == *saved.find(0, 0));
         CHECK(b.printer->status().find("kept=plug-in did not open") != std::string::npos);
         fs::rename(plugin + ".away", plugin);
-        fs::create_directories(file.string() + ".part");
+        const auto next = file.parent_path() / print_file_name(0, 0, 2);
+        fs::create_directories(next.string() + ".part");
         b.freeze_sheet();
         CHECK(bytes_of(file) == old && b.printer->status().find("kept=could not write") != std::string::npos);
-        // Frozen again: made anew, whole.
+        // Frozen again: made anew, whole, beside the old one.
         b.freeze_sheet();
-        CHECK(whole(b, 0) && c.dirty);
-        const auto made = bytes_of(file);
+        CHECK(whole(b, 0) && c.dirty && file_of(b, 0) == next && bytes_of(file) == old);
+        const auto made = bytes_of(next);
         CHECK(made.compare(4096, old.size() - 4096, old, 4096) == 0); // up to where the old one stopped it is the same
-        // The project closed unsaved: its record has the old length, and it plays that much of the new file. The next
-        // freeze puts the record right.
+        // The project closed unsaved: it plays what it was saved with, and the new one is gone from its folder.
+        b.open(*project, *bank, path, saved);
+        CHECK(file_of(b, 0) == file && bytes_of(file) == old && *c.prints.find(0, 0) == *saved.find(0, 0) && !c.dirty);
+        b.swept();
+        CHECK(!fs::exists(next) && fs::exists(file));
+        b.freeze_sheet();
+        CHECK(whole(b, 0) && file_of(b, 0) == next && bytes_of(next) == made);
+        // An older build put its new one over the file, and the project was closed unsaved: its record has the old length,
+        // and it plays that much of it. The next freeze puts that right.
+        fs::copy_file(next, file, fs::copy_options::overwrite_existing);
         b.open(*project, *bank, path, saved);
         CHECK(bytes_of(file) == made && c.prints.find(0, 0)->frames == uint32_t(12 * rate) && !c.dirty);
         b.freeze_sheet();
-        CHECK(whole(b, 0) && bytes_of(file) == made);
+        CHECK(whole(b, 0));
         // One made here is unchanged however often it is frozen again.
         struct stat before {}, after {};
-        CHECK(::stat(file.c_str(), &before) == 0);
+        const auto stays = file_of(b, 0);
+        CHECK(::stat(stays.c_str(), &before) == 0);
         b.freeze_sheet();
-        CHECK(::stat(file.c_str(), &after) == 0 && before.st_ino == after.st_ino);
+        CHECK(file_of(b, 0) == stays && ::stat(stays.c_str(), &after) == 0 && before.st_ino == after.st_ino);
         // Taken out and put in again with Seq held is frozen again too.
         b.seq_pad(1);
         CHECK(c.prints.freeze[0].plays(1));
         cut(b, 1);
         b.seq_pad(1);
         CHECK(!c.prints.freeze[0].plays(1) && !whole(b, 1));
+        b.seq_pad(1);
+        CHECK(c.prints.freeze[0].plays(1) && whole(b, 1));
+        // Cut between two repeats of an echo, so that it ends on silence: an older build's all the same, and made anew.
+        cut(b, 1, true);
+        b.seq_pad(1);
         b.seq_pad(1);
         CHECK(c.prints.freeze[0].plays(1) && whole(b, 1));
     }
@@ -388,6 +413,394 @@ static void print_again(const std::string& card, const std::string& plugin) {
         CHECK(whole(b, 0));
     }
     std::printf("print-again ok\n");
+}
+
+// hdslaveOS: once a clip has a whole print, only the player freezing it again, with all it needs loaded, changes that. The
+// whole shell with its card, a kit (or the fixture's plug-in) frozen, saved and opened again.
+static void prints_kept(const std::string& top, const std::string& plugin, const std::string& part) {
+    dsp::device_rate.store(44100);
+    const std::string card = top + "/CARD", projects = card + "/Melodee/Projects", file = projects + "/K.mldp";
+    const fs::path prints = projects + "/K Prints", sample = card + "/Samples/Long.wav";
+    fs::create_directories(projects);
+    setenv("MELODEE_SAMPLES", card.c_str(), 1);
+    setenv("MELODEE_PROJECTS", projects.c_str(), 1);
+    setenv("MELODEE_INTERNAL", (top + "/internal").c_str(), 1);
+    setenv("MELODEE_INTERNAL_PROJECTS", (top + "/internal-projects").c_str(), 1);
+    HardwareMixer mixer;
+    Platform platform;
+    SystemServices services;
+    ClockIo clock;
+    CardShare share(services, card, top + "/mounts", top + "/gadget", top + "/saved");
+    PowerButton power;
+    JackDetect jacks;
+    UsbAudioOutput usb;
+    MidiPorts midi;
+    Hardware hw {mixer, platform, services, clock, share, power, jacks, usb, midi};
+    struct House {
+        Hardware& hw;
+        std::unique_ptr<EngineHost> host = std::make_unique<EngineHost>();
+        std::unique_ptr<PluginRack> rack;
+        std::unique_ptr<SampleLibrary> library;
+        std::unique_ptr<ProjectStore> store = std::make_unique<ProjectStore>();
+        std::unique_ptr<PrintEngine> printer;
+        std::unique_ptr<Shell> shell;
+        SurfaceLights lights;
+        std::array<int32_t, EngineHost::block * 2> audio {};
+        uint32_t now = 1000;
+        House(Hardware& hardware, const std::string& card) : hw(hardware) {
+            host->set_render_threads(0);
+            host->set_audio_format(44100, EngineHost::block);
+            rack = std::make_unique<PluginRack>(*host);
+            library = std::make_unique<SampleLibrary>(*host);
+            printer = std::make_unique<PrintEngine>(library.get());
+            printer->set_pager(&host->streams());
+            shell = std::make_unique<Shell>(*host);
+            shell->load_engine();
+            shell->set_library(library.get());
+            shell->set_store(store.get());
+            shell->set_printer(printer.get());
+            rack->set_card(card);
+            shell->set_plugins(rack.get());
+            until("the store", [&] { ProjectStore::View v; store->view(v); return v.settings_read && library->card() == card; });
+            shell->ui().settings.autosave = false;
+            shell->ui().settings.find_moved = Settings::FindOff;
+        }
+        ~House() {
+            shell->set_plugins(nullptr);
+            shell->set_printer(nullptr);
+            shell->set_store(nullptr);
+            shell->set_library(nullptr);
+        }
+        Context& c() { return shell->context(); }
+        void pass() {
+            library->service(hw);
+            store->service(hw);
+            shell->lights(lights, now += 5);
+            for (int n = 0; n < 2; ++n) host->render(audio.data(), EngineHost::block, 0.7f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        void until(const char* what, const std::function<bool()>& done) {
+            const auto end = std::chrono::steady_clock::now() + patience;
+            while (!done()) {
+                if (std::chrono::steady_clock::now() > end) throw std::runtime_error(std::string("not within the time: ") + what + " notice '" + shell->ui().notice + "' " + printer->status());
+                pass();
+            }
+        }
+        void rest() { // nothing asked of the printer or the card any more
+            until("rest", [&] { return !printer->busy() && !c().freeze_waiting && !c().freeze_pending(0) && !c().file_save_out(); });
+            for (int n = 0; n < 60; ++n) pass(); // and its sweep
+        }
+        void open(const std::string& path) {
+            c().project_path.clear(); // so one opened again is told apart
+            store->load(path);
+            until("opened", [&] { return c().project_path == path && !shell->ui().loading && c().samples_to_load >= sample_slots && !library->loads_waiting(); });
+            rest();
+        }
+        void freeze(PrintTail tail = PrintTail::Loop, bool deep = false) {
+            Context::PrintAsk ask;
+            ask.mode = Context::PrintAsk::Freeze; ask.all = true; ask.tail = tail; ask.deep = deep;
+            CHECK(c().freeze(ask));
+            rest();
+        }
+        void unfreeze() {
+            c().unfreeze(0);
+            until("live", [&] { return !c().frozen(0) && !host->active_freeze_serial(0); });
+        }
+        void velocity(uint8_t v) { c().edit_pattern(0, 0, "Edit", [&] { c().patterns.at[0][0].events.front().velocity = v; c().sync_pattern(0, 0); }); }
+        void save() {
+            c().save_project();
+            until("saved", [&] { return !c().file_save_out(); });
+            rest();
+        }
+        bool plays(unsigned track = 0) { return c().frozen(track) && host->active_freeze_serial(track); }
+        std::string notice() { return shell->ui().notice; }
+    };
+    auto bytes_of = [](const fs::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        CHECK(bool(in));
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto print_of = [&](House& h, unsigned track = 0) { // what the project's own print of the track's first clip holds
+        const auto* r = h.c().prints.find(track, 0);
+        CHECK(r != nullptr);
+        return bytes_of(prints / r->file);
+    };
+    auto listed = [&] {
+        std::vector<std::string> out;
+        for (const auto& e : fs::directory_iterator(prints)) out.push_back(e.path().filename().string());
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    unsigned clips = 1;
+    auto song = [&](bool kit) { // one note a bar, on track 1
+        auto p = std::make_unique<Project>();
+        auto b = std::make_unique<PatternBank>();
+        p->tempo = 1200;
+        auto& track = p->tracks[0];
+        if (kit) {
+            SampleData d;
+            std::vector<float> x(22050);
+            for (size_t i = 0; i < x.size(); ++i) x[i] = 0.5f * std::sin(6.2831853f * 220 * float(i) / 44100) * (1 - float(i) / 22050);
+            adopt(d, std::vector<float>(x), std::vector<float>(x), 44100);
+            fs::create_directories(sample.parent_path());
+            CHECK(write_wav(sample.string(), d).empty());
+            auto& ref = p->samples.edit(0);
+            std::snprintf(ref.path, sizeof(ref.path), "%s", sample.c_str());
+            std::snprintf(ref.name, sizeof(ref.name), "Long");
+            ref.frames = uint32_t(x.size());
+            load_sound(track, EngineKind::Sampler, 0);
+            track.pads[0].sample = 0; track.pads[0].end = 22050; track.pads[0].play = PadPlay::OneShot;
+        } else {
+            load_sound(track, EngineKind::Plugin, 0);
+            track.plugin = 0;
+            std::snprintf(p->plugins[0].path, sizeof(PluginRef::path), "%s", plugin.c_str());
+        }
+        Event e;
+        e.tick = 0; e.key = kit ? sampler_first_note : 57; e.velocity = 110; e.length = note_ticks(sixteenth_ticks * 2);
+        for (unsigned n = 0; n < clips; ++n, ++e.velocity) {
+            b->at[0][n].length = 16 * sixteenth_ticks;
+            CHECK(b->at[0][n].add(e));
+        }
+        const auto bytes = save_project(*p, *b);
+        std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    };
+    auto made = [&](bool kit, PrintTail tail = PrintTail::Loop, bool deep = false) { // frozen and saved once: what its print holds
+        song(kit);
+        House h(hw, card);
+        h.open(file);
+        h.freeze(tail, deep);
+        CHECK(h.plays());
+        h.save();
+        CHECK(!h.c().dirty);
+        return print_of(h);
+    };
+    auto away = [&](bool gone) { // every copy of the sample from the card, or back
+        const fs::path keep = fs::path(top) / "keep", copy = projects + "/K Samples";
+        for (const auto& [at, name] : {std::pair<fs::path, const char*> {card + "/Samples", "a"}, {copy, "b"}}) {
+            if (gone && fs::exists(at)) { fs::create_directories(keep); fs::rename(at, keep / name); }
+            if (!gone && fs::exists(keep / name)) { fs::remove_all(at); fs::rename(keep / name, at); }
+        }
+    };
+
+    if (part == "sample") { // the save copied the sample, so its print is of another path; then the sample is lost
+        const auto print = made(true, PrintTail::Ring);
+        const auto saved = bytes_of(file);
+        away(true);
+        {
+            House h(hw, card);
+            h.shell->ui().settings.autosave = true;
+            h.open(file);
+            CHECK(h.plays() && print_of(h) == print && !h.c().dirty);
+            for (int n = 0; n < 1500; ++n) h.pass();
+            CHECK(bytes_of(file) == saved && print_of(h) == print && listed().size() == 1);
+            // The player freezes it again, changed: refused, as it would be without that sound, and it says so.
+            h.shell->ui().settings.autosave = false;
+            h.unfreeze();
+            h.velocity(40);
+            h.freeze(PrintTail::Ring);
+            CHECK(!h.plays() && h.notice() == "T1 sample missing" && print_of(h) == print && listed().size() == 1);
+        }
+        away(false);
+        {
+            House h(hw, card);
+            h.open(file);
+            CHECK(h.plays() && print_of(h) == print && !h.c().dirty);
+            h.unfreeze();
+            h.freeze(PrintTail::Ring); // unchanged: its print still fits
+            CHECK(h.plays() && print_of(h) == print && listed().size() == 1);
+        }
+        // Its print gone too: nothing plays, yet the player froze it: it is tried again when the project is opened next.
+        fs::remove_all(prints);
+        away(true);
+        {
+            House h(hw, card);
+            h.open(file);
+            CHECK(!h.plays() && h.c().frozen(0) && !h.c().dirty && h.notice() == "T1 sample missing");
+        }
+        away(false);
+        {
+            House h(hw, card);
+            h.open(file);
+            CHECK(h.plays() && print_of(h) == print);
+        }
+    } else if (part == "plugin") { // and with its plug-in gone from the card
+        const auto print = made(false);
+        fs::rename(plugin, plugin + ".away");
+        House h(hw, card);
+        h.open(file);
+        CHECK(h.plays() && print_of(h) == print && !h.c().dirty);
+        h.unfreeze();
+        h.velocity(40);
+        h.freeze();
+        CHECK(!h.plays() && h.notice() == "T1 plug-in missing" && print_of(h) == print);
+        fs::rename(plugin + ".away", plugin);
+    } else if (part == "deep") { // deep frozen, its plug-in and its print gone: it stays so in the project, and is unfrozen at once
+        const auto print = made(false, PrintTail::Loop, true);
+        fs::rename(plugin, plugin + ".away");
+        fs::rename(prints, fs::path(top) / "prints");
+        {
+            House h(hw, card);
+            h.open(file);
+            CHECK(!h.plays() && h.c().deep(0) && !h.c().dirty && h.notice().find("lug-in missing") != std::string::npos && !(h.c().plugins_asleep() & 1));
+            h.unfreeze();
+            CHECK(!h.c().thawing && !h.c().freeze_live && h.c().dirty);
+        }
+        fs::rename(plugin + ".away", plugin);
+        House h(hw, card);
+        h.open(file); // the plug-in back: printed again
+        CHECK(h.plays() && h.c().deep(0) && print_of(h) == print && (h.c().plugins_asleep() & 1));
+    } else if (part == "partial") { // one of two prints gone, and the sample: the other plays, and the freeze stays as it is
+        clips = 2;
+        const auto print = made(true);
+        fs::remove(prints / "Track 1 A2.wav");
+        away(true);
+        {
+            House h(hw, card);
+            h.open(file);
+            CHECK(h.plays() && print_of(h) == print && h.c().prints.freeze[0].plays(1) && !h.c().dirty && h.notice() == "1 print missing");
+        }
+        away(false);
+        House h(hw, card);
+        h.open(file);
+        CHECK(h.plays() && fs::exists(prints / "Track 1 A2.wav") && h.notice() != "1 print missing");
+    } else if (part == "takes") { // unfrozen, changed, frozen, and closed unsaved: the project as it was saved plays its own print
+        const auto print = made(true);
+        std::string other;
+        {
+            House h(hw, card);
+            h.open(file);
+            h.unfreeze();
+            h.velocity(40);
+            h.freeze();
+            other = print_of(h);
+            CHECK(h.plays() && h.c().dirty && other != print);
+        }
+        // Beside it: what a print cut short left there, and files of the player's own.
+        const std::vector<std::string> own {"Notes.txt", "Track 1 A1 mine.wav", "Track 1 A1 mine.wav.part", "Track 1 A1.wav.bak"};
+        for (const auto& name : own) std::ofstream(prints / name) << "own";
+        std::ofstream(prints / "Track 1 A1.wav.part") << "cut short";
+        std::ofstream(prints / "Track 3 B12.wav.part") << "cut short";
+        {
+            House h(hw, card);
+            h.open(file);
+            CHECK(h.plays() && h.c().patterns.at[0][0].events.front().velocity == 110 && print_of(h) == print && !h.c().dirty);
+            auto left = own;
+            left.push_back("Track 1 A1.wav");
+            std::sort(left.begin(), left.end());
+            CHECK(listed() == left); // the discarded one is gone, and what was cut short
+            // Changed and saved: now the new one is the project's, and the last goes, but only once it is saved.
+            h.unfreeze();
+            h.velocity(40);
+            h.freeze();
+            CHECK(print_of(h) == other && fs::exists(prints / "Track 1 A1.wav"));
+            h.save();
+            CHECK(print_of(h) == other && listed().size() == own.size() + 1);
+        }
+        House h(hw, card);
+        h.open(file);
+        CHECK(h.plays() && h.c().patterns.at[0][0].events.front().velocity == 40 && print_of(h) == other);
+    } else if (part == "held") { // a freeze that fails on the way leaves the one that plays its prints, and its record
+        const auto print = made(true);
+        House h(hw, card);
+        h.open(file);
+        const auto record = *h.c().prints.find(0, 0);
+        h.c().play();
+        for (int n = 0; n < 4; ++n) h.pass();
+        CHECK(h.host->playing());
+        Context::PrintAsk ask; // another tail, so its print is made anew: it takes over at the next bar
+        ask.mode = Context::PrintAsk::Freeze; ask.all = true; ask.tail = PrintTail::Ring;
+        CHECK(h.c().freeze(ask));
+        const auto end = std::chrono::steady_clock::now() + patience;
+        while ((h.printer->busy() || h.c().freeze_waiting) && std::chrono::steady_clock::now() < end) { // printed, its bar not reached
+            h.library->service(hw);
+            h.shell->lights(h.lights, h.now += 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        h.shell->lights(h.lights, h.now += 1);
+        CHECK(h.c().freeze_pending(0) && *h.c().prints.find(0, 0) == record);
+        h.until("taken over", [&] { return !h.c().freeze_pending(0); });
+        CHECK(h.c().prints.find(0, 0)->tail == PrintTail::Ring && print_of(h) != print);
+    } else if (part == "export") { // an export takes its prints Post FX and as a loop: a frozen clip keeps its own
+        const auto print = made(false, PrintTail::Ring);
+        House h(hw, card);
+        h.open(file);
+        for (int n = 0; n < 2; ++n) {
+            h.c().export_project("Out", true);
+            h.until("exported", [&] { return !h.c().export_waiting && !h.store->exporting(); });
+            h.rest();
+            CHECK(h.plays() && h.c().prints.find(0, 0)->tail == PrintTail::Ring && print_of(h) == print);
+        }
+        h.save();
+        CHECK(print_of(h) == print);
+    } else if (part == "rate") { // another device rate: printed for it, and the first is there when the rate comes back
+        const auto print = made(true);
+        House h(hw, card);
+        h.open(file);
+        auto to = [&](unsigned rate) {
+            h.host->set_audio_format(rate, EngineHost::block);
+            CHECK(h.c().reformat());
+            for (int n = 0; n < 20; ++n) h.pass();
+            h.until("frozen again", [&] { return h.plays() && !h.c().freeze_restoring; });
+            h.rest();
+        };
+        to(48000);
+        CHECK(h.c().prints.find(0, 0)->rate == 48000 && listed().size() == 2);
+        h.save();
+        away(true); // and nothing can be printed any more
+        to(44100);
+        CHECK(h.c().prints.find(0, 0)->rate == 44100 && print_of(h) == print);
+        h.save();
+        h.open(file);
+        CHECK(h.plays() && print_of(h) == print && listed().size() == 2);
+        dsp::device_rate.store(44100);
+    } else if (part == "tracks") { // its sample gone: moved, its prints go along; copied over and taken back, they are back
+        const auto print = made(true);
+        away(true);
+        House h(hw, card);
+        h.open(file);
+        CHECK(h.plays() && print_of(h) == print);
+        move_track(h.c(), 0, 4);
+        h.rest();
+        CHECK(h.plays(4) && print_of(h, 4) == print && !h.c().frozen(0));
+        h.save();
+        h.open(file);
+        CHECK(h.plays(4) && print_of(h, 4) == print);
+        h.c().undo(); // nothing: another opening
+        move_track(h.c(), 4, 0);
+        h.rest();
+        CHECK(h.plays() && print_of(h) == print);
+        h.c().undo(); // and with an undo and a redo
+        h.rest();
+        CHECK(h.plays(4) && print_of(h, 4) == print);
+        h.c().redo();
+        h.rest();
+        CHECK(h.plays() && print_of(h) == print);
+        h.c().project.tracks[1] = h.c().project.tracks[0]; // another kit, its note softer
+        h.c().patterns.at[1] = h.c().patterns.at[0];
+        h.c().patterns.at[1][0].events.front().velocity = 30;
+        copy_track(h.c(), 1, 0);
+        h.rest();
+        CHECK(!h.plays() && h.notice() == "T1 sample missing"); // the copy is another sound, not to be printed
+        h.c().undo();
+        h.rest();
+        CHECK(h.plays() && h.c().patterns.at[0][0].events.front().velocity == 110 && print_of(h) == print);
+        h.c().redo();
+        h.rest();
+        CHECK(!h.plays() && h.c().patterns.at[0][0].events.front().velocity == 30);
+        h.c().undo();
+        h.rest();
+        h.save();
+        away(false);
+        h.open(file);
+        CHECK(h.plays() && print_of(h) == print);
+        h.c().project.tracks[1] = h.c().project.tracks[0];
+        h.c().patterns.at[1] = h.c().patterns.at[0];
+        h.c().patterns.at[1][0].events.front().velocity = 30;
+        copy_track(h.c(), 1, 0);
+        h.rest();
+        CHECK(h.plays() && print_of(h) != print); // with its sample there, printed
+    } else CHECK(false);
+    std::printf("prints-%s ok\n", part.c_str());
 }
 
 // The sample library already holds the short stereo kick. The first hit must fill a clean
@@ -1330,6 +1743,7 @@ int main(int argc, char** argv) {
     }
     if (mode == "native-ring") { native_ring_wav(card, plugin); return 0; }
     if (mode == "print-again") { print_again(card, plugin); return 0; }
+    if (mode.rfind("prints-", 0) == 0) { prints_kept(card, plugin, mode.substr(7)); return 0; }
     if (mode == "stale-stage") { stale_stage(card, plugin); return 0; }
     if (mode == "picker-art") { picker_art(card, plugin); return 0; }
     if (mode == "song-take-start") { song_take_start(card); return 0; }

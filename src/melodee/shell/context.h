@@ -684,6 +684,18 @@ public:
     // taken in, often, from the shell's tick.
     PrintEngine* printer = nullptr;
     PrintTable prints;
+    // hdslaveOS: a print never takes another's file (shell/print_engine.cpp), so the project on the card plays its own
+    // whatever is printed after it was saved. `prints_saved`: the files that one names. `held_prints`: prints of a freeze that is
+    // to take over from the one playing: the project's once it does (confirm_freeze()), else let go. `export_prints`:
+    // what an export under way printed. A file none of them names, nor the project nor an undo step (print_files_named()), is
+    // removed from the Prints folder (`prints_sweep`), once no print and no save is under way.
+    struct HeldPrint { PrintRecord record; uint32_t serial = 0; bool standing = false; };
+    std::array<std::vector<HeldPrint>, track_count> held_prints {};
+    PrintTable export_prints;
+    std::vector<std::string> prints_saved;
+    bool prints_sweep = false;
+    std::vector<std::string> print_files_named() const;
+    void keep_print(const PrintRecord& record, bool standing); // a print made, in the project; `standing`: of a clip that has not changed
     // Freeze plan F3, audio tracks (shell/audio_jobs.cpp): the thread that maps their takes and writes new ones (made
     // once the app's print engine is set: none in the host tests), what each track's pack was made from, which were
     // let go by the audio thread (a track load, another project), the take armed or recording (-1 none) and whether the
@@ -808,7 +820,7 @@ public:
     void request_freeze(unsigned track, const TrackFreeze& selection, const ClipSet& again = {}); // `again`: the clips the player freezes (PrintJob::again)
     void cancel_freeze_request(unsigned track);
     void finish_freeze_sheet(unsigned track);
-    void reject_freeze(unsigned track, const std::string& error);
+    void reject_freeze(unsigned track, const std::string& error, bool nothing = false); // `nothing`: there is nothing to freeze
     void clear_submitted_freeze(unsigned track);
     void confirm_freeze(unsigned track);
     bool freeze_pending(unsigned track) const {
@@ -847,6 +859,9 @@ public:
     std::array<TrackFreeze, track_count> freeze_submitted {}; // waiting for the engine's bar-line decision
     std::array<uint32_t, track_count> freeze_submitted_serial {};
     uint32_t freeze_waiting = 0, freeze_restoring = 0, unfreeze_waiting = 0;
+    // hdslaveOS: tracks whose freeze could not be taken up again (a project opened without a plug-in or a sample, another
+    // rate): they play live, their plug-ins loaded, and stay frozen in the project, to be tried again when it is opened.
+    uint32_t freeze_live = 0;
     uint32_t last_print_underruns = 0, last_print_loss_at = 0;
     // The clips without notes a deep freeze prints by itself once the track plays them (print_tick()), apart from its
     // freeze until they are printed. Not saved; let go with a project load, a new freeze and a track put in its place (restore_track()).
@@ -976,6 +991,7 @@ public:
         std::string path, name, audio_sent; // the file it writes, the name and takes' place it gave the project
         bool temp = false, other = false, gone = false; // gone: its file deleted since (DELETE of the open project)
         bool changed = false;               // the project had changes as it was asked for (`dirty`)
+        std::vector<std::string> prints;    // hdslaveOS: the print files it names (prints_saved once it is written)
     };
     struct SaveAnchor {
         std::string path, name, audio_sent;
