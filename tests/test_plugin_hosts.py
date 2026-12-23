@@ -377,7 +377,7 @@ class PluginHostTests(unittest.TestCase):
     def test_a_print_is_replaced_silenced_or_dropped_by_the_player_alone(self):
         """hdslaveOS: a sample or plug-in gone, a freeze not saved, an export, another rate, a track moved or copied over."""
         for part in ("sample", "unmarked", "plugin", "deep", "partial", "takes", "held", "export", "rate", "tracks",
-                     "moved", "older", "carried", "folder", "flush", "own", "race", "saveas"):
+                     "moved", "older", "carried", "folder", "flush", "own", "named", "race", "late", "saveas"):
             with self.subTest(part=part):
                 self.run_rack_fixture("prints-" + part)
 

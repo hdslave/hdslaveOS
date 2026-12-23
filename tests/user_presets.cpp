@@ -1063,6 +1063,49 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             }
             away(false);
         }
+    } else if (part == "named") { // a new print goes by no name that anything gives, though its file is gone from the card
+        made(true);
+        House h(hw, card);
+        h.open(file);
+        fs::remove(prints / "Track 1 A1.wav");
+        for (unsigned take : {2u, 3u}) { // the project's own record names it, then only the project as it was saved
+            h.unfreeze();
+            h.velocity(uint8_t(30 + 10 * take));
+            h.freeze();
+            CHECK(h.plays() && h.c().prints.find(0, 0)->file == print_file_name(0, 0, take));
+        }
+    } else if (part == "late") { // another track's content put in the place of one whose new print is ready, but not heard of yet
+        tracks = 3;
+        made(true);
+        std::string first, other;
+        {
+            House h(hw, card);
+            h.open(file);
+            for (unsigned t : {1u, 2u}) h.freeze(PrintTail::Loop, false, t);
+            first = sound_of(print_of(h, 1));
+            other = sound_of(print_of(h, 2));
+            CHECK(first != other);
+            h.unfreeze(2);
+            h.save();
+        }
+        for (const bool freeze : {true, false}) { // frozen again, or only printed (melodee-print, an export)
+            House h(hw, card);
+            h.open(file);
+            Context::PrintAsk ask;
+            ask.track = 1; ask.all = true; ask.tail = PrintTail::Cut;
+            if (freeze) h.ask_freeze(PrintTail::Ring, false, 1);
+            else h.c().print(ask);
+            h.until("a job", [&] { return !h.c().freeze_waiting; });
+            const auto end = std::chrono::steady_clock::now() + patience;
+            while (h.printer->busy() && std::chrono::steady_clock::now() < end) {
+                h.library->service(hw);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CHECK(!h.printer->busy() && h.plays(1) && sound_of(print_of(h, 1)) == first);
+            for (unsigned t : {0u, 1u}) copy_track(h.c(), 2, t); // track 1's is printed first, and track 2's looked at after
+            h.rest();
+            for (unsigned t : {0u, 1u}) CHECK(h.plays(t) && sound_of(print_of(h, t)) == other);
+        }
     } else if (part == "folder") { // the Prints folder damaged: it is read as far as it goes, and nothing in it is removed
         const auto print = made(true);
         write_file(prints / "Track 2 A1.wav", print); // named by nothing
@@ -1150,12 +1193,13 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         const auto theirs = save_project(*p, *b, nullptr, &table);
         for (const bool none : {false, true}) { // or with none of that name
             write_file(prints / "Track 9 A1.wav", print);
+            write_file(prints / "Track 9 A2.wav", print); // which it does not name: a session's there, not saved yet
             if (none) fs::remove(file);
             else write_file(file, std::string(theirs.begin(), theirs.end()));
             h.unfreeze();
             h.velocity(uint8_t(none ? 60 : 50));
             h.freeze();
-            CHECK(h.plays() && bytes_of(prints / "Track 9 A1.wav") == print);
+            CHECK(h.plays() && bytes_of(prints / "Track 9 A1.wav") == print && fs::exists(prints / "Track 9 A2.wav"));
         }
         h.save(); // this one's again
         CHECK(!fs::exists(prints / "Track 9 A1.wav") && listed().size() == stay.size());
