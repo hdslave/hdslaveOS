@@ -1203,10 +1203,7 @@ void SampleLibrary::take_service() {
         else if (!root.empty()) {
             std::error_code error;
             fs::create_directories(root + "/Recorded", error);
-            for (unsigned n = 1; n < 10000 && take_path.empty(); ++n) { // the first free number, so earlier sessions' stay
-                const std::string name = root + "/Recorded/TAKE " + std::to_string(n) + ".wav";
-                if (!fs::exists(name, error)) take_path = name;
-            }
+            take_path = numbered_path(root + "/Recorded/TAKE", ".wav"); // the first free number, so earlier sessions' stay
         }
         take_file.set_dither(false);
         take_mono = stock_record() && host.record_source() == unsigned(InputSource::Mic); // the stock app's mic take: one channel
@@ -1281,13 +1278,9 @@ void SampleLibrary::land(unsigned slot, std::unique_ptr<SampleData> data, unsign
         std::error_code error;
         std::string dir = root + "/" + folder;
         fs::create_directories(dir, error);
-        // The first free number, so the ones from earlier sessions stay.
-        for (unsigned n = 1; n < 10000 && path.empty(); ++n) {
-            auto name = dir + "/" + stem + " " + std::to_string(n) + ".wav";
-            if (fs::exists(name, error)) continue;
-            loaded.name = std::string(stem) + " " + std::to_string(n);
-            path = name;
-        }
+        path = numbered_path(dir + "/" + stem, ".wav"); // the first free number, so the ones from earlier sessions stay
+        if (path.empty()) loaded.error = "not saved: no free name";
+        else loaded.name = fs::path(path).stem().string();
     }
     // Kept and written at its own rate.
     auto failed = keep_capture(*data, rate, path);

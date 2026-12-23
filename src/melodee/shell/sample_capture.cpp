@@ -7,6 +7,7 @@
 // allocation and file write is here.
 #include "melodee/engine/engine_host.h"
 #include "melodee/shell/app_profile.h"
+#include "melodee/shell/folder_entries.h"
 #include "melodee/shell/notice.h"
 #include "melodee/shell/sample_library.h"
 #include "melodee/shell/sample_memory.h"
@@ -138,10 +139,7 @@ void SampleLibrary::drain_render() {
                 if (!root.empty()) {
                     std::error_code error;
                     fs::create_directories(root + "/Recorded", error);
-                    for (unsigned n = 1; n < 10000 && render_path.empty(); ++n) {
-                        const std::string name = root + "/Recorded/RESAMPLE " + std::to_string(n) + ".wav";
-                        if (!fs::exists(name, error)) render_path = name;
-                    }
+                    render_path = numbered_path(root + "/Recorded/RESAMPLE", ".wav");
                     render_written = !render_path.empty() && render_file.open(render_path, render_rate, 32);
                     if (!render_written) render_path.clear();
                 }
