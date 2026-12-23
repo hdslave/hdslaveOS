@@ -2566,6 +2566,15 @@ int main(int argc, char** argv) {
         tap(SurfaceButton::Mute);
         CHECK(!project.chain(0).slots[0].bypass && !ui.mute_latch);
         full_page();
+        c.prints.freeze[0].state = FreezeState::Deep; // its track deep-frozen under it: its plug-ins are let go
+        c.prints.freeze[0].set(0, true);
+        wait([&] { return rack->asleep(gain) && ui.plugin_panel.entry == gain && ui.plugin_panel.status == PluginStatus::None; });
+        tick();
+        CHECK(!ui.fx_panel);
+        tap(SurfaceButton::Plus);
+        CHECK(ui.fx_cursor[UiState::cursor_of(0)] == 1);
+        c.prints.freeze[0] = {};
+        wait([&] { return ready(gain); });
         shell->set_plugins(nullptr);
         return 0;
     }
