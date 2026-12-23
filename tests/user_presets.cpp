@@ -730,6 +730,14 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         CHECK(!shell->ui().print_sheet.printing);
         selected(1);
 
+        // Frozen again and called off just as its pack is ready, not yet taken: the pack that plays stays.
+        const uint32_t playing = host->active_freeze_serial(0);
+        prepare(1);
+        c.print_sheet_cancel();
+        for (int k = 0; k < 8; ++k) deliver();
+        selected(1);
+        CHECK(playing && host->active_freeze_serial(0) == playing);
+
         fill_queue();
         c.open_print_sheet();
         c.print_sheet_unfreeze();
@@ -1050,6 +1058,14 @@ int main(int argc, char** argv) {
         slot.kind = plugin_effect_kind;
         slot.params[0] = 2;
         if (deaf) project.plugins[2].transport = false; // TRANSPORT off: it hears the song stopped throughout
+    }
+    if (slept) { // and Test Notes in a MIDI FX slot of MIDI track 4
+        project.plugins[4] = ref;
+        project.plugins[4].id = clap_id_hash("org.melodee.test.notes");
+        load_sound(project.tracks[3], EngineKind::Midi, 0);
+        auto& slot = project.tracks[3].note_fx.slots[0];
+        slot.kind = NoteFxKind::Plugin;
+        slot.params[0] = 4;
     }
     if (mode == "turn-effect") { // Test Gain on track 1's chain too
         project.plugins[3] = ref;
@@ -1564,6 +1580,29 @@ int main(int argc, char** argv) {
         for (int k = 0; k < 20; ++k) tick();
         CHECK(row_of("Ab.clap") >= 0 && int(ui.plugins_cursor) == row_of("C.clap"));
         unsetenv("MELODEE_TEST_SLOW_OPEN");
+
+        // Asked first (the stock profile), another folder listed before the answer: the one asked about is loaded, as
+        // it is still on the card. One taken off the card meanwhile is not.
+        app_profile().stock_controls = true;
+        const std::string had = loaded();
+        for (const bool there : {true, false}) {
+            open_picker();
+            rack->browse(folder.string()); // it opens on the folder it was left on
+            wait([&] { return fs::path(rack->view().folder).filename() == "Plugins" && row_of("Ab.clap") >= 0; });
+            listed("Plugins", false);
+            cursor_on(there ? "Ab.clap" : "D.clap");
+            const std::string before = loaded();
+            tap(SurfaceButton::WheelPush);
+            CHECK(ui.ask == UiState::Ask::ReplacePlugin && loaded() == before && before == (there ? had : "Ab.clap"));
+            if (!there) fs::remove(folder / "D.clap");
+            rack->browse((folder / "Beta").string());
+            wait([&] { return fs::path(rack->view().folder).filename() == "Beta" && rack->view().files.size() == 1; });
+            tap(SurfaceButton::TopRight); // REPLACE
+            CHECK(ui.ask == UiState::Ask::None && loaded() == "Ab.clap");
+            CHECK(there || std::string(ui.notice) == "Not found");
+            wait([&] { return ready(entry); });
+        }
+        app_profile().stock_controls = false;
         shell->set_plugins(nullptr);
         return 0;
     }
@@ -2402,16 +2441,24 @@ int main(int argc, char** argv) {
         const auto chained = clock_of(3);
         CHECK(chained.calls > unplayed.calls);
         CHECK(chained.steady - unplayed.steady - unplayed.frames >= double(unplayed_blocks) * EngineHost::block);
-        // Track 1's Test Sine played while its pattern plays, in parts of a block where a note's frame falls: each call's
-        // steady_time is the one before's plus the frames of that one before, whatever their sizes.
         struct Parts { double steady, frames, prior_steady, prior_frames, gaps, fewest; };
-        auto parts = [&] {
-            auto bytes = rack->state(entry);
+        auto parts_of = [&](unsigned at) {
+            auto bytes = rack->state(at);
             CHECK(bytes.size() == 4 + 15 * sizeof(double));
             std::array<double, 15> v;
             std::memcpy(v.data(), bytes.data() + 4, sizeof(v));
             return Parts {v[6], v[7], v[11], v[12], v[13], v[14]};
         };
+        // Track 4's Test Notes, a MIDI FX: run every block, each counted once.
+        wait([&] { return ready(4); });
+        const auto noted = clock_of(4);
+        for (int k = 0; k < 50; ++k) tick();
+        const auto notes = parts_of(4);
+        CHECK(clock_of(4).calls >= noted.calls + 50 && notes.steady == notes.prior_steady + notes.prior_frames);
+        CHECK(notes.steady - noted.steady == double(clock_of(4).calls - noted.calls) * EngineHost::block);
+        // Track 1's Test Sine played while its pattern plays, in parts of a block where a note's frame falls: each call's
+        // steady_time is the one before's plus the frames of that one before, whatever their sizes.
+        auto parts = [&] { return parts_of(entry); };
         CHECK(host->send({Command::Type::Play}));
         for (int k = 0; k < 20; ++k) tick(); // awake now, the song playing
         const double gaps = parts().gaps;
@@ -2593,6 +2640,9 @@ int main(int argc, char** argv) {
             tap(SurfaceButton::WheelPush);
             unchanged();
             tap(SurfaceButton::Minus);
+            unchanged();
+            ui.plugin_panel.screen_set.sets = 1; // as a page that turns knobs of its own (a Schwung module's file, say)
+            CHECK(c.plugin_screen_pot(0, 2));
             unchanged();
             CHECK(values(entry) == as_was);
         };

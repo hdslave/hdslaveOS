@@ -633,8 +633,7 @@ public:
     uint32_t plugin_panel_at = 0;
     unsigned plugin_view_seen = ~0u;
     std::vector<std::pair<std::string, int32_t>> plugin_rows_seen; // the list's rows as last seen: path and id
-    std::string plugin_asked; // the plug-in Ask::ReplacePlugin asks about: its path, and its id in a bundle of several
-    int32_t plugin_asked_id = 0;
+    std::shared_ptr<const PluginFile> plugin_asked; // the plug-in Ask::ReplacePlugin asks about, as it was listed
     unsigned plugin_card_seen = 0; // the web page's changes to the card the picker has listed again for
     bool plugin_came_back = true; // false after going up (or a web page change), until the cursor lands on the row asked for
     // Where the plug-in list was left for each kind of slot (an instrument's, an effect's; a MIDI FX's has a list of its

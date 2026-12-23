@@ -4585,13 +4585,15 @@ int preview(const std::string& folder, const std::vector<std::string>& names) {
 
 // Melodee's plug-in screen (sdk/melodee-screen/melodee_screen.h), as the MPC would show it: PLUGIN (a .clap) opened through the
 // rack on a PLUGIN track, its Edit page in view, then STEPS one after another, each a control as the hands use it:
-// wheel:N, push, minus, plus, shift (held; again, let go), k1:V k2:V k3:V (a pot to 0..127), play, stop, pad:N (1-16,
-// hit and let go: the track's note), wait:MS, edit or stage
+// wheel:N, push, minus, plus, mute, erase (tapped), shift (held; again, let go), k1:V k2:V k3:V (a pot to 0..127), play,
+// stop, pad:N (1-16, hit and let go: the track's note), wait:MS, edit or stage
 // (the page: Edit, or Stage's EDIT), and png:NAME, the screen as it is drawn into DIR/NAME.png and @2x. Each png says
 // what Melodee holds: MELODEE_PLUGIN_SCREEN NAME screen=0|1 knobs=K1,K2,K3 (places among the shown parameters)
 // serial=N pixel=0xAARRGGBB (the picture's, at 0,5) page=0xAARRGGBB (the screen's there, row 27) low=0xAARRGGBB (the
 // screen's at 0,230, under the knobs' overlays) bar=W (row 1's white) bar2=W (row 2's) asleep=0|1 (the plug-in skipped
-// its last block as idle: plugin/idle_gate.h).
+// its last block as idle: plugin/idle_gate.h) keys=N (the printed keys its page takes: screen_key_mute, screen_key_erase)
+// there=0|1 (it is still on its track or chain) latch=0|1 (mute mode latched) pads=C,... (the colours it lights the 16
+// pads in, "-" none of its own).
 int plugin_screen_rack(const std::string& plugin, const std::string& folder, const std::vector<std::string>& steps) {
     // Its RAM copy somewhere of its own, and the plug-in support unpacked beside it (plugin/plugin_support.cpp): both
     // removed when it is done, after the rack (declared first, so gone last), as nothing else will.
@@ -4685,8 +4687,8 @@ int plugin_screen_rack(const std::string& plugin, const std::string& folder, con
         bool input = true;
         if (what == "wheel") control(SurfaceControl::Wheel, 0, std::atoi(arg.c_str()));
         else if (what == "push") { button(SurfaceButton::WheelPush, true); tick(20); button(SurfaceButton::WheelPush, false); }
-        else if (what == "minus" || what == "plus") {
-            auto b = what == "minus" ? SurfaceButton::Minus : SurfaceButton::Plus;
+        else if (what == "minus" || what == "plus" || what == "mute" || what == "erase") {
+            auto b = what == "minus" ? SurfaceButton::Minus : what == "plus" ? SurfaceButton::Plus : what == "mute" ? SurfaceButton::Mute : SurfaceButton::Erase;
             button(b, true); tick(20); button(b, false);
         }
         else if (what == "shift") { shift = !shift; button(SurfaceButton::Shift, shift); }
@@ -4742,16 +4744,25 @@ int plugin_screen_rack(const std::string& plugin, const std::string& folder, con
                 while (bar < picture_width && picture->pixels[picture_width + bar] == 0xffffffffu) ++bar;
                 while (bar2 < picture_width && picture->pixels[2 * picture_width + bar2] == 0xffffffffu) ++bar2;
             }
-            std::printf("MELODEE_PLUGIN_SCREEN %s screen=%d area=%u knobs=%s,%s,%s serial=%u pixel=0x%08x page=0x%08x low=0x%08x bar=%u bar2=%u asleep=%d\n",
+            std::string pads;
+            for (unsigned p = 0; snapshot->ui.plugin_pads_on && p < 16; ++p) {
+                char colour[12];
+                std::snprintf(colour, sizeof colour, "%s%06x", p ? "," : "", unsigned(snapshot->ui.plugin_pads[p]));
+                pads += colour;
+            }
+            if (pads.empty()) pads = "-";
+            std::printf("MELODEE_PLUGIN_SCREEN %s screen=%d area=%u knobs=%s,%s,%s serial=%u pixel=0x%08x page=0x%08x low=0x%08x bar=%u bar2=%u asleep=%d keys=%u there=%d latch=%d pads=%s\n",
                         arg.c_str(), int(panel.screen), picture ? unsigned(picture->area) : 0u,
                         panel.params[0].used ? panel.params[0].name : "-",
                         panel.params[1].used ? panel.params[1].name : "-",
                         panel.params[2].used ? panel.params[2].name : "-",
                         picture ? picture->serial : 0u,
                         pixel, unsigned(shown.getPixelAt(0, int(ui::zone::header_y) + 5).getARGB()),
-                        unsigned(shown.getPixelAt(0, 230).getARGB()), bar, bar2, int(rack->idling(0)));
+                        unsigned(shown.getPixelAt(0, 230).getARGB()), bar, bar2, int(rack->idling(0)), unsigned(rack->screen_keys(0)),
+                        int(is_effect ? track.fx.slots[0].kind == plugin_effect_kind : track.engine == EngineKind::Plugin && track.plugin == 0),
+                        int(snapshot->ui.mute_latch), pads.c_str());
         } else {
-            std::fprintf(stderr, "unknown step %s: use wheel:N push minus plus shift k1:V k2:V k3:V wait:MS edit stage strip png:NAME\n", step.c_str());
+            std::fprintf(stderr, "unknown step %s: use wheel:N push minus plus mute erase shift k1:V k2:V k3:V wait:MS edit stage strip png:NAME\n", step.c_str());
             return 2;
         }
         if (input) { // its next picture (if it draws one), then the panel's next refresh

@@ -275,7 +275,7 @@ void Context::print_tick() {
         const unsigned t = ready.track % track_count;
         // A freeze asked for, or new clips of a deep freeze that plays on meanwhile (added_prints).
         const bool freeze_job = freeze_requested[t].frozen();
-        const PrintEnd end = print_end(ready.serial == freeze_serial[t] && (freeze_job || frozen(t)), ready.project_path == project_path, ready.pack != nullptr);
+        const PrintEnd end = print_end(ready.serial == freeze_serial[t] && print_wanted(freeze_job, frozen(t), ready.added), ready.project_path == project_path, ready.pack != nullptr);
         if (end != PrintEnd::Ready) {
             printer->discard(ready.pack);
             print_lost(end, added_prints[t], freeze_waiting, t, ready.added); // renamed meanwhile: asked for again

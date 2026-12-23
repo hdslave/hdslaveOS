@@ -134,12 +134,15 @@ void do_asked(Context& c, UiState::Ask kind) {
     else if (kind == UiState::Ask::ClearTrack) clear_track(c, unsigned(ui.ask_target)); // Pad Bank held + Erase + pad
     else if (kind == UiState::Ask::DeleteFile) delete_asked(c);    // shell/delete_jobs.h: Erase in a browser
     else if (kind == UiState::Ask::RemoveModule) c.module_remove_asked(); // GET MORE's REMOVE (shell/module_jobs.cpp)
-    else if (kind == UiState::Ask::ReplacePlugin && c.plugins) { // the plug-in asked about, wherever its row is by now
+    else if (kind == UiState::Ask::ReplacePlugin && c.plugins && c.plugin_asked) { // the plug-in asked about, wherever its row is by now
         const auto view = c.plugins->view();
-        const auto file = std::find_if(view.files.begin(), view.files.end(), [&](const PluginFile& f) { return f.path == c.plugin_asked && f.id == c.plugin_asked_id; });
+        const PluginFile asked = *c.plugin_asked;
+        const auto file = std::find_if(view.files.begin(), view.files.end(), [&](const PluginFile& f) { return f.path == asked.path && f.id == asked.id; });
+        std::error_code none;
         // The yes is for the track asked about: with another in hand since, that one is asked about first.
         ui.plugin_replace = c.plugin_asked_track < 0 || c.plugin_asked_track == int(ui.track % track_count);
         if (file != view.files.end()) c.choose_plugin(*file);
+        else if (std::filesystem::exists(asked.path, none)) c.choose_plugin(asked); // hdslaveOS: another folder listed meanwhile
         else c.notice(ui::Icon::PlugBroken, "Not found"); // gone from the card meanwhile
         ui.plugin_replace = false;
     }

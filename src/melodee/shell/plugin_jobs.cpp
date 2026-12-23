@@ -279,8 +279,7 @@ void Context::choose_plugin(const PluginFile& file) {
         // Another plug-in over one in use, or over a track's other sound: its sound and settings go (undo brings them
         // back); the stock profile asks first, and for this track only (shell/ask.cpp)
         std::snprintf(ui.ask_name.data(), ui.ask_name.size(), "%s", over_sound ? sound_name.c_str() : project.plugins[size_t(entry)].name);
-        plugin_asked = file.path;
-        plugin_asked_id = file.id;
+        plugin_asked = std::make_shared<const PluginFile>(file);
         plugin_asked_track = instrument ? int(ui.track % track_count) : -1;
         ask(*this, UiState::Ask::ReplacePlugin, int(ui.plugins_cursor));
         return;
@@ -787,6 +786,7 @@ bool Context::plugin_screen_knob(unsigned index, int delta) {
     const auto at = plugin_screen_place(project, ui, prints.freeze);
     if (at.entry < 0 || at.area != 0 || !plugins || !ui.plugin_panel.screen || index >= 8) return false;
     if (!(plugins->screen_keys(unsigned(at.entry)) & screen_key_knobs)) return false;
+    if (delta && frozen_plugin_edit(unsigned(at.entry))) return true; // as plugin_screen_input()
     return send_screen_input(unsigned(at.entry), {ScreenKey::Knob, int32_t(delta), ui.shift, uint8_t(index)});
 }
 
@@ -804,6 +804,7 @@ bool Context::plugin_screen_pad(bool pressure, unsigned index, int value) {
     if (!(keys & screen_key_knobs)) return false;
     const bool taken = keys & screen_key_pads;
     if (pressure && !taken) return false; // a pad pressed harder is the track's, unless the pads are the page's keys
+    if (taken && value && frozen_plugin_edit(unsigned(at.entry))) return true; // its key; one let go is handed on
     return send_screen_input(unsigned(at.entry), {pressure ? ScreenKey::Pressure : ScreenKey::Pad, int32_t(value), ui.shift, uint8_t(index)}) && taken;
 }
 
@@ -897,6 +898,7 @@ bool Context::plugin_screen_up() {
 bool Context::plugin_screen_pot(unsigned k, int detents) {
     const auto at = plugin_screen_place(project, ui, prints.freeze);
     if (at.entry < 0 || !plugins || !ui.plugin_panel.screen || !ui.plugin_panel.screen_set.sets || k >= 3) return false;
+    if (detents && frozen_plugin_edit(unsigned(at.entry))) return true; // as plugin_screen_input()
     return send_screen_input(unsigned(at.entry), {ScreenKey::Pot, int32_t(detents), ui.shift, uint8_t(k)});
 }
 

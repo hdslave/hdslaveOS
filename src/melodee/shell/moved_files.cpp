@@ -74,8 +74,11 @@ void MovedFiles::post(Job job) {
             index.abort = &interrupt_;
             thread = std::thread(&MovedFiles::run, this);
         }
-        if (job.search) search_wanted = std::make_unique<Job>(std::move(job)); // the one waiting, if any, goes below
-        else checks_.push_back(std::move(job));
+        if (job.search) {
+            looked_.store(0, std::memory_order_relaxed); // the last search's counts are not this one's
+            matched_.store(0, std::memory_order_relaxed);
+            search_wanted = std::make_unique<Job>(std::move(job)); // the one waiting, if any, goes below
+        } else checks_.push_back(std::move(job));
     }
     wake.notify_all();
 }

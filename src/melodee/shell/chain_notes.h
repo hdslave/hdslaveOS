@@ -135,6 +135,9 @@ inline bool prints_landed(TrackFreeze& f, AddedPrints& more, const ClipSet& adde
 // opened: each gives the track a new serial). Renamed: the project is saved under another name since, its serials as they were.
 // NotSent: the audio thread's queue was full.
 enum class PrintEnd : uint8_t { Ready, Replaced, Renamed, Failed, NotSent };
+// Whether a job that has ended is still wanted: the freeze asked for, or new clips (`added`) of the one that plays on. A
+// freeze called off has neither, its track frozen as before or not.
+inline bool print_wanted(bool asked, bool frozen, const ClipSet& added) { return asked || (frozen && added != ClipSet {}); }
 inline PrintEnd print_end(bool same_serial, bool same_path, bool pack) {
     return !same_serial ? PrintEnd::Replaced : !same_path ? PrintEnd::Renamed : pack ? PrintEnd::Ready : PrintEnd::Failed;
 }

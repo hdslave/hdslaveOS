@@ -15316,6 +15316,8 @@ void chain_notes() {
             CHECK(!end(PrintEnd::Replaced) && more.adding == had && more.failed == bits({60})); // the sets are the later ask's
             CHECK(end(PrintEnd::NotSent) == own && more.adding == ClipSet {} && more.failed == bits({60})); // a full queue
             CHECK(print_end(true, true, false) == PrintEnd::Failed && print_end(true, true, true) == PrintEnd::Ready);
+            // A freeze asked for; new clips of one that plays on; one called off, its track frozen as before or live.
+            CHECK(print_wanted(true, false, had) && print_wanted(true, true, had) && print_wanted(false, true, had) == !own && !print_wanted(false, false, had));
             CHECK(!end(PrintEnd::Failed) && more.adding == ClipSet {} && more.failed == (own ? bits({60}) : bits({9, 60, 101})));
         }
         // Of the tracks waiting, one with a freeze's own prints to check goes before one with new clips, which plays meanwhile.

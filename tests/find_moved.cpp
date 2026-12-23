@@ -347,7 +347,11 @@ int run(const std::string& top, const std::string& mode, const std::string& plug
     open(projects + "/P4.mldp");
     until("asked", [&] { return ui.ask == UiState::Ask::FindMissing; });
     CHECK(ui.ask_target == 2 && path(0) == card + "/Kit/A.wav");
+    CHECK(moved.files().progress().matched == 1); // the last search's
+    moved.files().folder_pause_us = 1000000; // two folders before the first file it looks for
     press(SurfaceButton::TopRight); // SEARCH
+    CHECK(moved.files().progress().matched == 0); // not the last search's
+    moved.files().folder_pause_us = 20000;
     CHECK(ui.ask == UiState::Ask::FindSearching && ui.moved_files.asked == 2);
     until("walking", [&] { return moved.files().progress().walking; });
     play_stop();

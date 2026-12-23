@@ -730,6 +730,7 @@ public:
         }
         frames = std::min(frames, EngineHost::block);
         if (!frames) return 0;
+        if (!warming) ran_block = effect_clock_now->block; // as render(): pass() would count this block a second time
         follow_clock(frames);
         asleep.store(false, std::memory_order_relaxed);
         unsigned made = 0;
