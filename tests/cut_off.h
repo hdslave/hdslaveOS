@@ -80,6 +80,7 @@ struct CutOff {
 
 private:
     std::vector<File> found;
+    std::map<std::pair<ino_t, uintmax_t>, std::filesystem::path> copies; // what each file held at each length, written once: the cards link to it
     std::set<std::string> seen;
     unsigned waits = ~0u, links = 0, named = ~0u;
     void keep(const std::vector<File>& files) {
@@ -93,10 +94,17 @@ private:
         for (const auto& f : files) if (f.held.empty()) std::filesystem::create_directories(card / f.at);
         for (const auto& f : files) {
             if (f.held.empty()) continue;
+            auto& copy = copies[{f.is, f.size}];
+            if (copy.empty()) {
+                const auto number = std::to_string(++links);
+                std::filesystem::create_hard_link(f.held, into / ("kept " + number)); // so no other file ever gets its number
+                auto bytes = holds(f.held);
+                bytes.resize(std::min<size_t>(bytes.size(), size_t(f.size)));
+                copy = into / ("copy " + number);
+                std::ofstream(copy, std::ios::binary) << bytes;
+            }
             std::filesystem::create_directories((card / f.at).parent_path());
-            auto bytes = holds(f.held);
-            bytes.resize(std::min<size_t>(bytes.size(), size_t(f.size)));
-            std::ofstream(card / f.at, std::ios::binary) << bytes;
+            std::filesystem::create_hard_link(copy, card / f.at);
         }
         cards.push_back(card);
     }
