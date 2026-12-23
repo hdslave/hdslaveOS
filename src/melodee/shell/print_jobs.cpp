@@ -63,7 +63,6 @@ bool Context::freeze(const PrintAsk& ask) {
     if (tr.engine == EngineKind::Sampler) // a print holds the kit, not pads sent to submixes
         for (const auto& pad : tr.pads)
             if (pad.used() && pad.out) { printer->note("track " + std::to_string(t + 1) + " has pads sent to submixes: set them to KIT to freeze it"); return false; }
-    keep_take(t);
     TrackFreeze f;
     f.state = ask.deep ? FreezeState::Deep : FreezeState::Frozen;
     f.tap = ask.deep ? PrintTap::PostFx : ask.tap; // freeze plan F2d: the chain's plug-ins go too, so the print holds them
@@ -82,6 +81,7 @@ bool Context::freeze(const PrintAsk& ask) {
     bool any = false;
     for (auto bits : f.patterns) any |= bits != 0;
     if (!any) { printer->note("track " + std::to_string(t + 1) + " has no clip with notes to freeze"); return false; }
+    keep_take(t); // once nothing refuses the freeze: a refused one changes nothing, the take's undo step included
     added_prints[t] = {};
     ClipSet again = f.patterns;
     for (size_t n = 0; n < again.size(); ++n) again[n] &= ~ask.untouched[n];

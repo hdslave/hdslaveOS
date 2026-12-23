@@ -753,6 +753,24 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         CHECK(pattern == stepped && c.edits.size() == steps + 2);
         c.undo();
         CHECK(pattern == taken);
+        // A freeze refused for want of notes, in a take of Motion alone: nothing is kept, and the take is one step.
+        pattern.events.clear();
+        c.sync_pattern(0, 0);
+        const Pattern bare = pattern;
+        const size_t before_take = c.edits.size();
+        c.set_recording(true);
+        c.record_motion(motion_wheel, 35);
+        for (unsigned i = 0; i < 40; ++i) render();
+        CHECK(!pattern.motion.empty() && pattern.events.empty());
+        Context::PrintAsk ask;
+        ask.mode = Context::PrintAsk::Freeze;
+        CHECK(!c.freeze(ask) && !c.freeze_pending(0) && c.edits.size() == before_take);
+        for (unsigned i = 0; i < 40; ++i) render();
+        c.record_motion(motion_wheel, 90);
+        c.set_recording(false);
+        CHECK(c.edits.size() == before_take + 1);
+        c.undo();
+        CHECK(pattern == bare);
     } else if (mode == "freeze-rate") {
         // Another sample rate (Settings > AUDIO): the engine lets go of prints and takes with the rate they were read
         // at. The frozen track, the deep-frozen one and the audio track sound again by themselves.
