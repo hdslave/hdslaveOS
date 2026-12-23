@@ -78,7 +78,8 @@ static void stale_stage(const std::string& card, const std::string& plugin) {
     std::snprintf(project.plugins[0].path, sizeof(project.plugins[0].path), "%s", plugin.c_str());
     load_sound(project.tracks[0], EngineKind::Plugin, 0);
     project.tracks[0].plugin = 0;
-    for (unsigned i = 0; i < 1500 && (i < 30 || (rack->status(0) != PluginStatus::Ready && rack->status(0) != PluginStatus::Failed)); ++i) {
+    const auto end = std::chrono::steady_clock::now() + patience;
+    for (unsigned i = 0; std::chrono::steady_clock::now() < end && (i < 30 || (rack->status(0) != PluginStatus::Ready && rack->status(0) != PluginStatus::Failed)); ++i) {
         c.plugins_tick(++c.now);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
@@ -94,7 +95,7 @@ static void stale_stage(const std::string& card, const std::string& plugin) {
 
 static void native_ring_wav(const std::string& card, const std::string& plugin) {
     PrintEngine printer(nullptr);
-    auto print = [&](unsigned bars, EffectKind kind) {
+    auto job_of = [&](unsigned bars, EffectKind kind) {
         PrintJob job;
         job.card_top = card;
         job.project_path = (fs::path(card) / (std::to_string(bars) + ".mldp")).string();
@@ -118,9 +119,9 @@ static void native_ring_wav(const std::string& card, const std::string& plugin) 
         Step step;
         step.notes[0] = {69, 110};
         pattern.set_step(15, step);
-
-        return print_wav(printer, std::move(job));
+        return job;
     };
+    auto print = [&](unsigned bars, EffectKind kind) { return print_wav(printer, job_of(bars, kind)); };
     for (auto kind : {EffectKind::Echo, EffectKind::Spring, EffectKind::Room, EffectKind::Reverb,
                       EffectKind::Plate, EffectKind::Shimmer, EffectKind::Looper}) {
         const auto reference = print(4, kind);
@@ -141,6 +142,45 @@ static void native_ring_wav(const std::string& card, const std::string& plugin) 
             unsetenv("MELODEE_TEST_SLOW_OPEN");
             CHECK(ring.left == slow.left && ring.right == slow.right);
         }
+    }
+    // A loop that loses a little each time round is still sounding thirty seconds after the pass: it stops there, faded
+    // out. An older build stopped after ten, in the middle of it: such a print, kept with its project, is made again,
+    // once; one made here stands. (A steady sound, stopped after ten: the core's ring_long_tails().)
+    {
+        PrintTable known;
+        auto run = [&] {
+            auto job = job_of(1, EffectKind::Looper);
+            job.project->tracks[0].fx.slots[0].params = {30, 1, 100, 100, 0, 0}; // a short loop kept whole
+            job.project_path = (fs::path(card) / "long.mldp").string();
+            job.known = known;
+            run_job(printer, std::move(job));
+            PrintResult made;
+            CHECK(printer.take(made) && made.error.empty());
+            known.put(made.record);
+            return made;
+        };
+        const auto file = fs::path(prints_folder((fs::path(card) / "long.mldp").string())) / run().record.file;
+        auto last = [&] { SampleData wav; CHECK(read_wav(file.string(), wav).empty()); return wav; };
+        const auto whole = last();
+        const float rate = dsp::sample_rate();
+        CHECK(std::abs(int64_t(whole.frames) - int64_t(32 * rate)) <= 2 && whole.left.back() == 0 && whole.right.back() == 0);
+        CHECK(*std::max_element(whole.left.end() - size_t(rate), whole.left.end() - size_t(rate / 2)) > 0.01f);
+        CHECK(!run().made); // unchanged
+        {
+            std::fstream old(file, std::ios::binary | std::ios::in | std::ios::out); // its last frames as they were before there was a fade
+            const std::vector<float> loud(64, 0.1f);
+            old.seekp(-std::streamoff(loud.size() * sizeof(float)), std::ios::end);
+            old.write(reinterpret_cast<const char*>(loud.data()), std::streamsize(loud.size() * sizeof(float)));
+        }
+        CHECK(last().left.back() == 0.1f);
+        {
+            const fs::path away = plugin + ".away"; // its plug-in is gone from the card: the print stands as it is, or the track would fall silent
+            fs::rename(plugin, away);
+            CHECK(!run().made && last().left.back() == 0.1f);
+            fs::rename(away, plugin);
+        }
+        CHECK(run().made && last().left == whole.left && last().right == whole.right);
+        CHECK(!run().made);
     }
 }
 

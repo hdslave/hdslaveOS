@@ -184,16 +184,24 @@ void soft(Context& c, int key) {
         ui.tc_groove_bank = view.bank;
         return;
     }
-    // QUANTIZE: the feel off to compare by ear, and back
-    const auto& f = c.pattern().feel;
-    if (!f.plain()) {
+    // QUANTIZE: the feel off to compare by ear, and back; one undo step each way. The clip's swing (K3) stays, and with
+    // it alone there is nothing to turn off: what is kept to put back stays too.
+    const auto f = c.pattern().feel;
+    auto turned = f;
+    turned.swing = 50;
+    auto put = [&](const char* what, const std::array<uint8_t, 4>& to) { // false: a frozen clip, asked about
+        return c.edit_pattern(ui.track % track_count, c.track().pattern % pattern_count, what, [&] {
+            c.set_feel(K::FeelStrength, to[0]); c.set_feel(K::FeelHumanize, to[1]);
+            c.set_feel(K::FeelVelocity, to[2]); c.set_feel(K::GrooveAmount, to[3]);
+        });
+    };
+    if (!turned.plain()) {
+        if (!put("As written", {0, 0, 0, 0})) return;
         ui.tc_stash = {f.strength, f.humanize, f.humanize_velocity, f.groove_amount};
         ui.tc_stash_at = int16_t(here);
-        c.set_feel(K::FeelStrength, 0); c.set_feel(K::FeelHumanize, 0); c.set_feel(K::FeelVelocity, 0); c.set_feel(K::GrooveAmount, 0);
         c.notice(ui::Icon::Time, "As written");
     } else if (ui.tc_stash_at == here) {
-        c.set_feel(K::FeelStrength, ui.tc_stash[0]); c.set_feel(K::FeelHumanize, ui.tc_stash[1]);
-        c.set_feel(K::FeelVelocity, ui.tc_stash[2]); c.set_feel(K::GrooveAmount, ui.tc_stash[3]);
+        if (!put("Feel", ui.tc_stash)) return;
         ui.tc_stash_at = -1;
         c.notice(ui::Icon::Time, "Feel heard");
     }

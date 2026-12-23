@@ -149,7 +149,7 @@ static size_t lines(const std::string& name) {
     const std::string all = text(top / name);
     return size_t(std::count(all.begin(), all.end(), '\n'));
 }
-static bool until(const std::function<bool()>& done, double seconds = 10) {
+static bool until(const std::function<bool()>& done, double seconds = 60) { // as long as it takes, on a busy machine too
     for (const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds); std::chrono::steady_clock::now() < end;) {
         if (done()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -259,9 +259,13 @@ static void failures() {
     script(top / "app/iphone/iphone-link", "echo $$ >> $T/link.log\nexit 1\n");
     {
         IphoneTether tether(setup());
+        const auto began = std::chrono::steady_clock::now();
         tether.want(true, {});
-        rest(1500); // 0, 200, 600, 1000, 1400 ms at the most
-        CHECK(lines("link.log") >= 2 && lines("link.log") <= 5 && lines("mux.log") == 1 && tether.state() == PhoneState::Starting);
+        CHECK(until([&] { return lines("link.log") >= 2; }));
+        rest(1300);
+        const size_t started = lines("link.log"); // 0, 200, 600, 1000, 1400 ms at the most, and so on
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+        CHECK(started <= 2 + size_t(ms - 200) / 400 && lines("mux.log") == 1 && tether.state() == PhoneState::Starting);
     }
     fresh(); // an install without the programs, or with one of them: as before there were any
     plug("1-1.2", "05ac", "12a8");

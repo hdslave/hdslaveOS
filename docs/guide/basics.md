@@ -181,7 +181,7 @@ where you are; steps you undid are above it, dim.
   before every step in the list.
 - **B1** (**BACK**) closes the list with no change. Any other button closes
   it and does its own job. A recording take is one step. Turning a knob is one step per
-control. Mute, solo and the transport are not undo steps, nor are the time
+control. **LOOP** and **SHIFT** + **LOOP** (Reverse) are one step a press. Mute, solo and the transport are not undo steps, nor are the time
 signature, a track's speed and the project's swing. Loading or
 creating a project clears the undo history. When all 32 plug-in places
 are taken and a new plug-in needs one that an old undo step still holds,

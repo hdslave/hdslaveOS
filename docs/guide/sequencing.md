@@ -644,6 +644,10 @@ to step through them. The long dot under the key shows which one is open.
 - **MOD**: eight modulators. Each is an LFO (synced or free) or an
   envelope follower of a track or bus. It moves up to four parameters
   anywhere in the project.
+  A parameter moves around the value it is set to. The mod wheel moves
+  around where the fader or a keyboard's wheel left it, and the project
+  keeps that place as long as a modulator moves the wheel. On a frozen
+  track the fader then asks to unfreeze the track first.
 - **MACRO**: eight macros. Each turns up to eight parameters at
   once, each between its own low and high value.
 - **SHIFT** + **B3** (**ADD**) assigns the last knob you turned to the
@@ -718,7 +722,8 @@ without moving the notes, until you apply it.
 - **ERASE** + a knob sets that value back to its default.
 - The pads play the track's sounds, so you hear the timing as you turn.
 - **−** / **+** go to the previous or next clip of the track.
-- **B3** (**QUANTIZE**) turns it off and on, to compare.
+- **B3** (**QUANTIZE**) turns it off and on, to compare. The clip's swing
+  stays as it is. Each press is one undo step.
 - **SHIFT** + **B2** (**ALL**) applies the same settings to the track's
   other clips.
 - **B1** (**APPLY**) moves the notes to where Time Correct plays them, with

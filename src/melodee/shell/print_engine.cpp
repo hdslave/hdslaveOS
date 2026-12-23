@@ -90,6 +90,21 @@ bool print_layout(const std::string& path, unsigned rate, unsigned channels, uin
     return false;
 }
 
+// hdslaveOS: a Ring print of an older build that stopped at the limit in the middle of its sound: made again, whole or
+// faded out (engine/print_render.h). A print's own fade ends on silence, so one made here is never taken for it.
+bool ring_cut_short(const std::string& path, const PrintRecord& r, uint64_t offset, uint64_t bytes) {
+    if (r.tail != PrintTail::Ring || !r.rate) return false;
+    const unsigned frame = r.channels() * unsigned(sizeof(float));
+    const double after = double(bytes / frame) / r.rate - double(r.pass) / dsp::model_rate;
+    if (after < print_ring_limit_seconds - 0.01) return false; // (the pass is counted in another rate's frames)
+    std::array<float, 32 * 10> last {};
+    const uint64_t read = std::min<uint64_t>(bytes, uint64_t(32) * frame);
+    std::ifstream in(path, std::ios::binary);
+    if (read > sizeof(last) || !in.seekg(std::streamoff(offset + bytes - read)) || !in.read(reinterpret_cast<char*>(last.data()), std::streamsize(read))) return false;
+    // The last frame of a faded one is zero, and those just before it nearly.
+    return std::any_of(last.begin(), last.end(), [](float x) { return std::fabs(x) >= print_ring_silence; });
+}
+
 long rss_kb() {
     std::ifstream in("/proc/self/status");
     std::string line;
@@ -641,12 +656,17 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
     // another place (a save copied them into the project's folder), or a new one is made.
     const bool same = known && known->hash == r.record.hash;
     if (!same) r.record.sound = print_sound_hash(*project, *bank, job.states, job.tap, job.tail, r.record.rate, sample_sounds(*project));
-    if (known && print_stands(*known, r.record) && fs::exists(path, e) && print_layout(path.string(), r.record.rate, known->channels(), offset, bytes)) {
-        const uint64_t now = r.record.hash;
+    const bool stands = known && print_stands(*known, r.record) && fs::exists(path, e) && print_layout(path.string(), r.record.rate, known->channels(), offset, bytes);
+    const bool cut_short = stands && ring_cut_short(path.string(), *known, offset, bytes);
+    auto keep = [&, now = r.record.hash] {
         r.record = *known; // unchanged: never printed twice
         r.record.hash = now;
+        r.error.clear();
         return r;
-    }
+    };
+    // Made again for its end alone, and it cannot be (its plug-in is gone, the card is full): it stands as it is.
+    auto failed = [&] { r.seconds = since(t0); return cut_short && !cancelled.load() ? keep() : r; };
+    if (stands && !cut_short) return keep();
     if (same) r.record.sound = known->sound ? known->sound : print_sound_hash(*project, *bank, job.states, job.tap, job.tail, r.record.rate, sample_sounds(*project)); // its file is gone
 
     if (!samples_in && library) { // its project was just opened: made now, the print could be without samples still to come
@@ -686,7 +706,8 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
                 uint64_t pass = host->tick_frame(std::max<uint32_t>(ticks, 1));
                 total = pass * (job.tail == PrintTail::Loop ? 2 : 1);
                 if (job.tail == PrintTail::Ring) {
-                    double seconds = std::clamp(host->print_tail_seconds(t, job.tap == PrintTap::PostFx), 1.0, print_ring_limit_seconds);
+                    const double told = host->print_tail_seconds(t, job.tap == PrintTap::PostFx);
+                    double seconds = std::clamp(told, 1.0, told <= print_ring_most_seconds ? print_ring_most_seconds : print_ring_limit_seconds); // with no end, or not known: the usual
                     total += uint64_t(std::ceil(seconds * rate));
                 }
             }
@@ -709,7 +730,7 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
     if (streams) host->streams().stop();
     rack.reset(); // its plug-ins freed (the host renders no more)
     host.reset();
-    if (!r.error.empty()) { r.seconds = since(t0); return r; }
+    if (!r.error.empty()) return failed();
 
     // At the device's rate, as it played (never converted); written beside, then put in place.
     const auto& left = audio.left;
@@ -738,7 +759,7 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
     }
     written = wav.close() && written;
     if (written) fs::rename(part, path, e);
-    if (!written || e) { fs::remove(part, e); r.error = "could not write " + r.record.file; r.seconds = since(t0); return r; }
+    if (!written || e) { fs::remove(part, e); r.error = "could not write " + r.record.file; return failed(); }
     r.bytes = uint64_t(fs::file_size(path, e));
     r.made = true;
     r.seconds = since(t0);

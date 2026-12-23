@@ -251,15 +251,26 @@ void plays(const std::string& path, int32_t id) {
     s.run(2);
 }
 
-// The MIDI FX picker on a card (plugin/note_fx_files.h): the rows the rack finds, once `rows` of them are there.
-std::vector<PluginFile> listed(PluginRack& rack, size_t rows, bool note_fx = true) {
-    for (int n = 0; n < 2000; ++n) {
-        const auto v = rack.view();
-        if (v.note_fx == note_fx && v.files.size() >= rows
-            && std::none_of(v.files.begin(), v.files.end(), [](const PluginFile& f) { return f.loadable() && f.note_fx < 0; })) return v.files;
+// Waits for what the rack's thread is to do: as long as it takes, a minute at most (a busy machine). False: not done.
+template <class Done> bool until(Done&& done) {
+    for (const auto end = std::chrono::steady_clock::now() + std::chrono::minutes(1); !done();) {
+        if (std::chrono::steady_clock::now() > end) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    return {};
+    return true;
+}
+
+// The MIDI FX picker on a card (plugin/note_fx_files.h): the rows the rack finds, once `rows` of them are there.
+std::vector<PluginFile> listed(PluginRack& rack, size_t rows, bool note_fx = true) {
+    std::vector<PluginFile> files;
+    until([&] {
+        const auto v = rack.view();
+        if (v.note_fx != note_fx || v.files.size() < rows
+            || std::any_of(v.files.begin(), v.files.end(), [](const PluginFile& f) { return f.loadable() && f.note_fx < 0; })) return false;
+        files = v.files;
+        return true;
+    });
+    return files;
 }
 std::string names(const std::vector<PluginFile>& files) {
     std::string out;
@@ -299,7 +310,7 @@ void picker(const std::string& clap, const std::string& folder) {
         expect(files, "Deeper, Arp, Other", __LINE__);
         CHECK(files.size() == 3 && files[1].note_fx == 1 && files[1].instrument == 0 && !files[2].loadable());
         rack.browse((plugins / "Deeper" / "Pack.clap").string());
-        for (int n = 0; n < 2000 && rack.view().folder.find("Pack.clap") == std::string::npos; ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        until([&] { return rack.view().folder.find("Pack.clap") != std::string::npos; });
         files = listed(rack, 3, false);
         expect(files, "Test Gain, Test Notes, Test Sine", __LINE__);
         if (files.size() == 3) {
@@ -324,7 +335,7 @@ void picker(const std::string& clap, const std::string& folder) {
         expect(listed(rack, 4), "Arp, Test Gain, Test Notes, ALL PLUG-INS", __LINE__);
         rack.mark_note_fx(gain, false);
         rack.relist();
-        for (int n = 0; n < 2000 && rack.view().files.size() != 3; ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        until([&] { return rack.view().files.size() == 3; });
         expect(listed(rack, 3), "Arp, Test Notes, ALL PLUG-INS", __LINE__);
     }
     fs::remove_all(card);
@@ -339,8 +350,17 @@ int list_card(const std::string& card) {
     rack.set_card(card);
     rack.picker_shown(true);
     rack.browse_note_fx();
-    listed(rack, 2);
-    return 0;
+    // Or until the card says one stopped the app and the list is up without it, and a moment more: it is not to be opened.
+    const bool done = until([&] {
+        const auto v = rack.view();
+        if (v.looking || !v.note_fx) return false;
+        std::string text;
+        const auto known = read_card_text(plugin_index_file(card), text) ? plugin_index_in(text, card) : std::vector<PluginKnown> {};
+        if (v.files.size() == 1 && std::any_of(known.begin(), known.end(), [](const PluginKnown& k) { return k.stopped; })) return true;
+        return v.files.size() >= 2 && std::none_of(v.files.begin(), v.files.end(), [](const PluginFile& f) { return f.loadable() && f.note_fx < 0; });
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    return done ? 0 : 1;
 }
 
 // What opening found is on the card (plugin/plugin_index.h): nothing is opened twice, one that changed is, the look
@@ -350,7 +370,7 @@ void index(const std::string& self, const std::string& clap, const std::string& 
     const fs::path card = fs::path(clap).parent_path() / "index card", plugins = card / "Melodee" / "Plugins", pack = plugins / "Pack.clap";
     const std::string opened = clap + ".opened", stops = clap + ".stops";
     auto openings = [&] { std::error_code e; const auto n = fs::file_size(opened, e); return e ? 0u : unsigned(n); };
-    auto settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); };
+    auto settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); }; // for what must not happen: what must is waited for (until())
     fs::remove_all(card); fs::remove(opened); fs::remove(stops);
     fs::create_directories(plugins);
     fs::copy_file(clap, pack);
@@ -369,7 +389,7 @@ void index(const std::string& self, const std::string& clap, const std::string& 
         r->browse_note_fx(); settle();
         CHECK(openings() == 1);
         r->picker_shown(true);
-        for (int n = 0; n < 2000 && r->view().files.size() < 4; ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        until([&] { return r->view().files.size() >= 4 && openings() >= 2; });
         CHECK(r->view().files.size() == 4 && openings() == 2);
     }
     CHECK(fs::exists(plugin_index_file(card.string())) && !fs::exists(plugin_opening_file(card.string())));
@@ -384,7 +404,7 @@ void index(const std::string& self, const std::string& clap, const std::string& 
         CHECK(bundle != all.end() && bundle->plugins == 3 && openings() == 2);
     }
     fs::last_write_time(pack, fs::last_write_time(pack) + std::chrono::hours(1));
-    { auto r = rack(); r->picker_shown(true); r->browse_note_fx(); for (int n = 0; n < 400 && openings() < 3; ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5)); settle(); CHECK(openings() == 3); } // changed: once more
+    { auto r = rack(); r->picker_shown(true); r->browse_note_fx(); until([&] { return openings() >= 3; }); settle(); CHECK(openings() == 3); } // changed: once more
     fs::remove(plugin_index_file(card.string())); // deleted: a new look, no more
     { auto r = rack(); r->picker_shown(true); r->browse_note_fx(); CHECK(listed(*r, 4).size() == 4 && openings() == 5); }
 
@@ -401,10 +421,12 @@ void index(const std::string& self, const std::string& clap, const std::string& 
     fs::remove(stops);
     {
         auto r = rack();
-        r->picker_shown(true); r->browse_note_fx(); settle();
-        CHECK(r->view().files.size() == 1);
-        r->browse(plugins.string()); settle();
+        r->picker_shown(true); r->browse_note_fx();
+        CHECK(until([&] { return r->view().files.size() == 1; }));
+        r->browse(plugins.string());
         auto all = r->view().files;
+        until([&] { all = r->view().files; return all.size() == 1 && all[0].stopped; });
+        settle();
         CHECK(all.size() == 1 && all[0].stopped && all[0].loadable() && !all[0].several() && all[0].instrument < 0 && openings() == 6);
         auto project = std::make_unique<Project>();
         std::snprintf(project->plugins[0].path, sizeof(project->plugins[0].path), "%s", pack.string().c_str());
@@ -412,11 +434,10 @@ void index(const std::string& self, const std::string& clap, const std::string& 
         project->tracks[0].note_fx.slots[0] = new_note_fx(NoteFxKind::Plugin);
         r->picker_shown(false);
         r->sync(*project);
-        for (int n = 0; n < 3000 && r->status(0) == PluginStatus::Loading; ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        until([&] { return r->status(0) != PluginStatus::Loading; });
         CHECK(r->status(0) == PluginStatus::Ready);
-        settle();
-        r->picker_shown(true); r->browse(plugins.string()); settle();
-        all = r->view().files;
+        r->picker_shown(true); r->browse(plugins.string());
+        until([&] { all = r->view().files; return all.size() == 1 && !all[0].stopped && all[0].plugins == 3; });
         CHECK(all.size() == 1 && !all[0].stopped && all[0].plugins == 3); // it opened well: looked at as any other
     }
     const fs::path data = fs::path(plugin_index_file(card.string())).parent_path();
@@ -429,8 +450,7 @@ void index(const std::string& self, const std::string& clap, const std::string& 
         load_sound(project->tracks[0], EngineKind::Midi, 0);
         project->tracks[0].note_fx.slots[0] = new_note_fx(NoteFxKind::Plugin);
         r.sync(*project);
-        for (int n = 0; n < 3000 && r.status(0) != PluginStatus::Ready; ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        CHECK(r.status(0) == PluginStatus::Ready);
+        CHECK(until([&] { return r.status(0) == PluginStatus::Ready; }));
         settle();
     };
     { // a print's rack beside the app's (shell/print_engine.cpp): the app's is at a plug-in, and these files stay as they are
@@ -464,23 +484,25 @@ void index(const std::string& self, const std::string& clap, const std::string& 
         {
             auto r = rack();
             r->picker_shown(true); r->browse_note_fx();
-            for (int n = 0; n < 400 && openings() == had; ++n) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            until([&] { return openings() > had && bytes(opening) == pack_line; });
             settle();
             CHECK(openings() == had + 1 && bytes(opening) == pack_line); // the other one was looked at
         }
         fs::remove_all(in_the_way);
         {
             auto r = rack();
-            r->picker_shown(true); r->browse_note_fx(); settle();
+            r->picker_shown(true); r->browse_note_fx();
+            std::vector<PluginKnown> read;
+            until([&] { read = plugin_index_in(bytes(plugin_index_file(card.string())), card.string()); return openings() >= had + 2 && !fs::exists(opening) && read.size() == 2; });
+            settle();
             CHECK(openings() == had + 2 && !fs::exists(opening));
-            const auto read = plugin_index_in(bytes(plugin_index_file(card.string())), card.string());
             CHECK(read.size() == 2 && std::count_if(read.begin(), read.end(), [](const PluginKnown& k) { return k.stopped; }) == 1);
         }
         // The same, and that one opens well when picked: its name goes, index or not.
         fs::remove(plugin_index_file(card.string()));
         fs::create_directories(in_the_way / "kept");
         std::ofstream(opening, std::ios::binary) << pack_line;
-        { auto r = rack(); settle(); CHECK(bytes(opening) == pack_line); load_pack(*r); CHECK(!fs::exists(opening)); }
+        { auto r = rack(); settle(); CHECK(bytes(opening) == pack_line); load_pack(*r); CHECK(until([&] { return !fs::exists(opening); })); }
         fs::remove_all(in_the_way);
         fs::remove(plugins / "Second.clap");
     }
@@ -489,8 +511,8 @@ void index(const std::string& self, const std::string& clap, const std::string& 
         flush_folder = data.string(); flush_without = opening;
         flushed = -1;
         auto r = rack();
-        r->picker_shown(true); r->browse_note_fx(); settle();
-        CHECK(fs::exists(plugin_index_file(card.string())) && flushed == 1);
+        r->picker_shown(true); r->browse_note_fx();
+        CHECK(until([&] { return fs::exists(plugin_index_file(card.string())) && flushed == 1; }));
         r.reset();
         flush_folder.clear();
     }
@@ -500,14 +522,14 @@ void index(const std::string& self, const std::string& clap, const std::string& 
         fs::create_symlink(marks.filename(), marks); // a link to itself: no one can read it, root neither, and a write would replace it
         auto r = rack();
         PluginFile f; f.path = pack.string(); f.format = PluginFormat::Clap;
-        r->mark_note_fx(f, true); settle();
-        CHECK(r->take_mark_failed() && !r->take_mark_failed());
+        r->mark_note_fx(f, true);
+        CHECK(until([&] { return r->take_mark_failed(); }) && !r->take_mark_failed());
         CHECK(fs::is_symlink(marks));
         fs::remove(marks);
         std::ofstream(marks) << "Melodee/Plugins/Kept.so\n";
         std::string text;
-        r->mark_note_fx(f, true); settle();
-        CHECK(!r->take_mark_failed() && read_card_text(marks.string(), text) && text == "Melodee/Plugins/Kept.so\nMelodee/Plugins/Pack.clap\n");
+        r->mark_note_fx(f, true);
+        CHECK(until([&] { return read_card_text(marks.string(), text) && text == "Melodee/Plugins/Kept.so\nMelodee/Plugins/Pack.clap\n"; }) && !r->take_mark_failed());
     }
     fs::remove_all(card); fs::remove(opened);
 }

@@ -4,6 +4,7 @@
 #include "melodee/shell/midi_io.h"
 #include "melodee/shell/app_profile.h"
 #include "melodee/engine/engine_host.h"
+#include "melodee/model/lane_value.h"
 #include "melodee/model/print.h"
 #include "melodee/model/sampler.h"
 #include "melodee/shell/context.h"
@@ -346,7 +347,10 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
             if (!((tracks >> t) & 1)) continue;
             auto& tr = c.project.tracks[t];
             if (number == 1) { // the mod wheel, as the fader's, recorded as its lane
-                tr.wheel = uint8_t(value);
+                // Under a modulator it is kept with the project: as a frozen track's prints have it, whatever is played.
+                const bool kept = wheel_modulated(c.project, t);
+                if (kept && tr.wheel != value && !c.freeze_protects_track(t)) c.dirty = true;
+                if (!kept || !c.freeze_protects_track(t)) tr.wheel = uint8_t(value);
                 c.send({Type::Wheel, uint8_t(t), 0, 0, int16_t(value * 1000 / 127)});
                 if (t == c.ui.track % track_count) c.record_motion(int(motion_wheel), value);
             } else if (m.isAllNotesOff() || m.isAllSoundOff()) {

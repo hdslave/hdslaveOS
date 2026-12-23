@@ -296,7 +296,9 @@ folder with the samples. MPC One, Live, Key, X and the MPC 3 software open it.
   in sequence 3 where it keeps nothing. The song becomes one sequence,
   **Song**, in the first free number, and MPC 3 opens on it.
 - A MIDI track becomes an MPC MIDI track on its channel, with its bank and
-  program. Pick its output port on the MPC.
+  program. Pick its output port on the MPC. An MPC MIDI track has one
+  channel, so a track on **Multi** becomes one MPC MIDI track for each
+  channel its pads play, **CH 1** to **CH 16** after its name.
 - A track sent to a submix plays into the same submix in MPC 3. Each
   submix a track plays into keeps its level, pan, mute and solo.
 - Effects, sends, the mixer's strips (trim, EQ, compressor, width), a

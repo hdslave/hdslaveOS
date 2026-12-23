@@ -110,8 +110,9 @@ void Context::open_hold(unsigned pad) {
 void Context::close_hold(unsigned pad) {
     if (!hold.edit || hold.pad != pad) return;
     auto edit = std::move(hold.edit);
-    // Something kept its own edit meanwhile (Erase + pad, a Shift + pad job) or a take began: that one stands.
-    if (edits.pushes != hold.pushes || take_keeps(hold.scope)) return;
+    // Something kept its own edit meanwhile (Erase + pad, a Shift + pad job) or a take began: that one stands. Where a
+    // frozen track's prints hold what the pad changed it is kept all the same: edit_gate() puts it back and asks.
+    if (take_keeps(hold.scope) || (edits.pushes != hold.pushes && !print_covers(hold.scope))) return;
     if (finish_scope(*edit)) { edits.push(std::move(*edit)); dirty = true; }
 }
 

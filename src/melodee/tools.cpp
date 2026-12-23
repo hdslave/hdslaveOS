@@ -8129,6 +8129,130 @@ unsigned undo_jobs() {
         c.project.song = Song {}; c.sync_song();
         c.edits.clear();
     });
+    // hdslaveOS: LOOP acts as it is let go, and Time Correct's B3 (AS WRITTEN and back) sets four values: each one step.
+    {
+        using B = SurfaceButton;
+        auto with = [&](auto&& job) { now += 20; return shell.console(now, job); };
+        auto press = [&](B b, bool down) {
+            SurfaceEvent event;
+            event.input.kind = SurfaceInput::Kind::Button;
+            event.input.index = uint8_t(b);
+            event.input.pressed = down;
+            shell.surface(event, now += 20);
+        };
+        auto tap = [&](B b) { press(b, true); press(b, false); };
+        auto one_press = [&](const std::string& what, auto&& job, auto&& value) { // `value`: what the press changes, compared
+            const auto before = with([&](Context& c) { c.close_gesture(); c.edits.clear(); return value(c); });
+            job();
+            const auto after = with([&](Context& c) { return value(c); });
+            check(!(after == before), what + ": changed");
+            check(with([](Context& c) { return c.edits.size(); }) == 1, what + ": one step");
+            undo();
+            check(with([&](Context& c) { return value(c); }) == before, what + ": undone");
+            redo();
+            check(with([&](Context& c) { return value(c); }) == after, what + ": redone");
+        };
+        with([](Context& c) {
+            auto& kit = c.project.tracks[2];
+            load_sound(kit, EngineKind::Sampler, 0);
+            kit.off = false; kit.bank = 0; kit.last_pad = 3;
+            kit.pads[3] = PadSound {}; kit.pads[3].sample = 0;
+            c.select_track(2);
+            c.open(PageId::Stage);
+            return 0;
+        });
+        auto way = [](Context& c) { return c.project.tracks[2].pads[3].loop_way(); };
+        auto reversed = [](Context& c) { return c.project.tracks[2].pads[3].reverse; };
+        one_press("LOOP on a kit pad", [&] { tap(B::Loop); }, way);
+        one_press("LOOP again, ping-pong", [&] { tap(B::Loop); }, way);
+        one_press("SHIFT + LOOP, Reverse", [&] { press(B::Shift, true); tap(B::Loop); press(B::Shift, false); }, reversed);
+        one_press("LOOP, SHIFT a moment after it, Reverse", [&] { press(B::Loop, true); press(B::Shift, true); press(B::Loop, false); press(B::Shift, false); }, reversed);
+        for (const bool shift : {false, true}) { // a frozen kit's print holds the pad's sound: it asks first
+            with([](Context& c) { c.prints.freeze[2].state = FreezeState::Frozen; c.prints.freeze[2].set(c.track().pattern, true); c.edits.clear(); return 0; });
+            const auto was = with(way);
+            const bool back = with(reversed);
+            if (shift) press(B::Shift, true);
+            tap(B::Loop);
+            if (shift) press(B::Shift, false);
+            check(with([&](Context& c) { return c.ui.ask == UiState::Ask::Unfreeze && c.ui.ask_target == 2 && way(c) == was && reversed(c) == back && !c.edits.size(); }),
+                  shift ? "SHIFT + LOOP on a frozen kit: asked first" : "LOOP on a frozen kit: asked first");
+            with([](Context& c) { c.ui.ask = UiState::Ask::None; c.prints.freeze[2] = TrackFreeze {}; return 0; });
+        }
+        with([](Context& c) { c.open(PageId::Song); c.project.song = Song {}; c.project.song.place({2, 0, 0, 4, false}); c.ui.song_cursor = 1; c.sync_song(); return 0; });
+        auto brace = [](Context& c) { return std::make_pair(int(c.project.song.loop_start), int(c.project.song.loop_end)); };
+        one_press("LOOP twice on Song, the clip's bars", [&] { tap(B::Loop); tap(B::Loop); }, brace);
+        one_press("LOOP on Song, the loop off", [&] { tap(B::Loop); }, brace);
+        check(with(way) == LoopWay::PingPong, "LOOP on Song leaves the pad's");
+        with([](Context& c) { c.project.song = Song {}; c.sync_song(); return 0; });
+
+        with([](Context& c) {
+            c.select_track(0); c.open(PageId::TimeCorrect);
+            auto& p = c.pattern();
+            p = Pattern {}; p.free = false; p.length = 4 * c.project.bar_ticks();
+            p.feel.strength = 70; p.feel.humanize = 20; p.feel.humanize_velocity = 10; p.feel.swing = 60;
+            c.sync_pattern(0, c.track().pattern);
+            return 0;
+        });
+        const Feel feel = pattern().feel;
+        auto felt = [](Context& c) { return c.pattern().feel; };
+        one_press("AS WRITTEN", [&] { tap(B::TopRight); }, felt);
+        check(!pattern().feel.strength && !pattern().feel.humanize && !pattern().feel.humanize_velocity && pattern().feel.swing == 60, "as written: the four off, the clip's swing as it was");
+        one_press("the feel heard again", [&] { tap(B::TopRight); }, felt);
+        check(pattern().feel == feel, "the feel back whole");
+        with([&](Context& c) { // a deep freeze's clip: asked, and nothing kept to put back
+            c.ui.tc_stash_at = -1;
+            c.prints.freeze[0].state = FreezeState::Frozen; c.prints.freeze[0].set(c.track().pattern, true); c.edits.clear();
+            return 0;
+        });
+        tap(B::TopRight);
+        check(with([&](Context& c) { return c.ui.ask == UiState::Ask::Unfreeze && c.pattern().feel == feel && c.ui.tc_stash_at < 0; }), "AS WRITTEN on a frozen clip: asked first");
+        with([](Context& c) { c.ui.ask = UiState::Ask::None; c.prints.freeze[0] = TrackFreeze {}; c.edits.clear(); return 0; });
+
+        // The mod wheel under a modulator is the middle of its swing: kept with the project, and printed. A frozen
+        // track's fader asks; a keyboard's wheel is played, and the project keeps the one its prints have. Else as ever.
+        for (const bool swung : {true, false}) {
+            const std::string what = swung ? "the mod wheel under a modulator" : "the mod wheel";
+            auto fader = [&](int value) { turn(K::ModWheel, value); };
+            auto keyboard = [&](uint8_t value) {
+                MidiPacket packet;
+                packet.bytes = {0xb0, 1, value}; packet.size = 3;
+                shell.midi({"hw:1,0", "1", "MIDI", "SerialMIDI", true, false, false}, packet, now += 20); // the DIN input, MIDI Config's port
+            };
+            auto wheel = [&] { return with([](Context& c) { return int(c.project.tracks[0].wheel); }); };
+            with([&](Context& c) {
+                c.select_track(0);
+                c.project.modulators[0] = Modulator {};
+                if (swung) { c.project.modulators[0].kind = ModKind::Lfo; c.project.modulators[0].targets[0] = ModTarget {0, uint8_t(motion_wheel), 0, 50, 0, 127, 0}; }
+                return 0;
+            });
+            fader(50);
+            check(wheel() == 50, what + ": the fader");
+            with([](Context& c) { c.dirty = false; return 0; });
+            keyboard(60);
+            check(wheel() == 60, what + ": a keyboard's");
+            check(with([](Context& c) { return c.dirty; }) == swung, what + ": a change of the project only there");
+            with([](Context& c) { c.prints.freeze[0].state = FreezeState::Frozen; c.prints.freeze[0].set(c.track().pattern, true); return 0; });
+            fader(70);
+            check(with([](Context& c) { return c.ui.ask == UiState::Ask::Unfreeze; }) == swung && wheel() == (swung ? 60 : 70), what + ", frozen: the fader");
+            with([](Context& c) { c.ui.ask = UiState::Ask::None; return 0; });
+            keyboard(80);
+            check(wheel() == (swung ? 60 : 80), what + ", frozen: a keyboard's");
+            with([](Context& c) { c.prints.freeze[0] = TrackFreeze {}; c.project.modulators[0] = Modulator {}; return 0; });
+        }
+
+        // SEQ down on an empty track (the carousel takes it), let go while a computer has the card: the next press of it
+        // on a used track lets go as ever.
+        with([](Context& c) { c.select_track(9); c.project.tracks[9] = Track {}; c.open(PageId::Stage); return 0; });
+        press(B::Seq, true);
+        with([](Context& c) { c.open(PageId::CardAccess); return 0; });
+        press(B::Seq, false);
+        with([](Context& c) { c.select_track(2); c.open(PageId::Stage); return 0; });
+        press(B::Seq, true);
+        const bool down = with([](Context& c) { return c.ui.seq_held; });
+        press(B::Seq, false);
+        check(down && !with([](Context& c) { return c.ui.seq_held; }), "SEQ let go after SD card access took its first press's end");
+        with([](Context& c) { c.edits.clear(); return 0; });
+    }
     return failed;
 }
 
@@ -8189,6 +8313,12 @@ unsigned frozen_clip_jobs() {
         change("a note on Roll", [](Context& c) { c.open(PageId::Roll); }, [&](Context& c) { press(c, [&] { add(c); }); });
         change("a note on Step Edit", [](Context& c) { c.open(PageId::StepEdit); }, [&](Context& c) { press(c, [&] { add(c); }); });
         change("a pad held on Step Edit", [](Context& c) { c.open(PageId::StepEdit); }, [&](Context& c) { c.open_hold(0); add(c); c.close_hold(0); });
+        change("a pad held on Step Edit, another track's clip changed meanwhile", [](Context& c) { c.open(PageId::StepEdit); }, [&](Context& c) {
+            c.open_hold(0); add(c);
+            c.edit_pattern(other, printed, "Other", [&] { c.patterns.at[other][printed].add({240, 60, 62, 100, 100, 0}); c.sync_pattern(other, printed); });
+            c.close_hold(0);
+            if (c.patterns.at[other][printed].events.size() != 2) { std::printf("MOVE_JOBS failed: another track's change, a pad held on a frozen one\n"); ++failed; }
+        });
         change("a note while another track records", [](Context& c) { c.open(PageId::Roll); }, [&](Context& c) { c.ui.recording = true; press(c, [&] { add(c); }); });
         change("a pad held while another track records", [](Context& c) { c.open(PageId::StepEdit); },
                [&](Context& c) { c.ui.recording = true; c.open_hold(0); add(c); c.close_hold(0); });

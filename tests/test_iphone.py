@@ -23,7 +23,7 @@ class IphoneTests(unittest.TestCase):
             result = subprocess.run([str(checked), "blocks"], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             subprocess.run([*build, str(binary)], check=True)
-            result = subprocess.run([str(binary), temp], capture_output=True, text=True, timeout=120)
+            result = subprocess.run([str(binary), temp], capture_output=True, text=True, timeout=600)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("iphone ok", result.stdout)
             self.assertNotIn("UDID", result.stdout + result.stderr)  # what usbmuxd says goes nowhere

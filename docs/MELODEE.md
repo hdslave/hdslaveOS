@@ -121,7 +121,7 @@ one owner per piece of state.
   whose tail has no end (CLAP, VST3, or a VST2 that says 2147483647) never
   sleeps once it has had sound. A VST3's 0 is no tail. A sleeping plug-in's
   load shows 0. A Ring print (hdslaveOS) listens on for an effect's tail
-  too, 10 s at most, and drops the silence it heard at the end.
+  too, through 10 s of quiet at most, and drops the silence it heard at the end.
   A CLAP plug-in's `steady_time` counts the frames it slept through too
   (at its own rate), so on waking it can tell how long it slept: a call's
   `steady_time` is the last call's plus the last call's frames plus those
@@ -1168,7 +1168,9 @@ hold to steer, Shift + Seq to zoom in**.
   The picture: the wave with where it is now (a follower's level) and the
   targets as rows (track chip, lane, depth); a macro's value as an arc
   and its targets four at a time. Settings are part of undo with the
-  master's; files keep them in MODS and MACR.
+  master's; files keep them in MODS and MACR. The mod wheel is played,
+  not saved, but on a track where a modulator moves it: its place is the
+  middle of the swing, kept in WHEL (hdslaveOS), and a print is made with it.
 - **The mix in Motion** (roadmap P4): with Seq Record on, a track's LEVEL,
   PAN and SEND A–D turned on the mixer write lanes of the
   selected track's clip, and so do the master chain's parameters (FX
@@ -1376,7 +1378,9 @@ they pass over clips with notes. K1 TAP: Post FX
 (engine and chain) or Pre FX (the engine alone; the chain runs live on
 the print). K2 TAIL: Loop (two passes printed, the second kept, so a tail
 wraps into the start), Ring (one pass, then its tail until it falls
-silent, 10 s at most) or Cut (one pass). K3 is empty. Beside the pads:
+silent: 30 s at most where the tail told is longer than 10 s and has an
+end, or the sound is dying away, else 10 s; stopped while it sounds, it
+fades out over half a second) or Cut (one pass). K3 is empty. Beside the pads:
 CARD, a bar of the card's used space with the prints' share in ice and
 their size in MB, and CPU, a bar of the track's load with the part freezing
 saves in ice and how much (−22 %); the cells count the lit clips. B1 CANCEL,

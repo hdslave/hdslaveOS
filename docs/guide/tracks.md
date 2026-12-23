@@ -144,7 +144,10 @@ chain. This saves CPU. The pads still play the sound live.
    Freeze shares read-ahead between sounding prints so several tails can play together.
    If playback runs out of buffered audio, the screen shows **Frozen playback missed audio**.
    It also follows the tail each plug-in reports at the selected tap. A kit's recorded pad sends can ring out even when its track insert is silent.
-   Ring keeps 200 ms of trailing silence, up to ten seconds total after the clip ends.
+   Ring goes on until the sound has died away, 30 seconds after the clip ends at most, and keeps 200 ms of trailing silence.
+   A sound that does not die away (a drone, a delay that feeds itself, a plug-in that says its tail has no end) stops after
+   ten seconds. A tail that is stopped fades out over its last half second.
+   A clip frozen by an earlier version whose tail was cut off after ten seconds is printed again when its project opens.
 6. Press **B3** (**FREEZE**).
 
 ![The PRINT sheet](../images/screens/print.png)

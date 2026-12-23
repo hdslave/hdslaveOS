@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/undo_scope.h"
+#include "melodee/model/lane_value.h"
 #include "melodee/plugin/plugin_panel.h"
 #include "melodee/shell/mixer_channels.h"
 #include "melodee/shell/features.h"
@@ -155,6 +156,8 @@ UndoScope freeze_scope(const Project& project, const UiState& ui, const Binding&
     case Kind::TrackSpeed: case Kind::StageSound: case Kind::ArpMode: case Kind::ArpRate: case Kind::ArpOctaves:
     case Kind::ArpGate: case Kind::ArpHold: case Kind::ArpOn: case Kind::ChordType: case Kind::ChordVoicing: case Kind::ChordInvert: case Kind::ChordOn:
         return of(UndoScope::Kind::Sound, ui); // the arp and chords play into the print
+    case Kind::ModWheel: // the middle of a modulator's swing: printed with it (else only played)
+        return wheel_modulated(project, ui.track) ? of(UndoScope::Kind::Sound, ui) : UndoScope {};
     case Kind::PluginParam: return {}; // the prints of the tracks it plays on, not the one in hand's (plugin_scope)
     default: return binding_scope(project, ui, b);
     }
@@ -186,8 +189,13 @@ UndoScope press_scope(const Project& project, const UiState& ui, SurfaceButton b
     using S = UndoScope::Kind;
     using B = SurfaceButton;
     if (ui.seq_held) return {}; // the Sequence layer: launches and pages; a copy keeps its own edit (shell/seq_layer.cpp)
-    if (!pad && ui.page == PageId::Song && !ui.shift && !ui.song_export && (button == B::Loop || button == B::NoteRepeat)) return of(S::Song, ui); // the brace, the clip's repeats
-    if (!pad && (button == B::Loop || (button == B::Chop && ui.shift))) return pad_scope(ui, project);
+    if (!pad && ui.page == PageId::Song && !ui.shift && !ui.song_export && button == B::NoteRepeat) return of(S::Song, ui); // the clip's repeats
+    if (!pad && button == B::Loop) { // it acts as it is let go (loop_press()): on Song, if it went down there, the brace; with Shift, Reverse
+        const bool on_song = ui.loop_held ? ui.loop_on_song : ui.page == PageId::Song && !ui.song_export;
+        if (on_song && !ui.shift && !ui.loop_shift_held) return of(S::Song, ui);
+        return pad_scope(ui, project);
+    }
+    if (!pad && button == B::Chop && ui.shift) return pad_scope(ui, project);
     if (const int door = fx_door_chain(project, ui); !pad && button == B::Mute && !ui.shift && !ui.mute_latch && !ui.fx_panel && door >= 0)
         return of(S::Chain, ui, unsigned(door)); // a door to a chain ((b) step 6): a tap switches the effect in hand
     if (!pad && (button == B::KnobFx || button == B::Mute || button == B::NoteRepeat || button == B::PadBank || button == B::Play

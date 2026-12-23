@@ -584,6 +584,22 @@ class Mpc3Export(unittest.TestCase):
         events = next(c["value"] for c in second["trackClipMaps"][0] if c["key"] == "MIDI OUT")["eventList"]["events"]
         self.assertEqual([(e["time"], e["note"]["note"]) for e in events], [(0, 36), (960, 37)])
 
+    def test_multi_midi_track(self):
+        # hdslaveOS: on Multi each pad plays Middle C on a channel of its own, and an MPC MIDI track has one channel: a
+        # track for each channel played, its pad's notes on it. The program goes out on the first channel only.
+        with tempfile.TemporaryDirectory() as folder:
+            report, out = self.export(folder, "M:0=17,11")
+            self.assertIn("exported tracks=0 keygroups=0 audio=0 regions=0 midi=2", report)
+            _, data = read(out / "Beat.xpj")
+        tracks = data["tracks"][:2]
+        self.assertEqual([(t["name"], t["program"]["type"], t["midiOutputRoute"]["outputChannel"]) for t in tracks],
+                         [("MIDI OUT CH 1", 4, 0), ("MIDI OUT CH 2", 4, 1)])  # channels stored from 0
+        self.assertEqual([t["midiBankAndProgramNumber"]["midiProgramNumberEnable"] for t in tracks], [True, False])
+        second = next(s["value"] for s in data["sequences"] if s["key"] == 1)
+        clips = {c["key"]: c["value"]["eventList"]["events"] for c in second["trackClipMaps"][0]}
+        self.assertEqual([(e["time"], e["note"]["note"]) for e in clips["MIDI OUT CH 1"]], [(0, 60)])
+        self.assertEqual([(e["time"], e["note"]["note"]) for e in clips["MIDI OUT CH 2"]], [(960, 60)])
+
     def test_warped_pad(self):
         with tempfile.TemporaryDirectory() as folder:
             _, out = self.export(folder, "0.0~1")

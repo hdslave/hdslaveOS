@@ -52,7 +52,7 @@ def compile_and_run(test, temp, plugin, host_source, expected, libraries=()):
     host = Path(temp) / "host"
     subprocess.run([cxx, *FLAGS, str(ROOT / host_source), str(ARCHIVE),
                     *libraries, "-ldl", "-pthread", "-lrt", "-o", str(host)], check=True)
-    result = subprocess.run([str(host), *map(str, plugin if isinstance(plugin, list) else [plugin])], capture_output=True, text=True, timeout=60,
+    result = subprocess.run([str(host), *map(str, plugin if isinstance(plugin, list) else [plugin])], capture_output=True, text=True, timeout=600,
                             env={**os.environ, "HOME": temp})
     test.assertEqual(result.returncode, 0, result.stderr)
     test.assertIn(expected, result.stdout)

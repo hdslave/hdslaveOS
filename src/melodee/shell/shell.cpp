@@ -71,6 +71,7 @@ using Button = SurfaceButton;
 // Pad Bank would keep the pads once the sheet closes or the card comes back.
 void let_go(Context& c, Button b) {
     auto& ui = c.ui;
+    ui.new_taken &= ~(1u << unsigned(b)); // an empty track had the press (shell/new_track.h): kept, it would take the next one's release, and Seq would stay held
     switch (b) {
     case Button::Seq: ui.seq_held = false; ui.seq_left = false; ui.seq_print = false; break;
     case Button::PadBank: ui.pad_bank = false; break;
@@ -444,8 +445,9 @@ void Shell::button(Button b, bool pressed) {
     // Erase's release is a press of its own (a tap erases the thing in focus): one undo step, as any page press.
     // The encoder's too: its tap acts when it is let go (held, it opens the MENU: shell/menu.h). And Mute's on the
     // FX doors (the mixer's FX block, a chain page, Stage's FX: a tap switches the effect in hand, shell/mute_mode.h;
-    // (b) step 6), and the mixer's Minus / Plus (held, the strips or the card: shell/mixer_channels.h).
-    const bool release_acts = b == Button::Erase || b == Button::WheelPush
+    // (b) step 6), and the mixer's Minus / Plus (held, the strips or the card: shell/mixer_channels.h). And Loop's (held,
+    // the Looper's pads: shell/looper_jobs.cpp).
+    const bool release_acts = b == Button::Erase || b == Button::WheelPush || b == Button::Loop
                            || (b == Button::Mute && !ui_.fx_panel && fx_door_chain(context_.project, ui_) >= 0)
                            || ((b == Button::Minus || b == Button::Plus) && mixer_view.down) || (b == Button::TopRight && ui_.to_pads_hold.down);
     if ((!pressed && !release_acts) || b == Button::Shift || ((b == Button::Minus || b == Button::Plus) && ui_.shift)) { press(b, pressed); return; }
