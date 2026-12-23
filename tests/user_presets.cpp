@@ -2507,7 +2507,9 @@ int main(int argc, char** argv) {
             wait([&] { return ready(entry) && values(entry)[0] == to / 1000.0 && values(entry)[1] == form / 500.0; });
         }
         // In the order they were set: here Wave sets Level, as a model sets its knobs. Level turned after it stays as turned,
-        // and turned before it is what Wave made of it, though Level is the first of the two parameters.
+        // and turned before it is what Wave made of it, though Level is the first of the two parameters. The first of them set
+        // once more after both: Wave to what it is changes nothing, Level turned back up is turned last.
+        for (const bool again : {false, true})
         for (const bool after : {true, false}) {
             setenv("MELODEE_TEST_WAVE_SETS_LEVEL", "1", 1);
             const int form = after ? 0 : 1000;
@@ -2521,11 +2523,12 @@ int main(int argc, char** argv) {
             tick();
             rack->set_param(entry, after ? level : wave, after ? 750 : form);
             tick();
+            if (again) { rack->set_param(entry, after ? wave : level, after ? form : 750); tick(); }
             CHECK(rack->status(entry) == PluginStatus::Loading);
             wait([&] { return ready(entry); });
             for (int k = 0; k < 4; ++k) tick();
             CHECK(values(entry)[1] == form / 500.0);
-            CHECK(values(entry)[0] == (after ? 0.75 : 0.5));
+            CHECK(values(entry)[0] == (after || again ? 0.75 : 0.5));
             unsetenv("MELODEE_TEST_WAVE_SETS_LEVEL");
         }
         // Not where it opens with a state given to it: a project's, or an undo's.

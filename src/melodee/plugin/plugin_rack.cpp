@@ -593,12 +593,20 @@ public:
     // hdslaveOS: a value set by hand (under the rack's lock, off the audio thread). The plug-in has it once a block has
     // run for it, so a state read before that is without it: the values set since are kept in the order they came, and
     // all of them while another instance opens to take this one's place with that state (opening_again()), which is given
-    // them then (late_for()).
+    // them then (late_for()). One set again to what it is keeps its place: a model picked again is not picked after the
+    // knob turned since.
     void set_value(int index, float v) {
-        instance->getParameters()[index]->setValue(v);
+        auto* parameter = instance->getParameters()[index];
+        const bool changed = parameter->getValue() != v;
+        parameter->setValue(v);
         if (!replaced) drop_taken();
-        late.erase(std::remove_if(late.begin(), late.end(), [&](const Late& l) { return l.index == index; }), late.end());
-        late.push_back({index, blocks_run.load(std::memory_order_acquire) + 2, ++values_set}); // a block under way may be past it
+        const uint32_t taken = blocks_run.load(std::memory_order_acquire) + 2; // a block under way may be past it
+        const auto at = std::find_if(late.begin(), late.end(), [&](const Late& l) { return l.index == index; });
+        if (at != late.end() && !changed) at->taken = taken;
+        else {
+            if (at != late.end()) late.erase(at);
+            late.push_back({index, taken, ++values_set});
+        }
         note_change();
     }
     void opening_again(bool yes = true) { // before its state is read for that; false: put off
