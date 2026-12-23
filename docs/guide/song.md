@@ -256,6 +256,9 @@ onto the selected track's clip.
 A **MIDI FILE** has a track for each Melodee track with notes. A MIDI track
 on **Multi** becomes one for each channel its pads play, **CH 1** to
 **CH 16** after its name, with every note Middle C, as the pads send them.
+The same pad of two banks is the same note there, so each note ends where the
+next one on its channel begins (of two that begin together the louder is
+written). The MPC 3 and Live exports do the same.
 Loaded back onto a track on **Multi**, each Middle C goes to the pad of its
 channel.
 

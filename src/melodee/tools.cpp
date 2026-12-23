@@ -5323,7 +5323,8 @@ static int mpc_import(const char* path) {
 // "T.P~W" warps that pad at W (1 Seq, 50..200 %), "S:T.P@B+N" puts a song clip of pattern P on track T's lane at bar B
 // (from 0) for N bars, "L:T.P=TICKS" sets pattern P of track T that long (960 a quarter), "K:T=PATH" makes track T a
 // keygroup of PATH (its notes kept, as MIDI notes), "M:T=CH,PROG" a MIDI track on channel CH sending program PROG
-// (as Stage shows it, 0 Off; its notes kept), "P:T.P=PROG" gives its pattern P a program of its own.
+// (as Stage shows it, 0 Off; its notes kept), "P:T.P=PROG" gives its pattern P a program of its own, "R:T.P@TICK=N"
+// repeats the notes at TICK of pattern P of track T N times (a ratchet).
 static int project_export(bool live, const char* path, const char* folder, const char* name, int changes, char** change) {
     std::ifstream file(path, std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
@@ -5366,6 +5367,10 @@ static int project_export(bool live, const char* path, const char* folder, const
         }
         if (std::sscanf(change[c], "P:%u.%u=%u", &t, &n, &program) == 3 && t < track_count && n < pattern_count) {
             patterns->at[t][n].program = decltype(Pattern::program)(program);
+            continue;
+        }
+        if (std::sscanf(change[c], "R:%u.%u@%u=%u", &t, &n, &bar, &bars) == 4 && t < track_count && n < pattern_count) {
+            for (auto& e : patterns->at[t][n].events) if (e.tick == bar) e.ratchet = decltype(Event::ratchet)(bars);
             continue;
         }
         if (std::sscanf(change[c], "K:%u=%n", &t, &used) == 1 && used && t < track_count) {

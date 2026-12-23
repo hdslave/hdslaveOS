@@ -32,7 +32,7 @@ class Mpc3Export(unittest.TestCase):
     def run_tool(self, *args):
         return subprocess.run([str(BINARY), *map(str, args)], capture_output=True, text=True, timeout=120)
 
-    def export(self, folder, *changes, pads=None, up=0):
+    def export(self, folder, *changes, pads=None, up=0, more=()):
         source = Path(folder) / "in"
         data = source / "Song_[ProjectData]"
         data.mkdir(parents=True)
@@ -45,6 +45,8 @@ class Mpc3Export(unittest.TestCase):
                 for clip in clips:
                     for event in clip["value"]["eventList"]["events"]:
                         event["note"]["note"] += up
+        first = next(played["value"] for played in song["data"]["sequences"] if played["key"] == 0)
+        first["trackClipMaps"][0][0]["value"]["eventList"]["events"] += more  # `more` notes in A1
         path = write(source, "Song", song)
         out = Path(folder) / "out"
         out.mkdir()
@@ -617,6 +619,24 @@ class Mpc3Export(unittest.TestCase):
                 made = [(t["name"], t["midiOutputRoute"]["outputChannel"], t["midiBankAndProgramNumber"]["midiProgramNumberEnable"],
                          t["midiBankAndProgramNumber"]["midiProgramNumber"]) for t in data["tracks"] if t["name"].startswith("MIDI OUT")]
                 self.assertEqual(made, first + [("MIDI OUT CH 3", 2, False, 0), ("MIDI OUT CH 4", 3, False, 0)])
+
+    def test_multi_midi_track_pads_of_two_banks(self):
+        # hdslaveOS: A02 and B02 play the same note of the same channel: each ends where the next begins, and of two that
+        # begin together the louder is kept, as long as the longer. One repeated four times under the next: its repeats
+        # as notes. On a channel of the track's own they are two notes, left as they are.
+        more = [note(0, 53, 0.5, 960), note(480, 53, 0.5, 480), note(1440, 37, 1.0, 960), note(1920, 53, 0.5, 240), note(2640, 37, 1.0, 240)]
+        for change, name, expected in (
+                ("M:0=17,0", "MIDI OUT CH 2", [(0, 60, 480, 1.0, 1), (480, 60, 480, 0.5, 1), (1440, 60, 240, 1.0, 1), (1680, 60, 240, 1.0, 1),
+                                               (1920, 60, 240, 1.0, 1), (2160, 60, 240, 1.0, 1), (2640, 60, 240, 1.0, 1)]),
+                ("M:0=5,0", "MIDI OUT", [(0, 37, 240, 1.0, 1), (0, 53, 960, 0.5, 1), (480, 53, 480, 0.5, 1), (1440, 37, 960, 1.0, 4),
+                                         (1920, 53, 240, 0.5, 1), (2640, 37, 240, 1.0, 1)])):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                _, out = self.export(folder, change, "R:0.0@1440=4", more=more)
+                _, data = read(out / "Beat.xpj")
+                first = next(s["value"] for s in data["sequences"] if s["key"] == 0)
+                events = next(c["value"] for c in first["trackClipMaps"][0] if c["key"] == name)["eventList"]["events"]
+                self.assertEqual(sorted((e["time"], e["note"]["note"], e["note"]["length"], round(e["note"]["velocity"], 1), e["note"]["ratchet"]) for e in events),
+                                 expected)
 
     def test_warped_pad(self):
         with tempfile.TemporaryDirectory() as folder:

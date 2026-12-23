@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from test_mpc_project import BINARY, instrument, project, wav, write
+from test_mpc_project import BINARY, instrument, note, project, wav, write
 from test_mpc3_export import float_wav
 
 
@@ -46,7 +46,7 @@ class LiveExport(unittest.TestCase):
     def run_tool(self, *args):
         return subprocess.run([str(BINARY), *map(str, args)], capture_output=True, text=True, timeout=120)
 
-    def export(self, folder, *changes, pads=None, up=0):
+    def export(self, folder, *changes, pads=None, up=0, more=()):
         """The MPC Sample project of test_mpc_project (a kit of Kick and Snare, 3/4, A1 and A2) as "Beat Project"."""
         source = Path(folder) / "in"
         data = source / "Song_[ProjectData]"
@@ -60,6 +60,8 @@ class LiveExport(unittest.TestCase):
                 for clip in clips:
                     for event in clip["value"]["eventList"]["events"]:
                         event["note"]["note"] += up
+        first = next(played["value"] for played in song["data"]["sequences"] if played["key"] == 0)
+        first["trackClipMaps"][0][0]["value"]["eventList"]["events"] += more  # `more` notes in A1
         path = write(source, "Song", song)
         out = Path(folder) / "out"
         out.mkdir()
@@ -212,6 +214,20 @@ class LiveExport(unittest.TestCase):
                     clips = [clip for clip in (slot.find("ClipSlot/Value/MidiClip") for slot in slots(track)) if clip is not None]
                     seen.append((name_of(track), [notes(clip) for clip in clips], [value(clip, "ProgramChange") for clip in clips]))
                 self.assertEqual(seen, ([first] if first else []) + both)
+
+    def test_multi_midi_track_pads_of_two_banks(self):
+        # hdslaveOS: A02 and B02 play the same note of the same channel, and a Live clip can't hold two over each other:
+        # each ends where the next begins, and of two that begin together the louder is kept, as long as the longer.
+        more = [note(0, 53, 0.5, 960), note(480, 53, 0.5, 480), note(1440, 37, 1.0, 960), note(1920, 53, 0.5, 240)]
+        for change, track_name, expected in (("M:0=17,0", "MIDI OUT CH 2", [(0.0, 60, 0.5, 127), (0.5, 60, 0.5, 64), (1.5, 60, 0.5, 127), (2.0, 60, 0.25, 64)]),
+                                             ("M:0=5,0", "MIDI OUT", [(0.0, 37, 0.25, 127), (0.0, 53, 1.0, 64), (0.5, 53, 0.5, 64), (1.5, 37, 1.0, 127), (2.0, 53, 0.25, 64)])):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                _, out = self.export(folder, change, more=more)
+                track = next(t for t in self.tracks(live_set(out / "Beat.als")) if name_of(t) == track_name)
+                clip = slots(track)[0].find("ClipSlot/Value/MidiClip")
+                made = [(float(n.get("Time")), int(value(keys, "MidiKey")), float(n.get("Duration")), int(float(n.get("Velocity"))))
+                        for keys in clip.findall("Notes/KeyTracks/KeyTrack") for n in keys.findall("Notes/MidiNoteEvent")]
+                self.assertEqual(sorted(made), expected)
 
     def test_prints_beside_plugin_track(self):
         # A plug-in track: a MIDI track of its notes, no instrument, and an audio track of its prints beside it.
