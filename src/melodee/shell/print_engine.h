@@ -28,9 +28,11 @@
 // the pattern as fast as it goes (engine/print_render.h), and the sound is
 // written as a 32-bit float WAV at the device's rate in "<project> Prints/". A pattern
 // whose record already has the same hash and whose file is there is skipped.
-// The samples it plays are the live library's, held while it runs.
+// The samples it plays are the live library's, held while it runs. hdslaveOS: the rules
+// for its files and their records are with the record (model/print.h).
 namespace melodee {
 
+class CardWait;
 class SampleLibrary;
 class StreamPager;
 struct SampleData;
@@ -60,6 +62,7 @@ struct PrintJob {
     bool freeze = false;
     bool deep = false;                   // freeze plan F2d: its pack plays as a deep freeze (FreezePack::deep)
     uint32_t serial = 0;                 // the freeze it is for (the shell drops one a later freeze replaced)
+    uint32_t content = 0;                // hdslaveOS: Context::track_content as it was asked for: the track holds another one's content since, its prints are not its own
     bool opening = false;                // its project's samples are still loading: a print that has to be made waits for them
     // The auto sampler: the track's instrument played a note at a time into `sample_folder` as `sample_name`.xpm
     // and its WAVs, not its patterns printed.
@@ -130,7 +133,7 @@ struct PrintResult {
     std::string error;     // empty: made or skipped
     std::string kept;      // skipped, though it was to be made anew: why (PrintJob::again)
     bool freeze = false, takes_over = false; // hdslaveOS: for a freeze (else an export's, or melodee-print's), as PrintJob has it, and its serial
-    uint32_t serial = 0;
+    uint32_t serial = 0, content = 0;
     bool standing = false; // hdslaveOS: of a clip that has not changed (PrintJob::standing)
     double seconds = 0;    // wall time, the plug-ins' opening included
     double times_real = 0; // the pattern's frames rendered against the wall time of the rendering alone
@@ -185,12 +188,13 @@ public:
     void set_loading(bool on) { project_loading.store(on); } // whether the open project's samples are still on their way
     bool busy() const { return running.load(std::memory_order_acquire); }
     // MIDI thread, hdslaveOS: the print files in the project's Prints folder that nothing names any more (`named`: what
-    // does) are removed, and what a print cut short left there. Asked while no job runs and with every result taken: it is
-    // done before the next one starts.
-    void sweep(const std::string& project_path, std::vector<std::string> named);
+    // does; `saved`: what the project's file does, as it was opened or saved) are removed, and what a print cut short left
+    // there (model/print.h: Removing). Asked while no job runs and with every result taken: it is done before the next one
+    // starts.
+    void sweep(const std::string& project_path, std::vector<std::string> named, std::vector<std::string> saved);
     // Whether a print may be mapped from the card: a job running, or a freeze's pack not freed yet (card_tick()).
     bool holding() const;
-    // MIDI thread: each pattern's result, in order.
+    // MIDI thread: each pattern's result, in order. hdslaveOS: a job's come together, once its files are on the card itself.
     bool take(PrintResult& out);
     // MIDI thread: an auto sampler job's program, made or not.
     bool take_sampled(AutoSampleResult& out);
@@ -220,7 +224,11 @@ public:
 private:
     void run();
     std::array<uint64_t, sample_slots> sample_sounds(const Project& project);
-    PrintResult print_one(const PrintJob& job, unsigned pattern, std::array<const SampleData*, sample_slots>& samples);
+    // hdslaveOS: a clip's print as print_one() leaves it: right or kept (nothing written), failed, or written as `part`,
+    // for settle() to put in place under the name in its record. `stands`: the one there was, right but for its end.
+    struct Written { PrintResult result; std::string part; std::unique_ptr<PrintRecord> stands; };
+    Written print_one(const PrintJob& job, unsigned pattern, std::array<const SampleData*, sample_slots>& samples);
+    void settle(const PrintJob& job, std::vector<Written>& written); // print thread
     // `heard_by`: the check's own notes, opened already (an instrument outside, checked in the same job); none: opened here.
     AutoSampleResult sample_track(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples,
                                   std::unique_ptr<NoteSource> heard_by = nullptr);
@@ -228,7 +236,7 @@ private:
     AutoProbeResult probe_track(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples,
                                 std::unique_ptr<NoteSource>* keep = nullptr);
     FreezeReady freeze_pack(const PrintJob& job, const PrintTable& known);
-    struct Sweep { std::string project_path; std::vector<std::string> named; };
+    struct Sweep { std::string project_path; std::vector<std::string> named, saved; };
     void sweep_now(const Sweep& s); // print thread
     FlattenResult flatten_one(const PrintJob& job, const std::array<const SampleData*, sample_slots>& samples);
     FlattenResult normalize_one(const PrintJob& job); // the stock app's Normalize (PrintJob::normalize)
@@ -245,6 +253,7 @@ private:
     StreamPager* pager = nullptr;
     bool samples_in = true; // print thread: the job's samples are those of its project
     std::unordered_map<std::string, uint64_t> sounds_read; // print thread: the job's sample files and their sounds
+    std::unique_ptr<CardWait> card_wait; // print thread: since the job's first file
     std::deque<FreezeReady> ready;   // under lock
     std::vector<FreezePack*> trash;  // under lock
     int packs = 0;                   // under lock: made and not freed yet

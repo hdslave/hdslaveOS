@@ -16,6 +16,8 @@
 #include "melodee/shell/project_store.h"
 #include "melodee/shell/screen_view.h" // plugin_screen_place: shared-frozen checks where a frozen track's PANEL shows its screen
 #include "melodee/shell/track_copy.h"
+#include "print_files.h" // the prints- modes: print files as builds write them, and a card that fails
+#include "print_model.h"
 #include "runtime/controller.h"
 #include <chrono>
 #include <cmath>
@@ -206,7 +208,9 @@ static void print_again(const std::string& card, const std::string& plugin) {
                                       c.freeze_pending(0), c.freeze_waiting, printer->busy(), host->frozen_tracks(), printer->status().c_str());
             CHECK(done());
         }
-        void open(const Project& project, const PatternBank& bank, const std::string& path, const PrintTable& prints) {
+        void open(const Project& project, const PatternBank& bank, const std::string& path, const PrintTable& prints) { // as it is on the card
+            const auto bytes = save_project(project, bank, nullptr, &prints);
+            std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
             context().switch_to(project, bank, path, nullptr, &prints);
             settle();
         }
@@ -264,7 +268,14 @@ static void print_again(const std::string& card, const std::string& plugin) {
         auto record = *b.context().prints.find(0, clip);
         record.frames = frames;
         record.full_tail = false;
+        record.made = 0; // (nor does its file say which it is)
         b.context().prints.put(record);
+    };
+    auto as_saved = [](Bench& b, const PrintTable& saved) { // which file it is, is known by now, and nothing else has changed
+        auto record = *b.context().prints.find(0, 0);
+        CHECK(record.made);
+        record.made = 0;
+        return record == *saved.find(0, 0);
     };
     auto song = [&](Project& project, PatternBank& bank) { // two clips of one note into a loop that fades slowly
         project.tempo = 1200;
@@ -300,7 +311,7 @@ static void print_again(const std::string& card, const std::string& plugin) {
         const auto old = bytes_of(file);
         // Opened: the print and its record as they were, and nothing to save.
         b.open(*project, *bank, path, saved);
-        CHECK(bytes_of(file) == old && *c.prints.find(0, 0) == *saved.find(0, 0) && !c.dirty);
+        CHECK(bytes_of(file) == old && as_saved(b, saved) && !c.dirty);
         CHECK(b.printer->status().find("unchanged") != std::string::npos);
         // Another freeze of the track, a clip put in with Seq held: this one was left alone.
         b.seq_pad(1);
@@ -308,12 +319,16 @@ static void print_again(const std::string& card, const std::string& plugin) {
         // Its plug-in gone from the card, or the new one not to be written: the old one plays on, and the log says why.
         fs::rename(plugin, plugin + ".away");
         b.freeze_sheet();
-        CHECK(bytes_of(file) == old && *c.prints.find(0, 0) == *saved.find(0, 0));
+        CHECK(bytes_of(file) == old && as_saved(b, saved));
         CHECK(b.printer->status().find("kept=plug-in did not open") != std::string::npos);
         fs::rename(plugin + ".away", plugin);
         const auto next = file.parent_path() / print_file_name(0, 0, 2);
-        fs::create_directories(next.string() + ".part");
-        b.freeze_sheet();
+        {
+            CardFault fault;
+            fault.lost = true;
+            b.freeze_sheet();
+        }
+        CHECK(!fs::exists(next) && !fs::exists(next.string() + ".part"));
         CHECK(bytes_of(file) == old && b.printer->status().find("kept=could not write") != std::string::npos);
         // Frozen again: made anew, whole, beside the old one.
         b.freeze_sheet();
@@ -322,7 +337,7 @@ static void print_again(const std::string& card, const std::string& plugin) {
         CHECK(made.compare(4096, old.size() - 4096, old, 4096) == 0); // up to where the old one stopped it is the same
         // The project closed unsaved: it plays what it was saved with, and the new one is gone from its folder.
         b.open(*project, *bank, path, saved);
-        CHECK(file_of(b, 0) == file && bytes_of(file) == old && *c.prints.find(0, 0) == *saved.find(0, 0) && !c.dirty);
+        CHECK(file_of(b, 0) == file && bytes_of(file) == old && as_saved(b, saved) && !c.dirty);
         b.swept();
         CHECK(!fs::exists(next) && fs::exists(file));
         b.freeze_sheet();
@@ -400,9 +415,9 @@ static void print_again(const std::string& card, const std::string& plugin) {
     {
         Bench b(&gone);
         b.open(*kit, *beats, kit_path, kept);
-        CHECK(bytes_of(file_of(b, 0)) == old && *b.context().prints.find(0, 0) == *kept.find(0, 0) && !b.context().dirty);
+        CHECK(bytes_of(file_of(b, 0)) == old && as_saved(b, kept) && !b.context().dirty);
         b.freeze_sheet();
-        CHECK(bytes_of(file_of(b, 0)) == old && *b.context().prints.find(0, 0) == *kept.find(0, 0));
+        CHECK(bytes_of(file_of(b, 0)) == old && as_saved(b, kept));
         CHECK(b.printer->status().find("kept=a sample is not loaded") != std::string::npos);
     }
     {
@@ -487,7 +502,10 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             }
         }
         void rest() { // nothing asked of the printer or the card any more
-            until("rest", [&] { return !printer->busy() && !c().freeze_waiting && !c().freeze_pending(0) && !c().file_save_out(); });
+            until("rest", [&] {
+                for (unsigned t = 0; t < track_count; ++t) if (c().freeze_pending(t)) return false;
+                return !printer->busy() && !c().freeze_waiting && !c().file_save_out();
+            });
             for (int n = 0; n < 60; ++n) pass(); // and its sweep
         }
         void open(const std::string& path) {
@@ -496,16 +514,21 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             until("opened", [&] { return c().project_path == path && !shell->ui().loading && c().samples_to_load >= sample_slots && !library->loads_waiting(); });
             rest();
         }
-        void freeze(PrintTail tail = PrintTail::Loop, bool deep = false) {
+        void ask_freeze(PrintTail tail = PrintTail::Loop, bool deep = false, unsigned track = 0) {
             Context::PrintAsk ask;
+            ask.track = uint8_t(track);
             ask.mode = Context::PrintAsk::Freeze; ask.all = true; ask.tail = tail; ask.deep = deep;
             CHECK(c().freeze(ask));
+        }
+        void freeze(PrintTail tail = PrintTail::Loop, bool deep = false, unsigned track = 0) {
+            ask_freeze(tail, deep, track);
             rest();
         }
-        void unfreeze() {
-            c().unfreeze(0);
-            until("live", [&] { return !c().frozen(0) && !host->active_freeze_serial(0); });
+        void unfreeze(unsigned track = 0) {
+            c().unfreeze(track);
+            until("live", [&] { return !c().frozen(track) && !host->active_freeze_serial(track); });
         }
+        void swing(uint8_t v) { c().project.swing = v; c().send({Command::Type::Swing, 0, 0, 0, int16_t(v)}); c().dirty = true; }
         void velocity(uint8_t v) { c().edit_pattern(0, 0, "Edit", [&] { c().patterns.at[0][0].events.front().velocity = v; c().sync_pattern(0, 0); }); }
         void save() {
             c().save_project();
@@ -531,8 +554,9 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         std::sort(out.begin(), out.end());
         return out;
     };
-    unsigned clips = 1;
+    unsigned clips = 1, tracks = 1; // each track's note softer than the last one's
     bool reversed = false; // its one shot, with Warp
+    bool swung = false;    // a second note, on an off sixteenth
     auto song = [&](bool kit) { // one note a bar, on track 1
         auto p = std::make_unique<Project>();
         auto b = std::make_unique<PatternBank>();
@@ -562,6 +586,12 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         for (unsigned n = 0; n < clips; ++n, ++e.velocity) {
             b->at[0][n].length = 16 * sixteenth_ticks;
             CHECK(b->at[0][n].add(e));
+            if (swung) { auto off = e; off.tick = 13 * sixteenth_ticks; CHECK(b->at[0][n].add(off)); }
+        }
+        for (unsigned t = 1; t < tracks; ++t) {
+            p->tracks[t] = track;
+            b->at[t] = b->at[0];
+            for (unsigned n = 0; n < clips; ++n) b->at[t][n].events.front().velocity = uint8_t(110 - 25 * t);
         }
         const auto bytes = save_project(*p, *b);
         std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
@@ -576,9 +606,10 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         CHECK(!h.c().dirty);
         return print_of(h);
     };
+    auto write_file = [](const fs::path& path, const std::string& bytes) { std::ofstream(path, std::ios::binary) << bytes; };
     auto away = [&](bool gone) { // every copy of the sample from the card, or back
         const fs::path keep = fs::path(top) / "keep", copy = projects + "/K Samples";
-        for (const auto& [at, name] : {std::pair<fs::path, const char*> {card + "/Samples", "a"}, {copy, "b"}}) {
+        for (const auto& [at, name] : {std::pair<fs::path, const char*> {card + "/Samples", "a"}, {copy, "b"}, {projects + "/L Samples", "c"}}) {
             if (gone && fs::exists(at)) { fs::create_directories(keep); fs::rename(at, keep / name); }
             if (!gone && fs::exists(keep / name)) { fs::remove_all(at); fs::rename(keep / name, at); }
         }
@@ -611,6 +642,18 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             h.freeze(PrintTail::Ring); // unchanged: its print still fits
             CHECK(h.plays() && print_of(h) == print && listed().size() == 1);
         }
+        // Never frozen, and its sample gone: refused, or it would stay silent once the sample is back.
+        song(true);
+        fs::remove_all(prints);
+        away(true);
+        {
+            House h(hw, card);
+            h.open(file);
+            h.freeze(PrintTail::Ring);
+            CHECK(!h.plays() && !h.c().frozen(0) && h.notice() == "T1 sample missing" && (!fs::exists(prints) || listed().empty()));
+        }
+        away(false);
+        CHECK(made(true, PrintTail::Ring) == print);
         // Its print gone too: nothing plays, yet the player froze it: it is tried again when the project is opened next.
         fs::remove_all(prints);
         away(true);
@@ -708,8 +751,8 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         // Beside it: what a print cut short left there, and files of the player's own.
         const std::vector<std::string> own {"Notes.txt", "Track 1 A1 mine.wav", "Track 1 A1 mine.wav.part", "Track 1 A1.wav.bak"};
         for (const auto& name : own) std::ofstream(prints / name) << "own";
-        std::ofstream(prints / "Track 1 A1.wav.part") << "cut short";
-        std::ofstream(prints / "Track 3 B12.wav.part") << "cut short";
+        write_file(prints / "Track 1 A1.wav.part", print.substr(0, 9000));
+        write_file(prints / "Track 3 B12.wav.part", print.substr(0, 4096));
         {
             House h(hw, card);
             h.open(file);
@@ -829,6 +872,250 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         copy_track(h.c(), 1, 0);
         h.rest();
         CHECK(h.plays() && print_of(h) != print); // with its sample there, printed
+    } else if (part == "moved") { // a print kept is not one that is right: the player's next freeze prints what has changed
+        swung = true;
+        const auto print = sound_of(made(true));
+        for (const bool missing : {false, true}) { // kept as its track moves, or as its project opens without the sample
+            made(true);
+            unsigned at = 0;
+            House h(hw, card);
+            h.open(file);
+            h.swing(62);
+            if (missing) {
+                h.save();
+                away(true);
+                h.open(file);
+                CHECK(h.plays() && sound_of(print_of(h)) == print);
+                h.save();
+                away(false);
+                h.open(file);
+            } else {
+                move_track(h.c(), 0, 1);
+                h.rest();
+                at = 1;
+            }
+            CHECK(h.plays(at) && sound_of(print_of(h, at)) == print);
+            h.freeze(PrintTail::Loop, false, at);
+            const auto late = sound_of(print_of(h, at));
+            CHECK(h.plays(at) && late != print && late.size() == print.size());
+            const auto name = h.c().prints.find(at, 0)->file;
+            h.unfreeze(at);
+            h.freeze(PrintTail::Loop, false, at);
+            CHECK(h.c().prints.find(at, 0)->file == name); // unchanged since: not printed again
+            h.c().set_tempo(900);
+            h.save();
+            h.open(file);
+            if (!missing) { move_track(h.c(), at, 2); h.rest(); at = 2; }
+            CHECK(h.plays(at) && sound_of(print_of(h, at)) == late);
+            h.freeze(PrintTail::Loop, false, at);
+            CHECK(h.plays(at) && sound_of(print_of(h, at)).size() > late.size());
+        }
+    } else if (part == "older") { // tracks moved here, then an older build: it writes each clip's print as that clip's first take
+        tracks = 2;
+        for (const bool old_prints : {false, true}) // made by this build, or by an older one before
+            for (const bool missing : {false, true}) {
+                made(true); // track 1's
+                std::string first, second;
+                {
+                    House h(hw, card);
+                    h.open(file);
+                    h.freeze(PrintTail::Loop, false, 1);
+                    first = sound_of(print_of(h, 0));
+                    second = sound_of(print_of(h, 1));
+                    CHECK(first != second);
+                    h.save();
+                }
+                if (old_prints) {
+                    write_file(file, saved_by_older(bytes_of(file)));
+                    for (const auto& name : listed()) write_file(prints / name, written_by_older(bytes_of(prints / name)));
+                }
+                std::string wav;
+                {
+                    House h(hw, card);
+                    h.open(file);
+                    CHECK(h.plays(0) && h.plays(1));
+                    move_track(h.c(), 0, 2);
+                    move_track(h.c(), 1, 0);
+                    h.rest();
+                    h.save();
+                    wav = print_of(h, 0);
+                    CHECK(sound_of(print_of(h, 2)) == first && sound_of(wav) == second);
+                }
+                // The older build opens it, prints both clips, and is left without a save.
+                write_file(prints / "Track 1 A1.wav", written_by_older(wav));
+                write_file(prints / "Track 3 A1.wav", written_by_older(wav)); // (whatever it holds)
+                if (missing) {
+                    away(true);
+                    House h(hw, card);
+                    h.open(file);
+                    CHECK(h.plays(0) && sound_of(print_of(h, 0)) == second);
+                    CHECK(h.c().frozen(2) && !h.plays(2) && !h.c().dirty); // not another clip's sound
+                    away(false);
+                }
+                House h(hw, card);
+                h.open(file);
+                CHECK(h.plays(0) && sound_of(print_of(h, 0)) == second);
+                CHECK(h.plays(2) && sound_of(print_of(h, 2)) == first);
+                CHECK(sound_of(bytes_of(prints / "Track 1 A1.wav")) == second && sound_of(bytes_of(prints / "Track 3 A1.wav")) == second);
+                // And saved by it: its own prints are the project's, and stay.
+                h.save();
+                for (unsigned t : {0u, 2u}) write_file(prints / print_file_name(t, 0), written_by_older(print_of(h, t)));
+                auto p = std::make_unique<Project>();
+                auto b = std::make_unique<PatternBank>();
+                PrintTable table;
+                const auto now = bytes_of(file);
+                CHECK(load_project(std::vector<uint8_t>(now.begin(), now.end()), *p, *b, nullptr, nullptr, &table).empty());
+                for (auto& r : table.records) r.file = print_file_name(r.track, r.pattern);
+                const auto then = save_project(*p, *b, nullptr, &table);
+                write_file(file, saved_by_older(std::string(then.begin(), then.end())));
+                const auto files = listed();
+                h.open(file);
+                CHECK(h.plays(0) && h.plays(2) && !h.c().dirty && sound_of(print_of(h, 0)) == second && sound_of(print_of(h, 2)) == first);
+                for (unsigned t : {0u, 2u}) CHECK(h.c().prints.find(t, 0)->file == print_file_name(t, 0) && std::find(files.begin(), files.end(), print_file_name(t, 0)) != files.end());
+                fs::remove_all(prints);
+            }
+    } else if (part == "folder") { // the Prints folder damaged: it is read as far as it goes, and nothing in it is removed
+        const auto print = made(true);
+        write_file(prints / "Track 2 A1.wav", print); // named by nothing
+        {
+            CardFault fault;
+            fault.folder = prints.string();
+            House h(hw, card);
+            h.open(file);
+            CHECK(fault.hits() && h.plays() && print_of(h) == print);
+            h.unfreeze();
+            h.velocity(40);
+            h.freeze();
+            h.save();
+            CHECK(h.plays() && print_of(h) != print);
+        }
+        CHECK(listed().size() == 3);
+        House h(hw, card);
+        h.open(file);
+        CHECK(h.plays() && listed().size() == 1); // whole again
+    } else if (part == "flush") { // a job's prints reach the card together, before anything names them; or none of them is one
+        clips = 16;
+        song(true);
+        House h(hw, card);
+        h.open(file);
+        CardFault fault;
+        h.freeze();
+        CHECK(h.plays() && listed().size() == clips);
+        std::printf("waits for the card: %u\n", fault.waits());
+        CHECK(fault.waits() && fault.waits() <= 2);
+        h.save();
+        const auto names = listed();
+        const auto records = h.c().prints.records;
+        h.unfreeze();
+        for (unsigned p = 0; p < clips; ++p) h.c().edit_pattern(0, p, "Edit", [&] { h.c().patterns.at[0][p].events.front().velocity = uint8_t(20 + p); h.c().sync_pattern(0, p); });
+        fault.lost = true; // what is written does not get there
+        h.freeze();
+        CHECK(!h.plays() && !h.c().frozen(0) && h.c().prints.records == records && listed() == names);
+        fault.lost = false;
+        h.ask_freeze();
+        while (h.printer->busy() || h.c().freeze_waiting) { // whenever the project is saved, it names whole prints
+            h.pass();
+            for (const auto& r : h.c().prints.records) CHECK(fs::exists(prints / r.file));
+        }
+        h.rest();
+        CHECK(h.plays() && !(h.c().prints.records == records) && listed().size() == 2 * clips);
+        h.save();
+        CHECK(listed().size() == clips);
+    } else if (part == "own") { // removed: only this build's own files, and only those the card's project does not name
+        const auto print = made(true);
+        const auto older = written_by_older(print);
+        std::vector<std::string> stay {"Track 1 A1.wav"};
+        for (const char* name : {"Track 3 B4.wav", "Track 1 A1 2.wav", "Track 1 A2.wav", "Track 4 A1.wav.part"}) { // the player's, or an older build's
+            write_file(prints / name, older);
+            stay.push_back(name);
+        }
+        std::sort(stay.begin(), stay.end());
+        write_file(prints / "Track 5 C1.wav", print); // a session's that was not saved
+        House h(hw, card);
+        h.open(file);
+        CHECK(h.plays() && print_of(h) == print && listed() == stay);
+        h.unfreeze();
+        h.velocity(40);
+        h.freeze();
+        h.save();
+        CHECK(h.plays() && h.c().prints.find(0, 0)->file == "Track 1 A1 3.wav" && listed().size() == stay.size());
+        for (const auto& name : stay) if (name != "Track 1 A1.wav") CHECK(bytes_of(prints / name) == older);
+        // Another card in the slot, with a project of the same name: what it names stays, whatever this one is.
+        const auto ours = bytes_of(file);
+        auto p = std::make_unique<Project>();
+        auto b = std::make_unique<PatternBank>();
+        PrintTable table;
+        CHECK(load_project(std::vector<uint8_t>(ours.begin(), ours.end()), *p, *b, nullptr, nullptr, &table).empty());
+        table.records[0].track = 8; table.records[0].file = "Track 9 A1.wav";
+        const auto theirs = save_project(*p, *b, nullptr, &table);
+        for (const bool none : {false, true}) { // or with none of that name
+            write_file(prints / "Track 9 A1.wav", print);
+            if (none) fs::remove(file);
+            else write_file(file, std::string(theirs.begin(), theirs.end()));
+            h.unfreeze();
+            h.velocity(uint8_t(none ? 60 : 50));
+            h.freeze();
+            CHECK(h.plays() && bytes_of(prints / "Track 9 A1.wav") == print);
+        }
+        h.save(); // this one's again
+        CHECK(!fs::exists(prints / "Track 9 A1.wav") && listed().size() == stay.size());
+    } else if (part == "race") { // a track moved while its prints are looked at: what comes of it is not the one's that is there now
+        tracks = 2;
+        clips = 6;
+        made(true);
+        std::array<std::string, 2> sound;
+        {
+            House h(hw, card);
+            h.open(file);
+            h.freeze(PrintTail::Loop, false, 1);
+            CHECK(h.plays(0) && h.plays(1));
+            h.save();
+            for (unsigned t : {0u, 1u}) sound[t] = sound_of(print_of(h, t));
+            CHECK(sound[0] != sound[1]);
+        }
+        for (unsigned wait : {0u, 1u, 2u, 3u}) {
+            House h(hw, card);
+            h.c().project_path.clear();
+            h.store->load(file);
+            h.until("a job", [&] { return h.c().project_path == file && h.printer->busy(); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(20 * wait));
+            move_track(h.c(), 0, 1);
+            h.rest();
+            for (unsigned t : {0u, 1u}) CHECK(h.plays(t) && sound_of(print_of(h, t)) == sound[1 - t]);
+        }
+        // The player's freeze in that moment, refused as the sample is gone: its prints are taken up all the same.
+        away(true);
+        House h(hw, card);
+        h.open(file);
+        CHECK(h.plays(0) && h.plays(1));
+        move_track(h.c(), 0, 1);
+        h.ask_freeze(PrintTail::Loop, false, 1);
+        h.rest();
+        CHECK(h.notice() == "T2 sample missing");
+        for (unsigned t : {0u, 1u}) CHECK(h.plays(t) && sound_of(print_of(h, t)) == sound[1 - t]);
+    } else if (part == "saveas") { // saved as another project on a slow card: a track moved meanwhile waits for its prints
+        const auto print = made(true);
+        away(true);
+        House h(hw, card);
+        h.open(file);
+        {
+            CardFault fault;
+            fault.slow = 100;
+            h.c().save_project_to(projects + "/L.mldp");
+            move_track(h.c(), 0, 1);
+            h.rest();
+        }
+        CHECK(h.plays(1) && h.c().prints.find(1, 0)->file == "Track 1 A1.wav");
+        CHECK(bytes_of(projects + "/L Prints/Track 1 A1.wav") == print);
+    } else if (part.rfind("model", 0) == 0) { // prints-model-SEED-STEPS
+        unsigned seed = 0, steps = 0;
+        CHECK(std::sscanf(part.c_str(), "model-%u-%u", &seed, &steps) == 2);
+        tracks = 4;
+        clips = 2;
+        swung = true;
+        song(true);
+        PrintModel<House> model {top, projects, [&] { return std::make_unique<House>(hw, card); }, away, seed};
+        model.run(steps);
     } else CHECK(false);
     std::printf("prints-%s ok\n", part.c_str());
 }

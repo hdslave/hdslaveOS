@@ -16,6 +16,8 @@ namespace {
 // Track t as it is now, whole, to the audio thread (its patterns' motion in them).
 void send_track(Context& c, unsigned t) {
     ++c.heavy_serial; // the track's kit and patterns, whole
+    ++c.track_content[t % track_count]; // hdslaveOS: a print still under way is of what it was, and so are those of a freeze that did not take over yet
+    if (auto& held = c.held_prints[t % track_count]; !held.empty()) { held.clear(); c.prints_sweep = true; }
     auto* pack = new TrackPack(t, c.project.tracks[t], c.patterns.at[t]);
     Command load {Command::Type::TrackLoad, uint8_t(t)};
     load.track_pack = pack;

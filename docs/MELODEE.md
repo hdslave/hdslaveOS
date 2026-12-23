@@ -1476,21 +1476,38 @@ takes the level and pan relative to those. A track with an empty chain
 is printed at unity and centred. Each print has a record (PRNT) with a
 hash of what made it; a freeze (FRZN) keeps its tap, tail and clips
 with the project. Save As copies the Prints folder beside the new file.
-hdslaveOS: once a clip has a whole print, only the player freezing it
-again, with every sample and plug-in it needs loaded, replaces it. A
-project just opened, a card that is back or a moved track plays the print
-its record names if its file is whole and at the device's rate, whatever
-its hash says. A new print never overwrites a file: it is the next take
+hdslaveOS: the rules for a print, its record and its file are at the top of
+`core/src/melodee/model/print.h`. In short: once a clip has a whole print,
+only the player freezing it again, with every sample and plug-in it needs
+loaded, replaces it. A project just opened, a card that is back or a moved
+track plays the print its record names if the file is whole, at the device's
+rate and the one the record was made with, whatever its hash says. The record
+stays as it was then: a print that plays on is not right for that, and the
+player's next freeze compares it with the clip as it is now (a moved track's
+clips are printed again, as the track is in the hash).
+Which file a record is of is in both: the file's header holds a comment
+(LIST/INFO, ICMT: `hdslaveOS print <16 hex digits>`) in the room before its
+frames, which other readers step over, and PRNT ends with that number. A file
+without the comment is an older build's and is known by its length and 64
+pieces of it. An older build writes `Track 1 A1.wav` whatever else names it,
+and saves PRNT without the number: then a record of the clip's own name, or of
+a later take, is taken as it is, and one of another clip's name is left out.
+A new print never overwrites a file: it is the next take
 (`Track 1 A1 2.wav`), and its record takes the last one's place once the
-freeze plays it. What neither the saved project, nor the open one, nor an
-undo step names is removed from the folder after a save and on opening,
-and so are the `.part` files of prints cut short; only names print_file_name()
-gives are touched. PRNT ends with a byte that says the Ring tail is whole;
+freeze plays it. A job writes its prints as `.part` files, waits for the card
+once for all of them, gives them their names and waits once more; only then
+are they told of. What neither the project's file on the card, nor the open
+project, nor an undo step names is removed from the folder after a save and on
+opening, `.part` files too: only files with the comment, and nothing where the
+folder or the project's file cannot be read to its end. So prints of older
+builds stay, one a clip. PRNT has a byte that says the Ring tail is whole;
 one of exactly ten seconds without it is an older build's and is made anew
 at the player's next freeze. So is one of a kit clip that plays in reverse:
 older builds left out the first segment of a reversed one shot stretched. A print for another rate is a second PRNT of the
 clip, before its record's, so an older build (which keeps the last) reads
 the one in use. An older build prints a take 2 again, as `Track 1 A1.wav`.
+`tests/print_model.h` runs all of this at random against a plain model
+(`build/test-user-presets CARD PLUGIN prints-model-SEED-STEPS`).
 A freeze that cannot be taken up on opening (its prints gone, and a sample or
 plug-in) leaves the track live and frozen in the project (`Context::freeze_live`).
 An export's own prints (Post FX, Loop) never replace a frozen clip's.

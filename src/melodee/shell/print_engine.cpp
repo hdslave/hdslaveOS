@@ -13,8 +13,10 @@
 #include "melodee/engine/pad_flatten.h"
 #include "melodee/engine/stream_pager.h"
 #include "melodee/engine/sample_data.h"
+#include "melodee/model/project_file.h"
 #include "melodee/model/scales.h"
 #include "melodee/plugin/plugin_rack.h"
+#include "melodee/shell/folder_entries.h"
 #include "melodee/shell/mpc3_export.h"
 #include "melodee/shell/sample_library.h"
 #include "melodee/shell/sample_sound.h"
@@ -44,7 +46,7 @@ namespace {
 std::set<long> task_ids() {
     std::set<long> out;
     std::error_code e;
-    for (const auto& entry : fs::directory_iterator("/proc/self/task", e)) out.insert(std::atol(entry.path().filename().c_str()));
+    for (const auto& entry : FolderEntries("/proc/self/task", e)) out.insert(std::atol(entry.path().filename().c_str()));
     return out;
 }
 void idle_new_threads(const std::set<long>& before, std::set<long>& done) {
@@ -61,6 +63,7 @@ double since(Clock::time_point t0) { return std::chrono::duration<double>(Clock:
 
 constexpr double plugin_wait_seconds = 60; // a plug-in not open by then fails the print
 constexpr unsigned kept_lines = 8;
+constexpr unsigned most_takes = 10000; // of one clip's prints
 constexpr unsigned print_data_at = 4096; // freeze plan F2b: a print's frames start on a page (WavStream's data_at)
 
 // A print file's frames: where they start and how many bytes, if it is `channels` (2, or more with a kit's pad sends
@@ -91,8 +94,27 @@ bool print_layout(const std::string& path, unsigned rate, unsigned channels, uin
     return false;
 }
 
-// hdslaveOS: the print's file is there and whole, as its record says it is, at whatever rate. `frames`: how many it holds.
-bool print_whole(const fs::path& folder, const PrintRecord& r, uint64_t& frames) {
+// hdslaveOS: which print a file is (PrintRecord::made): the number in its mark, or, for one an older build wrote, a hash of
+// its length and of 64 pieces of its frames. 0: it cannot be read.
+uint64_t print_number(const std::string& path, uint64_t offset, uint64_t bytes) {
+    if (const uint64_t marked = print_mark_number(wav_comment(path))) return marked;
+    constexpr uint64_t piece = 4096, pieces = 64;
+    std::ifstream in(path, std::ios::binary);
+    std::array<char, piece> data;
+    uint64_t h = 0xcbf29ce484222325ull;
+    const auto add = [&](uint8_t b) { h ^= b; h *= 0x100000001b3ull; };
+    for (unsigned k = 0; k < 8; ++k) add(uint8_t(bytes >> (8 * k)));
+    for (uint64_t k = 0; k < pieces; ++k) {
+        const uint64_t at = bytes > piece ? (bytes - piece) * k / (pieces - 1) / piece * piece : 0, n = std::min(piece, bytes - at);
+        if (!in.seekg(std::streamoff(offset + at)) || !in.read(data.data(), std::streamsize(n))) return 0;
+        for (uint64_t b = 0; b < n; ++b) add(uint8_t(data[b]));
+    }
+    return h ? h : 1;
+}
+
+// hdslaveOS: the record has its own file (model/print.h): there, whole, at whatever rate, and the one it was made as.
+// `frames`: how many it holds, `made`: which it is.
+bool print_its_own(const fs::path& folder, const PrintRecord& r, uint64_t& frames, uint64_t& made) {
     if (r.file.empty() || fs::path(r.file).filename() != r.file) return false; // a name, no path out of the folder
     const auto path = (folder / r.file).string();
     uint64_t offset = 0, bytes = 0;
@@ -100,7 +122,16 @@ bool print_whole(const fs::path& folder, const PrintRecord& r, uint64_t& frames)
     if (!fs::is_regular_file(path, e) || !print_layout(path, r.rate, r.channels(), offset, bytes)) return false;
     const auto size = fs::file_size(path, e);
     frames = bytes / (r.channels() * sizeof(float));
-    return !e && frames && size >= offset + bytes;
+    if (e || !frames || size < offset + bytes) return false;
+    made = print_number(path, offset, bytes);
+    return made && (!r.made || r.made == made);
+}
+
+// hdslaveOS: whether a print may be written as `path` (as a .part first): nothing is there under either name, but for the
+// .part of one of ours cut short. What cannot be asked counts as there.
+bool name_free(const fs::path& path) {
+    const fs::path part = path.string() + ".part";
+    return nothing_at(path) && (nothing_at(part) || print_mark_number(wav_comment(part.string())));
 }
 
 // hdslaveOS: a print whose end is not as this build makes it: a Ring print of an older build that stopped at its limit,
@@ -298,28 +329,39 @@ bool PrintEngine::holding() const {
     return running.load() || waiting || sweeping || in_sweep || packs > 0;
 }
 
-void PrintEngine::sweep(const std::string& project_path, std::vector<std::string> named) {
+void PrintEngine::sweep(const std::string& project_path, std::vector<std::string> named, std::vector<std::string> saved) {
     std::lock_guard<std::mutex> held(lock);
-    sweeping = std::make_unique<Sweep>(Sweep {project_path, std::move(named)});
+    sweeping = std::make_unique<Sweep>(Sweep {project_path, std::move(named), std::move(saved)});
     wake.notify_all();
 }
 
-// Files of our own names only (print_file_name()), and of theirs only where one project's file goes by that folder.
+// Only what is surely ours and surely no one's any more (model/print.h: Removing). In any doubt it all stays.
 void PrintEngine::sweep_now(const Sweep& s) {
     const fs::path project(s.project_path), folder(prints_folder(s.project_path));
+    const auto has = [](const std::vector<std::string>& names, const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); };
     std::error_code e;
-    if (s.project_path.empty() || !fs::is_directory(folder, e)) return;
-    for (const char* other : {".mldp", ".xpj"}) // "Song.xpj" beside "Song.mldp": the same folder
-        if (project.extension() != other && fs::exists(fs::path(project).replace_extension(other), e)) return;
+    if (project.extension() != ".mldp" || !fs::is_directory(folder, e)) return; // (what an .xpj names is not read here)
+    if (!nothing_at(fs::path(project).replace_extension(".xpj"))) return; // "Song.xpj" beside "Song.mldp": the same folder
+    // What the project's file names, as it is on the card now: it may be another card's, with a project of the same name.
+    std::vector<std::string> on_card;
+    {
+        std::ifstream in(project, std::ios::binary);
+        const auto size = fs::file_size(project, e);
+        if (e) return;
+        std::vector<uint8_t> data(size);
+        if (!in.read(reinterpret_cast<char*>(data.data()), std::streamsize(size)) || !print_files_in(data, on_card)) return;
+    }
+    for (const auto& name : s.saved) if (!has(on_card, name)) return; // not the one opened or saved
     std::vector<fs::path> gone;
-    for (const auto& entry : fs::directory_iterator(folder, e)) {
-        std::error_code error;
+    std::error_code failed;
+    for (const auto& entry : FolderEntries(folder, failed)) {
         std::string name = entry.path().filename().string();
-        if (!entry.is_regular_file(error)) continue;
         const bool part = entry.path().extension() == ".part"; // none is being written: this thread writes them
         if (part) name = entry.path().stem().string();
-        if (print_file_named(name) && (part || std::find(s.named.begin(), s.named.end(), name) == s.named.end())) gone.push_back(entry.path());
+        if (!print_file_named(name) || (!part && (has(s.named, name) || has(on_card, name)))) continue;
+        if (entry.is_regular_file(e) && print_mark_number(wav_comment(entry.path().string()))) gone.push_back(entry.path());
     }
+    if (failed) return;
     for (const auto& path : gone) fs::remove(path, e);
 }
 
@@ -450,6 +492,7 @@ void PrintEngine::run() {
         empty_trash();
         if (!job) continue;
         sounds_read.clear();
+        card_wait.reset();
         samples_in = !job->opening;
         PrintTable known = job->known; // with each print made or found unchanged, for a freeze's pack
         ClipSet printed {};
@@ -541,6 +584,7 @@ void PrintEngine::run() {
             running.store(false, std::memory_order_release);
             continue;
         }
+        std::vector<Written> made;
         for (uint8_t pattern : job->patterns) {
             if (cancelled.load()) break;
             empty_trash();
@@ -549,19 +593,29 @@ void PrintEngine::run() {
                 doing = "track=" + std::to_string(job->track + 1) + " pattern=" + print_pattern_name(pattern);
                 shown.pattern = int16_t(pattern); shown.fraction = 0;
             }
-            PrintResult r = print_one(*job, pattern, samples);
-            if (r.error.empty()) { known.put(r.record); printed[pattern / 64] |= uint64_t(1) << (pattern % 64); }
-            else if (why.empty() && !has_clip(job->added, pattern)) why = r.error;
+            made.push_back(print_one(*job, pattern, samples));
+            if (!made.back().part.empty()) job->names.push_back(made.back().result.record.file);
             std::lock_guard<std::mutex> held(lock);
-            auto& bits = r.error.empty() ? shown.done : shown.failed;
+            auto& bits = made.back().result.error.empty() ? shown.done : shown.failed;
             bits[pattern / 64] |= uint64_t(1) << (pattern % 64);
             ++shown.through;
             shown.pattern = -1; shown.fraction = 0;
+        }
+        if (library) library->release_samples();
+        settle(*job, made);
+        for (auto& [r, part, stands] : made) {
+            const uint8_t pattern = r.record.pattern;
+            if (r.error.empty()) { known.put(r.record); printed[pattern / 64] |= uint64_t(1) << (pattern % 64); }
+            else if (why.empty() && !has_clip(job->added, pattern)) why = r.error;
+            std::lock_guard<std::mutex> held(lock);
+            if (!r.error.empty()) { // told so already, unless it was not all of it brought onto the card
+                shown.done[pattern / 64] &= ~(uint64_t(1) << (pattern % 64));
+                shown.failed[pattern / 64] |= uint64_t(1) << (pattern % 64);
+            }
             lines.push_back(line_of(r));
             while (lines.size() > kept_lines) lines.pop_front();
             results.push_back(std::move(r));
         }
-        if (library) library->release_samples();
         if (job->freeze) { // freeze plan F2b: the prints mapped for the audio thread, or why not
             FreezeReady f;
             const bool stopped = cancelled.load();
@@ -721,8 +775,44 @@ std::array<uint64_t, sample_slots> PrintEngine::sample_sounds(const Project& pro
     return out;
 }
 
-PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::array<const SampleData*, sample_slots>& samples) {
-    PrintResult r;
+// hdslaveOS: the prints of a job put in place together: first all they hold on the card itself, with one wait for it, then
+// their names, and only then does anyone hear of them. So whenever the power goes, a project names whole prints, and what
+// played before is there. Not all of it brought onto the card: none of them is a print, and what there was stays.
+void PrintEngine::settle(const PrintJob& job, std::vector<Written>& written) {
+    if (std::all_of(written.begin(), written.end(), [](const Written& w) { return w.part.empty(); })) return;
+    const fs::path folder(prints_folder(job.project_path));
+    bool leaving = false; // the app ends: no one takes them
+    {
+        std::lock_guard<std::mutex> held(lock);
+        leaving = stopping;
+    }
+    const bool whole = !leaving && card_wait && card_wait->wait();
+    card_wait.reset();
+    bool named = whole;
+    for (const auto& w : written) {
+        std::error_code e;
+        if (w.part.empty()) continue;
+        if (named) fs::rename(w.part, folder / w.result.record.file, e);
+        named &= !e;
+    }
+    named = named && reach_card(folder.string());
+    for (auto& w : written) {
+        std::error_code e;
+        if (w.part.empty()) continue;
+        auto& r = w.result;
+        if (named) { r.made = true; r.bytes = uint64_t(fs::file_size(folder / r.record.file, e)); continue; }
+        fs::remove(w.part, e);
+        r.error = "could not write " + r.record.file;
+        if (!w.stands) continue;
+        r.record = *w.stands; // it stands as it is
+        r.kept = std::move(r.error);
+        r.error.clear();
+    }
+}
+
+PrintEngine::Written PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::array<const SampleData*, sample_slots>& samples) {
+    Written w;
+    PrintResult& r = w.result;
     r.project_path = job.project_path;
     r.record.track = uint8_t(job.track % track_count);
     r.record.pattern = uint8_t(pattern % pattern_count);
@@ -732,6 +822,7 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
     r.freeze = job.freeze;
     r.takes_over = job.takes_over;
     r.serial = job.serial;
+    r.content = job.content;
     r.standing = has_clip(job.standing, pattern);
     r.record.sends = print_sends(job.project->tracks[job.track % track_count]); // a kit's pad sends ride along
     const unsigned t = r.record.track;
@@ -740,47 +831,42 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
     auto bank = std::make_unique<PatternBank>(*job.bank);
     print_project(*project, *bank, t, pattern);
     const Track& track = project->tracks[t];
-    if (!track.used() || track.engine == EngineKind::Midi) { r.error = "nothing to print on this track"; return r; }
+    if (!track.used() || track.engine == EngineKind::Midi) { r.error = "nothing to print on this track"; return w; }
     const float rate = dsp::sample_rate();
     r.record.rate = unsigned(std::lround(rate));
     r.record.hash = print_hash(*project, *bank, job.states, job.tap, job.tail, r.record.rate);
     const std::string folder = prints_folder(job.project_path);
     std::error_code e;
     const auto* known = job.known.find(t, pattern);
-    // hdslaveOS: a clip's whole print is only ever left for another one the player asked for, with all it needs loaded.
-    uint64_t frames = 0;
-    const bool whole = known && print_whole(folder, *known, frames), again = has_clip(job.again, pattern);
-    const bool plays = whole && known->rate == r.record.rate && known->tap == job.tap; // (its tap is its freeze's, its tail its own)
-    if (known) r.record.file = known->file; // a new one's is found below
-    const bool same = known && known->hash == r.record.hash;
-    auto keep = [&](bool fits) {
-        const uint64_t now = r.record.hash;
-        r.record = *known; // unchanged: never printed twice
-        if (fits) r.record.hash = now;
-        r.kept = std::move(r.error);
-        r.error.clear();
-    };
-    // What its samples sound like is read from their files only where it is needed: the print kept was made with them in
-    // another place (a save copied them into the project's folder), or a new one is made.
-    auto sounds = [&] { return print_sound_hash(*project, *bank, job.states, job.tap, job.tail, r.record.rate, sample_sounds(*project)); };
-    if (plays && r.standing) {
-        // Without one of its samples nothing could tell later that the clip is as it was: the project just opened says so now,
-        // and a freeze after an unfreeze still finds its print.
-        const bool gone = !same && [&] {
-            for (const auto& ref : project->samples) if (ref.used() && !ref.instrument() && !fs::exists(ref.path, e)) return true;
-            return false;
-        }();
-        const bool moved = !known->hash; // its track has another number now (PrintTable::swap_tracks())
-        keep(gone || moved);
-        if (moved) r.record.sound = sounds();
-        return r;
+    // hdslaveOS: right, kept or neither, as model/print.h has it.
+    uint64_t frames = 0, number = 0;
+    const bool own = known && print_its_own(folder, *known, frames, number), again = has_clip(job.again, pattern);
+    const bool plays = own && known->rate == r.record.rate && known->tap == job.tap; // (its tap is its freeze's, its tail its own)
+    if (plays && r.standing) { // kept: it plays, and what its record says of it stays, whatever the clip is now
+        r.record = *known;
+        r.record.made = number;
+        return w;
     }
+    const bool same = known && known->hash == r.record.hash;
+    if (known) r.record.file = known->file; // a new one's is found below
+    // What its samples sound like is read from their files only where it is needed: the print there is was made with them
+    // in another place (a save copied them into the project's folder), or a new one is made.
+    auto sounds = [&] { return print_sound_hash(*project, *bank, job.states, job.tap, job.tail, r.record.rate, sample_sounds(*project)); };
     if (!same) r.record.sound = sounds();
     const bool stands = plays && print_stands(*known, r.record);
     const bool anew = stands && again && (end_outdated(*known, frames) || (!known->full_tail && plays_reversed(*project, *bank, t, pattern)));
+    if (stands) {
+        w.stands = std::make_unique<PrintRecord>(*known);
+        w.stands->hash = r.record.hash; // proven just now
+        w.stands->made = number;
+    }
     // Made anew for what an older build left out alone, and it cannot be (its plug-in or a sample is gone, the card is full): it stands as it is.
-    auto failed = [&] { r.seconds = since(t0); if (anew && !cancelled.load()) keep(true); return r; };
-    if (stands && !anew) { keep(true); return r; }
+    auto failed = [&] {
+        r.seconds = since(t0);
+        if (anew && !cancelled.load()) { r.record = *w.stands; r.kept = std::move(r.error); r.error.clear(); }
+        return std::move(w);
+    };
+    if (stands && !anew) { r.record = *w.stands; return w; } // unchanged: never printed twice
     if (same) r.record.sound = known->sound ? known->sound : sounds(); // its file is gone
 
     if (!samples_in && library) { // its project was just opened: made now, the print could be without samples still to come
@@ -788,10 +874,10 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
         library->release_samples();
         samples = library->hold_samples();
         samples_in = !left_project.load(); // asked after: until then no slot holds another project's
-        if (cancelled.load() || !samples_in) { r.error = "stopped"; return r; }
+        if (cancelled.load() || !samples_in) { r.error = "stopped"; return w; }
     }
-    // Without one of its samples it would be made without that sound: never by itself, nor in the place of a print there is.
-    if ((whole || !again) && lacks_sample(*project, *bank, t, pattern, samples)) { r.error = "a sample is not loaded"; return failed(); }
+    // Without one of its samples it would be made without that sound, and stay so once the sample is back.
+    if (lacks_sample(*project, *bank, t, pattern, samples)) { r.error = "a sample is not loaded"; return failed(); }
 
     long rss0 = rss_kb();
     PrintHost opened = open_print_host(*project, *bank, track, samples, job.states, job.card_top, cancelled, job.tail == PrintTail::Ring);
@@ -855,19 +941,22 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
     r.record.frames = uint32_t(left.size());
     r.record.pass = model_frames_of(audio.pass, rate);
     std::filesystem::create_directories(folder, e);
-    // hdslaveOS: in a file of its own, as the project on the card plays the one it names until it is saved with this one. In
-    // the same only for a clip as it was saved, whose print is gone or broken.
-    if (!r.standing || whole || !known || !print_file_named(known->file)) {
-        for (unsigned take = 1;; ++take) {
-            r.record.file = print_file_name(t, pattern, take);
-            if (!fs::exists(fs::path(folder) / r.record.file, e) && std::find(job.names.begin(), job.names.end(), r.record.file) == job.names.end()) break;
-        }
+    if (!card_wait) card_wait = std::make_unique<CardWait>(folder);
+    // hdslaveOS: in a file of its own (model/print.h: Naming), as the project on the card plays the one it names until it is
+    // saved with this one. In the same only for a frozen clip whose own is gone, or is there cut short.
+    const auto cut_short = [&] { return known->made && !own && print_mark_number(wav_comment((fs::path(folder) / known->file).string())) == known->made; };
+    if (!r.standing || !known || !print_file_named(known->file) || !(name_free(fs::path(folder) / known->file) || cut_short())) {
+        unsigned take = 1;
+        do r.record.file = print_file_name(t, pattern, take);
+        while ((std::find(job.names.begin(), job.names.end(), r.record.file) != job.names.end() || !name_free(fs::path(folder) / r.record.file)) && ++take < most_takes);
+        if (take >= most_takes) { r.error = "could not write " + r.record.file; return failed(); }
     }
-    const fs::path path = fs::path(folder) / r.record.file;
-    const fs::path part = fs::path(folder) / (r.record.file + ".part");
+    r.record.made = r.record.sound ? r.record.sound : r.record.hash;
+    const std::string part = (fs::path(folder) / (r.record.file + ".part")).string();
     WavStream wav;
+    wav.set_comment(print_mark(r.record.made));
     const unsigned channels = r.record.channels(); // the print's two, then a pair for each bus its pads send into
-    bool written = wav.open(part.string(), r.record.rate, 32, print_data_at, channels); // its frames on a page, for a freeze's mapping
+    bool written = wav.open(part, r.record.rate, 32, print_data_at, channels); // its frames on a page, for a freeze's mapping
     std::vector<float> interleaved(size_t(EngineHost::block) * channels);
     for (size_t at = 0; written && at < left.size(); at += EngineHost::block) {
         unsigned n = unsigned(std::min<size_t>(EngineHost::block, left.size() - at));
@@ -883,16 +972,11 @@ PrintResult PrintEngine::print_one(const PrintJob& job, unsigned pattern, std::a
         }
         written = wav.add(interleaved.data(), n);
     }
-    written = wav.close() && written;
-    if (written) written = reach_card(part.string()); // whole on the card itself before a project names it and the last one goes
-    if (written) fs::rename(part, path, e);
-    if (!written || e) { fs::remove(part, e); r.error = "could not write " + r.record.file; return failed(); }
-    reach_card(folder); // its name
-    r.bytes = uint64_t(fs::file_size(path, e));
-    r.made = true;
+    if (!wav.close() || !written) { fs::remove(part, e); r.error = "could not write " + r.record.file; return failed(); }
+    w.part = part; // put in place with the job's others (settle())
     r.seconds = since(t0);
     r.times_real = rendering > 0 ? double(audio.rendered) / rate / rendering : 0;
-    return r;
+    return w;
 }
 
 // ---- the auto sampler

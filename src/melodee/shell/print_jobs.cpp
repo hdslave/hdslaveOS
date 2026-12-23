@@ -28,6 +28,7 @@ void Context::print(const PrintAsk& ask) {
     PrintJob job;
     job.project_path = project_path;
     job.track = t;
+    job.content = track_content[t];
     job.tap = ask.tap;
     job.tail = ask.tail;
     const ClipSet printable = clips_to_print(project, patterns, t);
@@ -139,7 +140,10 @@ void Context::cancel_freeze_request(unsigned t) {
 void Context::reject_freeze(unsigned t, const std::string& error, bool nothing) {
     const uint32_t bit = 1u << t;
     bool live = false; // nothing of it plays, and it stays frozen in the project
-    if (freeze_restoring & bit) {
+    // hdslaveOS: the player's freeze came while the track's prints were taken up again (it was moved, or its content came
+    // back): refused, it leaves them to be taken up as before.
+    const bool resumes = (freeze_restoring & bit) && !nothing && freeze_again[t] != ClipSet {};
+    if ((freeze_restoring & bit) && !resumes) {
         // A project or track load dropped the old pack, so there is no old audio to keep.
         freeze_restoring &= ~bit;
         deep_hold &= ~bit;
@@ -159,6 +163,7 @@ void Context::reject_freeze(unsigned t, const std::string& error, bool nothing) 
     if (error.rfind("a sample is not loaded", 0) == 0) notice(ui::Icon::Warn, name + " sample missing");
     else if (error.rfind("plug-in did not open", 0) == 0) notice(ui::Icon::PlugBroken, name + " plug-in missing");
     else notice(ui::Icon::Warn, name + (live ? " plays live" : frozen(t) ? " print kept" : " not frozen"));
+    if (resumes) refreeze(t);
 }
 
 std::vector<std::string> Context::print_files_named() const {
@@ -229,7 +234,7 @@ void Context::refreeze(unsigned track) {
     const unsigned t = track % track_count;
     cancel_freeze_request(t);
     clear_submitted_freeze(t);
-    if (!frozen(t)) return;
+    if (!frozen(t)) { freeze_restoring &= ~(1u << t); return; } // (one moved away while it was taken up again)
     // A track load discards the engine's old pack. If the replacement fails there is no pack to fall back to.
     freeze_restoring |= 1u << t;
     if (deep(t)) {
@@ -442,6 +447,7 @@ void Context::print_tick() {
         job.freeze = true;
         job.deep = f.state == FreezeState::Deep; // freeze plan F2d
         job.serial = freeze_serial[t];
+        job.content = track_content[t];
         job.opening = ui.loading;
         job.added = added_prints[t].adding;
         if (freeze_job) job.again = freeze_again[t];
@@ -468,9 +474,11 @@ void Context::print_tick() {
     while (printer->take(r)) {
         if (r.project_path != project_path || !r.error.empty()) continue; // another project's, or not made
         const unsigned t = r.record.track % track_count;
+        prints_sweep |= r.made; // where nothing below names it
+        if (r.content != track_content[t]) continue; // hdslaveOS: of what the track held before it was moved, or another put in its place
         if (!r.freeze && export_waiting) export_prints.put(r.record);
         const auto* known = prints.find(t, r.record.pattern);
-        if (known && *known == r.record) continue;
+        if (known ? *known == r.record || (!r.made && known->file != r.record.file) : !r.made) continue; // one found unchanged brings its own record up to date, no newer one
         const bool plays = frozen(t) && prints.freeze[t].plays(r.record.pattern); // hdslaveOS: the freeze that plays has a print of it
         // An export's own (it takes them Post FX and as a loop): the clip keeps the one a freeze plays, or would play again.
         if (r.made && !r.freeze && known && (plays || known->tap != r.record.tap || known->tail != r.record.tail)) continue;
@@ -490,7 +498,7 @@ void Context::print_tick() {
     }
     if (prints_sweep && idle && !printer->busy() && !project_path.empty() && card_hold == CardHold::None && !file_save_out() && !export_waiting && !(store && store->exporting())) {
         prints_sweep = false;
-        printer->sweep(project_path, print_files_named());
+        printer->sweep(project_path, print_files_named(), prints_saved);
     }
 }
 

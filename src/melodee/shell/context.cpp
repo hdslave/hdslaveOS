@@ -189,7 +189,6 @@ unsigned Context::save_ends() {
                 for (const auto& o : saves_out) after = after || (!o.other && !o.temp && o.changed);
                 save_anchor = {s.path, s.name, s.audio_sent, false, -1, after};
                 prints_saved = s.prints; // hdslaveOS: the files it plays now: another one's may go
-                prints.unread = false;
                 prints_sweep = true;
             }
             if (end.number == last_save) save_refused = false;
@@ -331,7 +330,8 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     export_prints = {};
     prints_saved.clear();
     if (!path.empty()) for (const auto* list : {&prints.records, &prints.others}) for (const auto& r : *list) prints_saved.push_back(r.file);
-    prints_sweep = !path.empty() && !prints.unread; // what a session left there that was not saved, or was cut short
+    prints_sweep = !path.empty(); // what a session left there that was not saved, or was cut short
+    for (auto& n : track_content) ++n;
     deep_hold = thawing = clock_thawing = clock_live_waiting = 0; // saved deep freezes stay asleep while checked
     deep_serial.fill(0);
     program_waiting.fill(-1);

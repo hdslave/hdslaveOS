@@ -102,6 +102,7 @@ void Context::export_tick() {
         PrintJob job;
         job.project_path = project_path;
         job.track = t;
+        job.content = track_content[t];
         for (unsigned p = 0; p < pattern_count; ++p)
             if (!patterns.at[t][p].empty()) job.patterns.push_back(uint8_t(p));
         job.project = std::make_unique<Project>(project);

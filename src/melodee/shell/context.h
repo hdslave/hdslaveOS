@@ -694,6 +694,7 @@ public:
     PrintTable export_prints;
     std::vector<std::string> prints_saved;
     bool prints_sweep = false;
+    std::array<uint32_t, track_count> track_content {}; // counts each time a track is given another one's content (its prints with it): what a print under way was asked for
     std::vector<std::string> print_files_named() const;
     void keep_print(const PrintRecord& record, bool standing); // a print made, in the project; `standing`: of a clip that has not changed
     // Freeze plan F3, audio tracks (shell/audio_jobs.cpp): the thread that maps their takes and writes new ones (made

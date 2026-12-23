@@ -12,7 +12,7 @@ What hdslave's fork fixes on top of Melodee 1.1.0, not released yet.
 
 ### Fixed
 
-- **A print stays until you freeze its clip again.** A lost sample or plug-in, a project left without saving, an export, another sample rate or a print cut short no longer costs a frozen clip its sound. A freeze that needs a missing sample or plug-in says which.
+- **A print stays until you freeze its clip again.** A lost sample or plug-in, a project left without saving, an export, another sample rate or a print cut short no longer costs a frozen clip its sound. A freeze that needs a missing sample or plug-in says which, a clip's first one too: that printed silence. Files of your own in a project's **Prints** folder are never deleted.
 - **A loop turned round while it plays comes back without a click**, with WARP in Beats.
 - **A pad moved near its sample's end no longer plays what lies past it.**
 - **A knob turned while a plug-in opens again keeps its value**, also after a model that sets it.

@@ -168,6 +168,10 @@ everything it needs is there. If not, the track keeps what it plays, and a
 notice names what is missing (**T1 sample missing**, **T1 plug-in missing**).
 Each new print is a file of its own, and the one before it goes when you
 save: a project you leave without saving plays as you saved it.
+A track you move takes its prints along and plays them as they are. Freeze it
+again after a change of swing or tempo, as you would any other track.
+Prints of earlier versions and files of your own in the project's **Prints**
+folder are never deleted.
 A reversed one shot with **WARP** on was silent for its first sixteenth in
 earlier versions. A clip frozen then keeps that sound until you freeze it again.
 Changing the selection reuses the clip starts already held in memory. If memory cannot hold

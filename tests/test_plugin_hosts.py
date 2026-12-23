@@ -376,9 +376,16 @@ class PluginHostTests(unittest.TestCase):
 
     def test_a_print_is_replaced_silenced_or_dropped_by_the_player_alone(self):
         """hdslaveOS: a sample or plug-in gone, a freeze not saved, an export, another rate, a track moved or copied over."""
-        for part in ("sample", "reversed", "plugin", "deep", "partial", "takes", "held", "export", "rate", "tracks"):
+        for part in ("sample", "reversed", "plugin", "deep", "partial", "takes", "held", "export", "rate", "tracks",
+                     "moved", "older", "folder", "flush", "own", "race", "saveas"):
             with self.subTest(part=part):
                 self.run_rack_fixture("prints-" + part)
+
+    def test_prints_at_random_against_a_plain_model(self):
+        """hdslaveOS: what each frozen clip plays and which files are there, through long random runs (tests/print_model.h)."""
+        for run in ("5-80", "6-80", "7-80"):
+            with self.subTest(run=run):
+                self.run_rack_fixture("prints-model-" + run)
 
     def test_freeze_and_unfreeze_retry_when_the_audio_queue_is_full(self):
         self.run_rack_fixture("freeze-queue")

@@ -20,6 +20,26 @@ inline bool reach_card(const std::string& path) {
     return ok;
 }
 
+// hdslaveOS: the same for many files with one wait: all that is written to the card `folder` lies on while this is open.
+// wait() says whether every byte of it got there; made before the files are, as it tells of what failed since.
+class CardWait {
+public:
+    explicit CardWait(const std::string& folder) : fd(::open(folder.c_str(), O_RDONLY | O_CLOEXEC)) {}
+    CardWait(const CardWait&) = delete;
+    CardWait& operator=(const CardWait&) = delete;
+    ~CardWait() { if (fd >= 0) ::close(fd); }
+    bool wait() const {
+#if defined(__linux__)
+        return fd >= 0 && ::syncfs(fd) == 0;
+#else
+        ::sync();
+        return fd >= 0;
+#endif
+    }
+private:
+    int fd;
+};
+
 // Written beside, then put in place: a pulled card or a power cut never leaves half a file. It keeps the permissions
 // of the file it replaces (the stock app's are 0644; the app's own umask would make 0600), a new one gets 0644.
 // `through`: on the card before this returns, so a reboot right after finds the old file or the new one, never an
