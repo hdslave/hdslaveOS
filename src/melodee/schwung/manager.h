@@ -161,7 +161,7 @@ public:
     // The same, typed (manager_state.h): state_json() is written from it. Any thread, never waiting for the network or
     // the card; asking queues a fetch of the catalog when it is due, as state_json() does.
     ManagerState state();
-    bool take_changed();         // modules installed or removed since: plug-ins look again
+    bool take_changed();         // modules installed or removed since, or a card shown to them or taken away: plug-ins look again
     bool busy_with_card() const; // a job is using the card, or the card has not been let go yet
 
     static constexpr std::chrono::minutes kept {5};

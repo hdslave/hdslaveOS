@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -35,12 +36,14 @@ namespace melodee {
 namespace {
 namespace fs = std::filesystem;
 std::string modules_at, data_at; // the device's folders (its functions take no arguments): "" no card
+std::mutex folders; // the rack's thread asks for modules_at while a card goes or comes
+void modules_folder(const std::string& at) { std::lock_guard<std::mutex> held(folders); modules_at = at; }
 bool on_card = true;
 
 // The MPC's device with the tests' card; on_card off: as the Move, whose own Schwung Manager installs.
 void use_tests_device() {
     schwung::Device device = schwung::mpc_device();
-    device.modules_root = [] { return modules_at; };
+    device.modules_root = [] { std::lock_guard<std::mutex> held(folders); return modules_at; };
     device.data_root = [] { return data_at; };
     device.held_back = nullptr;
     device.stage = nullptr;
@@ -73,7 +76,7 @@ int get_more_check(const std::string& work_folder, const std::string& archives) 
     fs::create_directories(card / "Melodee/Plugins");
     fs::create_directories(empty_card / "Melodee/Plugins");
     const std::string schwung_root = (card / "Melodee/Schwung/modules").string();
-    modules_at = schwung_root;
+    modules_folder(schwung_root);
     data_at = (work / "data").string();
     fs::create_directories(data_at);
     use_tests_device();
@@ -358,8 +361,8 @@ int get_more_check(const std::string& work_folder, const std::string& archives) 
     check(until([&](Context& c) { return c.modules_view && c.modules_view->working && c.modules_view->job.step == "download" && c.modules_view->job.done > 0; }, 20),
           "Fake downloading");
     manager->set_card("");
+    modules_folder(""); // before the rack is told, here and below: it lists at once, on its own thread
     rack->set_card("");
-    modules_at.clear();
     check(until([&](Context& c) { return c.modules_view && !c.modules_view->working && c.modules_view->card.empty(); }, 20), "the job ends with the card");
     check(fact_of("fake") == "Not installed" && lines_of("fake").find("Not installed: Fake.") != std::string::npos, "its row says it was not installed (" + lines_of("fake") + ")");
     check(module_catalog_words(state()).rfind("No SD card in the MPC", 0) == 0, "the page says a card is needed");
@@ -372,7 +375,7 @@ int get_more_check(const std::string& work_folder, const std::string& archives) 
     press(B::WheelPush);
     check(page() == PageId::Plugins && said() == "Needs a card", "Push on it: says so, stays");
     control("fake=good");
-    modules_at = schwung_root;
+    modules_folder(schwung_root);
     manager->set_card(card.string());
     rack->set_card(card.string());
     leave();
@@ -404,8 +407,8 @@ int get_more_check(const std::string& work_folder, const std::string& archives) 
 
     // ---- Offline, no catalog at all: the same words, and TRY AGAIN.
     offline_manager(empty_card);
+    modules_folder((empty_card / "Melodee/Schwung/modules").string());
     rack->set_card(empty_card.string());
-    modules_at = (empty_card / "Melodee/Schwung/modules").string();
     check(get_more(UiState::PluginTarget::Instrument), "GET MORE offline, no catalog ever");
     check(until([&](Context&) { return state().network == "offline" && !state().refreshing(); }, 30), "offline");
     check(rows().empty() && state().catalog_at == 0 && module_catalog_words(state()) == "No catalog yet", "no catalog: none listed, said");
@@ -413,6 +416,36 @@ int get_more_check(const std::string& work_folder, const std::string& archives) 
     press(B::TopRight); // TRY AGAIN
     check(tries() != 0, "TRY AGAIN there too");
     leave();
+
+    // ---- hdslaveOS: a card put in, and pulled, under the open picker. In Melodee the rack hears of it within a tick, and
+    // modules see it when the manager's thread shows it to them (Manager::set_view(), slow here): the list follows that too.
+    shell.set_modules(nullptr);
+    manager->stop();
+    modules_folder("");
+    rack->set_card("");
+    manager = std::make_unique<schwung::Manager>(schwung::ManagerSources {dead + "/catalog/module-catalog.json", dead + "/catalog/release-metadata.json", dead + "/raw", dead + "/github"}, limits);
+    manager->set_view([](const std::string& top) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const std::string at = top.empty() ? top : top + "/Melodee/Schwung";
+        modules_folder(at.empty() ? at : at + "/modules");
+        return at;
+    });
+    manager->start();
+    shell.set_modules(manager.get());
+    const auto schwung_listed = [&] { const auto rows = listed(); return std::find(rows.begin(), rows.end(), "Schwung") != rows.end(); };
+    with([](Context& c) { c.open_plugin_picker(UiState::PluginTarget::Instrument); return 0; });
+    check(until([&](Context&) { return !view().looking; }, 10) && !schwung_listed(), "no card: no Schwung folder (" + joined(listed()) + ")");
+    manager->set_card(card.string());
+    rack->set_card(card.string());
+    check(until([&](Context&) { return !view().looking && view().root == (card / "Melodee/Plugins").string() && schwung_listed(); }, 10),
+          "a card put in: its Schwung folder (" + joined(listed()) + ")");
+    manager->set_card("");
+    rack->set_card("");
+    check(until([&](Context&) { return !view().looking && view().root.empty() && !schwung_listed(); }, 10), "the card pulled: no Schwung folder (" + joined(listed()) + ")");
+    leave();
+    manager->stop();
+    modules_folder((empty_card / "Melodee/Schwung/modules").string());
+    rack->set_card(empty_card.string());
 
     // ---- The Move: its own Schwung Manager installs; no Get more row, no Schwung folder for nothing.
     shell.set_modules(nullptr);
@@ -423,8 +456,8 @@ int get_more_check(const std::string& work_folder, const std::string& archives) 
     const auto without = listed(); // one copy: begin() and end() of two calls are two lists
     check(std::none_of(without.begin(), without.end(), [](const std::string& n) { return n == "Schwung"; }),
           "no module: no Schwung folder (" + joined(without) + ")");
+    modules_folder(schwung_root);
     rack->set_card(card.string());
-    modules_at = schwung_root;
     with([](Context& c) { c.plugins->browse(""); return 0; });
     check(until([&](Context&) { const auto v = view(); return !v.looking && v.home && !v.files.empty(); }, 20), "the card with modules");
     check(pick_row("Schwung") && until([&](Context&) { return !view().looking && view().name == "Schwung"; }, 10), "its Schwung folder");

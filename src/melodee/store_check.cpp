@@ -29,6 +29,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,10 +38,12 @@ namespace melodee {
 namespace {
 namespace fs = std::filesystem;
 std::string modules_at, data_at; // the device's folders (its functions take no arguments): "" no card
+std::mutex folders; // the rack's thread asks for modules_at while a card goes or comes
+void modules_folder(const std::string& at) { std::lock_guard<std::mutex> held(folders); modules_at = at; }
 
 void use_tests_device() { // the MPC's, with the tests' card
     schwung::Device device = schwung::mpc_device();
-    device.modules_root = [] { return modules_at; };
+    device.modules_root = [] { std::lock_guard<std::mutex> held(folders); return modules_at; };
     device.data_root = [] { return data_at; };
     device.held_back = nullptr;
     device.stage = nullptr;
@@ -74,7 +77,7 @@ int store_check(const std::string& work_folder, const std::string& lists, const 
     const fs::path card = work / "card", empty_card = work / "empty-card", plugins_at = card / "Melodee/Plugins";
     fs::create_directories(plugins_at);
     fs::create_directories(empty_card / "Melodee/Plugins");
-    modules_at = (card / "Melodee/Schwung/modules").string();
+    modules_folder((card / "Melodee/Schwung/modules").string());
     data_at = (work / "data").string();
     fs::create_directories(data_at);
     use_tests_device();
@@ -498,8 +501,8 @@ int store_check(const std::string& work_folder, const std::string& lists, const 
     check(until([&](Context& c) { const auto& s = c.plugin_store_view; return s->working && s->job.step == "download" && s->job.done > 0; }, 20), "it downloads");
     manager.set_card("");
     shop->set_card("");
+    modules_folder(""); // before the rack is told: it lists at once, on its own thread
     rack->set_card("");
-    modules_at.clear();
     check(until([&](Context& c) { return !c.plugin_store_view->working && c.plugin_store_view->card.empty(); }, 20), "the job ends with the card");
     check(module_catalog_words(state()) == "No SD card in the MPC. Put one in to install plug-ins.", "the page says a card is needed (" + module_catalog_words(state()) + ")");
     check(group() == 0 && cursor_to("MPC Plaits"), "its row still in hand");
@@ -511,7 +514,7 @@ int store_check(const std::string& work_folder, const std::string& lists, const 
     press(B::WheelPush);
     check(page() == PageId::Plugins && said() == "Needs a card", "Push on it: says so, stays");
     control("zips=good");
-    modules_at = (card / "Melodee/Schwung/modules").string();
+    modules_folder((card / "Melodee/Schwung/modules").string());
     leave();
 
     // ---- Offline: the list kept is browsed, INSTALL says how to go online; with none, the same words and TRY AGAIN.

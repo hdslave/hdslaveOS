@@ -428,6 +428,7 @@ void Manager::follow_card(std::unique_lock<std::mutex>& held) {
         held.unlock();
         if (lent) remove_download();
         show_card("");
+        changed = true; // hdslaveOS: the rack was told of the card before modules' view was: plug-ins look again
         held.lock();
         current.clear();
         folder.clear();
@@ -448,6 +449,7 @@ void Manager::follow_card(std::unique_lock<std::mutex>& held) {
     halted_by.clear();
     held.unlock();
     const std::string schwung = show_card(top);
+    changed = true; // as above: an open picker has the card's modules
     held.lock();
     folder = schwung;
     held.unlock();
