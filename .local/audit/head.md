@@ -48,7 +48,7 @@ Melodee is the work of Kerem Kiliç (Ellic Studio). This document covers his app
 | Kit lanes: one lookup removed from the tick loop. | MODEL-5 | `engine/engine_host.cpp` |
 | Screen Mirror's frame timer stops with the stream. | BASE-13 | `base/src/drivers/screen_mirror.cpp` |
 | Build: `-mcpu=cortex-a55`, `-fno-trapping-math`, eager binding (`-z now`). | BASE-5, BASE-8 | `base/base.mk` |
-| A sampler voice that holds its level plays its frames without the tests and the envelope step that cannot change. | SMP-9 | `engine/sampler.cpp` (`held_run`) |
+| A sampler voice that holds its level plays its frames without the tests and the envelope step that cannot change, four frames at a time. | SMP-9 | `engine/sampler.cpp` (`held_run`) |
 | A Pad FX that is off moves its history on in one or two copies, not a frame at a time. | SMP-3 | `engine/punch.cpp` |
 | The echoes look their SYNC up once a call, not once a frame. | FX-4 | `engine/effects.cpp` |
 | The mixer reads a gain that is not moving once a block. | HOST-4 | `engine/engine_host.cpp` |
@@ -197,6 +197,22 @@ So the snapshot cost as much as drawing the page, nearly all of it memory traffi
 **Proof that nothing changes.** Every page was drawn for 120 frames with light snapshots and with whole ones, on three tracks, stopped and playing (276 runs, 33,000 frames): the pixels are the same in every run. The monkey test now keeps one snapshot from draw to draw, as the app does, and has the shell check every light snapshot against a whole one: in 36,000 random moves, none differed.
 
 **What it does not do.** A control in use makes every frame whole, as before: the saving is for frames while your hands are off, which is when a project plays. An external MIDI clock also makes every frame whole, since each clock byte is a MIDI message. Drawing itself is unchanged.
+
+## Fourth pass: a held voice, four frames at a time
+
+After the merge of Melodee v1.1.0 the engine was measured against upstream's own v1.1.0, which has taken in most of the savings above. The same project cost the two builds the same to within about 1 % (1,263 million instructions for two seconds against 1,249 million; the difference is this fork's tuning for the Cortex-A55, which picks more instructions that are meant to take fewer cycles). So the merge lost none of them.
+
+What was left at the top was the loop of a voice that holds its sustain (`held_run()`, SMP-9): a quarter of a busy project's instructions, one frame after the other. On AArch64 it now plays four frames of both sides at once. The operations are the ones the compiler made of the old loop, fused where it fused them, and the voice's place is still added up one frame after the other, so nothing is rounded differently. On any other processor the old loop runs.
+
+| | Before | After |
+| --- | --- | --- |
+| Four frames of one voice, cycles (llvm-mca's model of the Cortex-A55, not measured on the MPC) | 156 | 62 |
+| The bench's busy project, four seconds, instructions | 3,212 million | 2,884 million (**-10 %**) |
+| The same, stopped | 1,619 million | the same |
+
+**Proof that nothing changes.** The two loops were run side by side on 400,000 random runs (25.8 million frames; random places, speeds, levels, pans and lengths): every sample and every end place the same to the bit. The self-test's hash and the bench's four are unchanged. The core's tests compare the loop with the frame-by-frame one, and fail when the new loop is made wrong on purpose, by a doubled pan, by an unfused product or by adding the four steps in one go.
+
+**Left as they are.** Voices whose values glide take the full loop. In the bench they are 7 % of the frames; going round what does not move would save about 1 % of a core there. The effects' cost is spread over many kinds, none large.
 
 ## Tests
 
