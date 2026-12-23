@@ -2760,14 +2760,14 @@ void PluginRack::load(const Job& job) {
         const bool own = entry.generation == job.generation && entry.hand_over && entry.live && entry.live_own;
         return own ? entry.live->late_for(*raw, given) : std::vector<PluginHandle::SetValue> {};
     };
-    for (unsigned round = 0; round < 8; ++round) { // given without the lock; one set meanwhile comes after them
-        std::vector<PluginHandle::SetValue> late;
-        { std::lock_guard<std::mutex> held(lock); late = late_now(); }
-        if (late.empty()) break;
-        for (const auto& set : late) raw->take_value(set);
-    }
     {
-        std::lock_guard<std::mutex> held(lock);
+        std::unique_lock<std::mutex> held(lock);
+        auto late = late_now();
+        for (unsigned round = 0; !late.empty() && round < 8; ++round, late = late_now()) { // given without the lock; one set meanwhile comes after them
+            held.unlock();
+            for (const auto& set : late) raw->take_value(set);
+            held.lock();
+        }
         auto& entry = entries[job.entry];
         if (entry.generation != job.generation) stale = true;
         else {
@@ -2776,7 +2776,7 @@ void PluginRack::load(const Job& job) {
             raw->transport.store(entry.transport, std::memory_order_relaxed); // before the audio thread first runs it
             raw->unheard.store(entry.unheard, std::memory_order_relaxed);
             raw->program = program_keyed(raw->programs, entry.preset); // its state already plays it: the name only
-            for (const auto& set : late_now()) raw->set_value(set.index, set.value); // the last of them, set since
+            for (const auto& set : late) raw->set_value(set.index, set.value); // none, but where they never stop coming
             entry.hand_over = false;
             entry.live = raw;
             entry.live_own = true;

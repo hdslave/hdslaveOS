@@ -2517,15 +2517,15 @@ int main(int argc, char** argv) {
             rack->reload(entry);
             c.sync_plugins();
             CHECK(rack->status(entry) == PluginStatus::Loading);
-            rack->set_param(entry, after ? wave : level, after ? form : 900);
+            rack->set_param(entry, after ? wave : level, after ? form : 750); // (0.75 is itself as a float)
             tick();
-            rack->set_param(entry, after ? level : wave, after ? 900 : form);
+            rack->set_param(entry, after ? level : wave, after ? 750 : form);
             tick();
             CHECK(rack->status(entry) == PluginStatus::Loading);
             wait([&] { return ready(entry); });
             for (int k = 0; k < 4; ++k) tick();
             CHECK(values(entry)[1] == form / 500.0);
-            CHECK(values(entry)[0] == (after ? 0.9 : 0.5));
+            CHECK(values(entry)[0] == (after ? 0.75 : 0.5));
             unsetenv("MELODEE_TEST_WAVE_SETS_LEVEL");
         }
         // Not where it opens with a state given to it: a project's, or an undo's.
