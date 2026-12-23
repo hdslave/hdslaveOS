@@ -1376,6 +1376,7 @@ int main(int argc, char** argv) {
         fs::remove(gone);
         setenv("MELODEE_PLUGIN_STAGE", "relative-stage", 1);
     }
+    if (mode == "reopen-turn") setenv("MELODEE_TEST_SLOW_OPEN", "1", 1); // the next one is a while opening
     const bool slept = mode == "steady-sleep", looped = mode == "song-loop";
     if (mode == "transport-wake" || mode == "load-wake" || steady || deaf || slept || looped) setenv("MELODEE_TEST_TRANSPORT", "1", 1); // the fixture keeps the transport it was told
     if (slept || looped) setenv("MELODEE_TEST_CLOCK", "1", 1); // and its steady_time and loop
@@ -2030,6 +2031,43 @@ int main(int argc, char** argv) {
         wait([&] { return ready(entry); });
         CHECK(tr.engine == EngineKind::Plugin && tr.plugin == entry && values(entry)[1] == 2);
         std::printf("reopen-park ok\n");
+        shell->set_plugins(nullptr);
+        return 0;
+    }
+    // A value set just before the plug-in opens again (another sample rate; its file changed, or it asked) is kept: one no
+    // block has given it when its state is read, and one set on the instance still in place while the next one opens.
+    if (mode == "reopen-turn") {
+        wait([&] { return ready(entry); });
+        PluginPanel panel;
+        rack->panel(entry, 0, panel);
+        auto shown = [&](const char* name) {
+            for (unsigned k = 0; k < panel.window.size(); ++k)
+                if (panel.window[k].used && std::strcmp(panel.window[k].name, name) == 0) return panel.window_first + k;
+            throw std::runtime_error(std::string("missing fixture control: ") + name);
+        };
+        const unsigned level = shown("Level"), wave = shown("Wave");
+        for (const bool rate : {true, false}) {
+            const auto was = values(entry);
+            const int to = rate ? 750 : 250, form = rate ? 1000 : 0;
+            CHECK(was[0] != to / 1000.0 && was[1] != form / 500.0);
+            rack->set_param(entry, level, to);
+            if (rate) { host->set_audio_format(44100, EngineHost::block); CHECK(c.reformat()); } // Settings > AUDIO
+            else rack->reload(entry);
+            c.sync_plugins();
+            CHECK(rack->status(entry) == PluginStatus::Loading);
+            tick(); // the block that takes it, too late for the state read
+            CHECK(rack->status(entry) == PluginStatus::Loading);
+            rack->set_param(entry, wave, form);
+            wait([&] { return ready(entry) && values(entry)[0] == to / 1000.0 && values(entry)[1] == form / 500.0; });
+        }
+        // Not where it opens with a state given to it: a project's, or an undo's.
+        const auto kept = rack->state(entry);
+        rack->set_param(entry, level, 700);
+        rack->restore(entry, kept);
+        c.sync_plugins();
+        wait([&] { return ready(entry); });
+        for (int k = 0; k < 10; ++k) tick();
+        CHECK(rack->state(entry) == kept);
         shell->set_plugins(nullptr);
         return 0;
     }

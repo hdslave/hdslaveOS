@@ -273,6 +273,7 @@ private:
         bool unheard = false;             // an instrument bypassed (set_unheard()), for the next one too
         std::string preset;               // the preset picked last (PluginRef::preset), named again when it reopens
         bool live_own = false;            // `live` is this entry's own plug-in, its state the entry's (hdslaveOS)
+        bool hand_over = false;           // it opens again with `live`'s own state: values set too late for that go over with it (hdslaveOS)
         uint32_t selection = 0;           // hdslaveOS: user preset selection generation
         // hdslaveOS: let go because nothing uses it now: what it was and its state, given back if the same plug-in comes
         // back here with no state of its own (an undo).

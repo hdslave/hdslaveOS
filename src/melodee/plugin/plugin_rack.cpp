@@ -590,6 +590,35 @@ public:
     // A parameter value or program set for it off the audio thread: run a block for it, asleep or not (a CLAP
     // plug-in says the same itself, wantsProcess(); JUCE's VST3 and LV2 plug-ins cannot, so the rack remembers).
     void note_change() { change_waiting.store(true, std::memory_order_release); }
+    // hdslaveOS: a value set by hand (under the rack's lock, off the audio thread). The plug-in has it once a block has
+    // run for it, so a state read before that is without it: the values set since are kept in the order they came, and
+    // all of them while another instance opens to take this one's place with that state (opening_again()), which is given
+    // them then (hand_over()).
+    void set_value(int index, float v) {
+        instance->getParameters()[index]->setValue(v);
+        if (!replaced) drop_taken();
+        late.erase(std::remove_if(late.begin(), late.end(), [&](const Late& l) { return l.index == index; }), late.end());
+        late.push_back({index, blocks_run.load(std::memory_order_acquire) + 2}); // a block under way may be past it
+        note_change();
+    }
+    void opening_again(bool yes = true) { // before its state is read for that; false: put off
+        if (yes) drop_taken();
+        replaced = yes;
+    }
+    void hand_over(PluginHandle& next) const { // as they are now; by id, as its file may be another version of it
+        const auto& mine = instance->getParameters();
+        const auto& others = next.instance->getParameters();
+        auto id = [](juce::AudioProcessorParameter* p) {
+            auto* hosted = dynamic_cast<juce::HostedAudioProcessorParameter*>(p);
+            return hosted ? hosted->getParameterID() : juce::String(p->getParameterIndex());
+        };
+        for (const auto& l : late) {
+            const auto want = id(mine[l.index]);
+            int at = l.index < others.size() && id(others[l.index]) == want ? l.index : -1;
+            for (int n = 0; at < 0 && n < others.size(); ++n) if (id(others[n]) == want) at = n;
+            if (at >= 0) next.set_value(at, mine[l.index]->getValue());
+        }
+    }
     // Events with nowhere to go since it opened: MIDI its pending room had no place for, and a CLAP plug-in's own.
     uint32_t dropped() const { return dropped_midi.load(std::memory_order_relaxed) + (clap ? clap->droppedEvents() : 0); }
     void silence() override {
@@ -650,7 +679,7 @@ public:
         // Stopped (stop_tail()) while nothing runs it: let go here, or the first sound it hears again would be faded out.
         if (stopped.load(std::memory_order_relaxed) == Stopped::Asked) let_go();
         pass_time(std::min(frames, EngineHost::block));
-        if (clap) clap->flushParams(); // a knob turned while its slot is bypassed is saved with it
+        if (clap) { clap->flushParams(); count_block(); } // a knob turned while its slot is bypassed is saved with it
     }
     // A CLAP plug-in's steady_time counts frames it was not run for, at its own rate (one bridged a whole frame at a
     // time).
@@ -750,6 +779,7 @@ public:
             }
             stamp_clock(frames);
             instance->processBlock(buffer, midi_in);
+            count_block();
             for (const auto sent : midi_in) // in time order (ClapInstance, Vst2Instance)
                 if (made < room && sent.numBytes == 3) out[made++] = {uint16_t(sent.samplePosition), sent.data[0], sent.data[1], sent.data[2]};
         });
@@ -777,6 +807,7 @@ public:
         gather_midi();
         stamp_clock(frames);
         instance->processBlock(buffer, midi_in);
+        count_block();
         if (outs <= 0) {
             if (!add) { std::fill(left, left + frames, 0.0f); std::fill(right, right + frames, 0.0f); }
             return;
@@ -903,6 +934,15 @@ public:
     std::vector<std::string> preset_files; // an MPC plug-in's .xpl presets, program xpl_first on (under the rack's lock)
 
 private:
+    struct Late { int index; uint32_t taken; }; // a value set by hand, and `blocks_run` once the plug-in has it for certain
+    std::vector<Late> late;                     // under the rack's lock, and so `replaced`
+    bool replaced = false;                      // its state read for the instance that takes its place
+    std::atomic<uint32_t> blocks_run {0};       // written by the audio thread alone
+    void count_block() { blocks_run.store(blocks_run.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
+    void drop_taken() {
+        const uint32_t now_at = blocks_run.load(std::memory_order_acquire);
+        late.erase(std::remove_if(late.begin(), late.end(), [&](const Late& l) { return int32_t(now_at - l.taken) >= 0; }), late.end());
+    }
     // Into midi_in: what midi() and silence() sent since the last block, at its first frame.
     void gather_midi() {
         midi_in.clear();
@@ -1140,9 +1180,11 @@ void PluginRack::sync(const Project& project, uint32_t asleep, uint32_t senders)
                 moved = true;
             }
             const bool working = entry.live && entry.status == PluginStatus::Ready;
+            const bool again = entry.reopen && !entry.reload && want == entry.path && id == entry.id; // with its own state (keep_state())
             auto step = plan_plugin(entry, want, id, only_asleep, rate, entry.live != nullptr, note_fx);
             if (step == PluginStep::Keep) continue;
             moved = true;
+            entry.hand_over = step == PluginStep::Rerate || (step == PluginStep::Load && again);
             entry.error.clear();
             entry.sleeping = step == PluginStep::Sleep && working;
             entry.sleep_put_off = false;
@@ -1165,6 +1207,7 @@ void PluginRack::sync(const Project& project, uint32_t asleep, uint32_t senders)
         for (size_t n = 0; n < rerated.size(); ++n) {
             auto& entry = entries[rerated[n]];
             if (!entry.live_own) continue; // hdslaveOS: a state given since: that one
+            entry.live->opening_again();
             read_kept(*entry.live->instance, entry.state, share_of(state_by, rerated.size() - n));
         }
     }
@@ -1291,7 +1334,9 @@ std::vector<uint8_t> PluginRack::kept_state(Entry& e) {
 bool PluginRack::keep_state(Entry& e, std::chrono::steady_clock::time_point until, bool wait) {
     if (e.status != PluginStatus::Ready || !e.readable()) return true; // a working one keeps what it is now; a dead bridge has nothing to say
     std::vector<uint8_t> now = e.state;
+    e.live->opening_again();
     if (read_kept(*e.live->instance, now, until, wait) != StateRead::Whole) {
+        e.live->opening_again(false);
         e.put_off(false, std::chrono::steady_clock::now());
         return false;
     }
@@ -1617,10 +1662,7 @@ void PluginRack::set_param(unsigned entry, unsigned shown_index, int value) {
     if (!h) return;
     int index = h->layout.at(shown_index);
     if (index < 0 || index >= h->instance->getParameters().size()) return;
-    auto* p = h->instance->getParameters()[index];
-    float v = std::clamp(value, 0, plugin_param_max) / float(plugin_param_max);
-    p->setValue(v);
-    h->note_change(); // a block runs for it, asleep or not (a CLAP plug-in's setValue asks the same itself)
+    h->set_value(index, std::clamp(value, 0, plugin_param_max) / float(plugin_param_max)); // a block runs for it, asleep or not (a CLAP plug-in's setValue asks the same itself)
 }
 
 bool PluginRack::set_screen_param(const PluginPanel& panel, unsigned k, int value, bool relative) {
@@ -1671,8 +1713,7 @@ bool PluginRack::set_screen_param(const PluginPanel& panel, unsigned k, int valu
             to = std::clamp(now + value - card.value, 0, plugin_param_max); // renamed since the panel: moved as far
         }
     }
-    param->setValue(to / float(plugin_param_max));
-    h->note_change();
+    h->set_value(index, to / float(plugin_param_max));
     return true;
 }
 
@@ -1695,8 +1736,7 @@ void PluginRack::give_held_pots(PluginHandle& h, unsigned entry, uint64_t page, 
             const int now = int(std::lround(std::clamp(param->getValue(), 0.0f, 1.0f) * plugin_param_max));
             to = std::clamp(now + pot.value - pot.card, 0, plugin_param_max);
         }
-        param->setValue(to / float(plugin_param_max));
-        h.note_change();
+        h.set_value(controls[k], to / float(plugin_param_max));
     }
 }
 
@@ -1708,8 +1748,7 @@ void PluginRack::set_param_index(unsigned entry, uint32_t generation, int index,
     if (!h || e.status != PluginStatus::Ready || h->generation != generation) return; // replaced since it was asked
     const auto& params = h->instance->getParameters();
     if (index < 0 || index >= params.size()) return;
-    params[index]->setValue(std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
-    h->note_change();
+    h->set_value(index, std::clamp(value, 0, plugin_param_max) / float(plugin_param_max));
 }
 
 bool PluginRack::param_values(unsigned entry, std::vector<float>& out) const {
@@ -2710,6 +2749,8 @@ void PluginRack::load(const Job& job) {
             raw->transport.store(entry.transport, std::memory_order_relaxed); // before the audio thread first runs it
             raw->unheard.store(entry.unheard, std::memory_order_relaxed);
             raw->program = program_keyed(raw->programs, entry.preset); // its state already plays it: the name only
+            if (entry.hand_over && entry.live && entry.live_own) entry.live->hand_over(*raw); // hdslaveOS: values its state was read without
+            entry.hand_over = false;
             entry.live = raw;
             entry.live_own = true;
             entry.status = PluginStatus::Ready;

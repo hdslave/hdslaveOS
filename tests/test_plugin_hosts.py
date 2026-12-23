@@ -182,6 +182,9 @@ class PluginHostTests(unittest.TestCase):
     def test_a_value_set_while_its_slot_is_bypassed_is_saved(self):
         self.run_rack_fixture("bypassed-turn")
 
+    def test_a_value_set_as_the_plugin_opens_again_is_kept(self):
+        self.run_rack_fixture("reopen-turn")
+
     def test_an_effects_full_page_goes_with_its_track_or_its_effect(self):
         self.run_rack_fixture("effect-page")
 
