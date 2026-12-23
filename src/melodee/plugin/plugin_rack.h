@@ -191,13 +191,15 @@ public:
     // project change cannot target another synth.
     uint32_t preset_generation(unsigned entry) const;
     void save_user_preset(unsigned entry, uint32_t generation, const std::string& name);
-    void load_user_preset(unsigned entry, const std::string& name);
+    // `undo_track`: picked by hand there, so its result asks for an undo step; -1 none (in by MIDI).
+    void load_user_preset(unsigned entry, const std::string& name, int undo_track = -1);
     struct PresetResult {
         unsigned entry;
         uint32_t generation, selection;
         bool saving;
         std::string name, error;
         std::vector<uint8_t> state; // a completed read, restored on the MIDI thread like project state
+        int undo_track = -1;        // load_user_preset()
     };
     bool take_preset_result(PresetResult& result);
     // hdslaveOS: find moved files (shell/file_finder.h). A plug-in not at the path its project names, found elsewhere
@@ -320,6 +322,7 @@ private:
         uint32_t selection = 0; // hdslaveOS: user preset patch selection (invalidates a pending read)
         std::shared_ptr<const PatchWrite> patch {}; // hdslaveOS: user preset state snapshot to write
         std::chrono::steady_clock::time_point until {}; // Sleep: its state read by then, one time for those a sync() asks
+        int undo_track = -1; // LoadPatch: load_user_preset()
     };
     void run();                                     // the rack's thread
     void load(const Job& job);

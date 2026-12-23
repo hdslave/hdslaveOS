@@ -6933,6 +6933,31 @@ void device_rates() {
         host->set_audio_format(48000, 512); // the same rate, more buffer: nothing to work out again
         CHECK(host->format_changes() == 1);
     }
+    // BPM per clip: the clip launched last goes on giving the tempo through a new rate, as the screen says. Another
+    // project starts on track 1's.
+    {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        synth(project->tracks[0], 0);
+        synth(project->tracks[1], 0);
+        project->seq_tempo = true; project->pattern_tempo[0] = 1200; project->pattern_tempo[1] = 1240;
+        auto host = std::make_unique<EngineHost>();
+        host->load(*project, *bank);
+        std::vector<int32_t> out(256);
+        host->send({Command::Type::Pattern, 1, 0, 0, 1});
+        host->render(out.data(), 128, 1);
+        CHECK(host->tempo_now() == 1240);
+        for (const bool same : {true, false}) {
+            Command reload {Command::Type::Reload};
+            reload.pack = new ProjectPack(*project, *bank);
+            reload.value = same;
+            host->send(reload);
+            host->render(out.data(), 128, 1);
+            CHECK(host->tempo_now() == (same ? 1240 : 1200));
+        }
+        const ProjectPack* done = nullptr;
+        while (host->take_done_pack(done)) delete done;
+    }
     // A pad: a 441 Hz sample (at 44.1 kHz, as samples are kept) plays at 441 Hz and lasts a second at 48 and 96 kHz.
     {
         auto tone = std::make_unique<SampleData>();
@@ -7636,6 +7661,37 @@ void midi_tracks() {
         host.send({Command::Type::Param, 0, 0, midi_track::Channel, 2});
         auto switched = block();
         CHECK(switched.size() == 1 && switched[0].kind == K::NoteOff && switched[0].channel == 16 && switched[0].a == 60);
+    }
+    // Multi through a MIDI FX: each pad's note ends by the pad it was played by, though all are sent as Middle C.
+    for (const bool fx : {false, true}) for (const bool tie : {false, true}) {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        load_sound(project->tracks[0], EngineKind::Midi, 0);
+        project->tracks[0].params[midi_track::Port] = midi_track::UsbC;
+        project->tracks[0].params[midi_track::Channel] = midi_track::channel_multi;
+        if (fx) project->tracks[0].note_fx.slots[0] = new_note_fx(NoteFxKind::Strum);
+        auto& p = bank->at[0][0];
+        p.length = 16 * sixteenth_ticks;
+        Step slid; slid.notes[0] = {36, 100}; slid.flags = step_slide;
+        Step next; next.notes[0] = {uint8_t(tie ? 36 : 38), 100};
+        p.set_step(0, slid); p.set_step(1, next);
+        auto host_held = std::make_unique<EngineHost>();
+        auto& host = *host_held;
+        host.load(*project, *bank);
+        host.set_audio_format(44100, 384);
+        std::vector<int32_t> out(256);
+        int open[17] {}, ons = 0;
+        host.send({Command::Type::Play});
+        for (unsigned n = 0; n < 200; ++n) { // four steps and more, of sixteen
+            host.render(out.data(), 128, 1);
+            MidiOutEvent e;
+            while (host.take_midi(e)) {
+                if (e.kind == K::NoteOn) ++open[e.channel], ++ons;
+                if (e.kind == K::NoteOff) --open[e.channel];
+                CHECK((e.kind != K::NoteOn && e.kind != K::NoteOff) || e.a == 60);
+            }
+        }
+        CHECK(ons == (tie ? 1 : 2) && open[1] == 0 && open[3] == 0);
     }
     // The arp plays a MIDI track as it plays a synth.
     {

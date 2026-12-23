@@ -63,6 +63,7 @@ bool Context::freeze(const PrintAsk& ask) {
     if (tr.engine == EngineKind::Sampler) // a print holds the kit, not pads sent to submixes
         for (const auto& pad : tr.pads)
             if (pad.used() && pad.out) { printer->note("track " + std::to_string(t + 1) + " has pads sent to submixes: set them to KIT to freeze it"); return false; }
+    keep_take(t);
     TrackFreeze f;
     f.state = ask.deep ? FreezeState::Deep : FreezeState::Frozen;
     f.tap = ask.deep ? PrintTap::PostFx : ask.tap; // freeze plan F2d: the chain's plug-ins go too, so the print holds them
@@ -84,6 +85,23 @@ bool Context::freeze(const PrintAsk& ask) {
     added_prints[t] = {};
     request_freeze(t, f);
     return true;
+}
+
+// What is being written into track `t` is kept before its clips are frozen: frozen, the end of a knob's turn or of a take
+// would put them back as they were before it (edit_gate()). What Seq Record wrote so far is one step; it stays on, for the
+// clips not frozen.
+void Context::keep_take(unsigned t) {
+    close_gesture(); // a pot's turns and a held pad's step just before: steps of their own, as undo() keeps them
+    close_hold(hold.pad);
+    if (!ui.recording || !take_edit) return;
+    const auto& muted = take_edit->patterns_before;
+    if (take_track != int(t) && std::none_of(muted.begin(), muted.end(), [&](const Edit::PatternAt& k) { return k.track == t; })) return;
+    if (free_take.track == int(t) && !free_take.audio) end_free(); // a Free clip's length, in the take
+    const unsigned of = take_edit->track;
+    const int clip = take_edit->pattern;
+    const bool song = take_edit->song_before != nullptr;
+    commit_edit(std::move(*take_edit));
+    take_edit = std::make_unique<Edit>(begin_edit("Take", of, clip, song));
 }
 
 void Context::request_freeze(unsigned t, const TrackFreeze& selection) {
@@ -233,6 +251,7 @@ void Context::finish_unfreeze(unsigned t) {
 }
 
 void Context::print_tick() {
+    if (reloading.pack) return; // the audio thread is parking for a reload, which drops what it holds: sent after it
     audio_tick(); // freeze plan F3: audio tracks' regions and takes (shell/audio_jobs.cpp)
     if (!printer) return;
     printer->set_loading(ui.loading);

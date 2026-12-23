@@ -179,6 +179,15 @@ class PluginHostTests(unittest.TestCase):
     def test_a_plugin_effect_picked_into_an_empty_slot_is_one_undo_step(self):
         self.run_rack_fixture("effect-undo")
 
+    def test_a_value_set_while_its_slot_is_bypassed_is_saved(self):
+        self.run_rack_fixture("bypassed-turn")
+
+    def test_an_effects_full_page_goes_with_its_track_or_its_effect(self):
+        self.run_rack_fixture("effect-page")
+
+    def test_a_user_preset_picked_is_one_undo_step(self):
+        self.run_rack_fixture("undo-user-preset")
+
     def test_a_companion_screens_program_pick_asks_on_a_frozen_track(self):
         self.run_rack_fixture("companion-frozen")
 
@@ -348,6 +357,12 @@ class PluginHostTests(unittest.TestCase):
 
     def test_recording_cannot_change_a_pending_freeze_snapshot(self):
         self.run_rack_fixture("freeze-recording")
+
+    def test_a_track_frozen_during_a_take_keeps_what_was_played(self):
+        self.run_rack_fixture("freeze-take")
+
+    def test_a_new_sample_rate_keeps_frozen_and_audio_tracks_playing(self):
+        self.run_rack_fixture("freeze-rate")
 
     def test_freeze_replacement_reuses_pins_and_preserves_selection_on_failure(self):
         self.run_rack_fixture("freeze-replace")

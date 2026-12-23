@@ -474,11 +474,11 @@ void set_presets_folder(UiState& ui, const std::string& folder) {
 // project changed (the plug-in's state, saved with it, now holds it) and, with Send program change, out on MIDI as
 // `place` in the list, unless it came in by MIDI (`send` false: never sent back). Picked here (`keep`): one undo
 // step holding the plug-in's state before it (history.h preset_edit); a program in by MIDI keeps none. A user preset
-// (hdslaveOS, plugin/user_presets.h) is a state file the rack reads: its name and the change are kept when it is in
-// (plugins_tick's preset results).
+// (hdslaveOS, plugin/user_presets.h) is a state file the rack reads: its name, the change and the undo step are kept
+// when it is in (plugins_tick's preset results).
 void take_program(Context& c, unsigned entry, const PluginProgram& p, unsigned place, bool send, bool keep) {
     if (p.user()) {
-        c.plugins->load_user_preset(entry, p.name);
+        c.plugins->load_user_preset(entry, p.name, keep ? int(c.ui.track) : -1);
         if (send) c.send_program(entry, place);
         return;
     }
@@ -978,8 +978,20 @@ void Context::plugins_tick(uint32_t at) {
         if (result.saving) notice(ui::Icon::Save, notice_name(result.name));
         if (result.entry == no_plugin) continue;
         auto& ref = project.plugins[result.entry];
+        const bool keep = !result.saving && result.undo_track >= 0 && ref.used() && plugins->status(result.entry) == PluginStatus::Ready;
+        PluginRef before;
+        std::vector<uint8_t> state;
+        if (keep) { // one undo step, as a preset of the plug-in's own (take_program())
+            close_gesture();
+            before = ref;
+            state = plugins->state(result.entry);
+        }
         std::snprintf(ref.preset, sizeof(ref.preset), "/user/%s", result.name.c_str());
-        if (!result.saving) plugins->restore(result.entry, std::move(result.state));
+        if (!result.saving) {
+            plugins->restore(result.entry, std::move(result.state));
+            if (plugin_plays_notes(project, result.entry)) release_pots(ui); // a MIDI FX's: other values under them
+        }
+        if (keep) edits.push(preset_edit(result.name, unsigned(result.undo_track), result.entry, before, ref, std::move(state)));
         sync_plugins();
         if (result.saving && ui.page == PageId::PluginPresets && ui.presets_entry == result.entry) {
             auto programs = plugins->programs(result.entry);
@@ -1041,6 +1053,7 @@ void Context::plugins_tick(uint32_t at) {
     actions.clear();
     plugins->take_screen_actions(actions);
     for (const auto& [entry, action] : actions) plugin_page_action(entry, action);
+    keep_fx_panel(project, ui); // an effect's full page goes with what it was opened on (shell/screen_view.h)
 }
 
 // A plug-in's own screen in view: what it is told, each tick, so a pot reaches its picture at once (and the rack takes

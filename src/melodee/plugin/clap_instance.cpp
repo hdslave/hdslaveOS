@@ -120,6 +120,7 @@ struct ClapInstance::Host
     std::atomic<bool> tailChanged { false };
     std::atomic<bool> remoteChanged { false }; // remote-controls changed(): its pages to be read again
     std::atomic<bool> process { false }; // request_process or request_flush: run the next block even if it sleeps
+    std::atomic<bool> flush { false };   // request_flush: a flush() where no block runs it (flushParams())
     std::atomic<bool> redraw { false };  // its screen asked to be drawn (sdk/sample-plugin-sdk/include/sample_screen.h)
     std::atomic<bool> restart { false }; // request_restart(): the rack opens it again, with its state (takeRestart())
     std::atomic<uint32_t> keys { 0 };    // the printed buttons its screen's page takes (SAMPLE_SCREEN_KEY_ bits)
@@ -163,7 +164,7 @@ struct ClapInstance::Host
             },
             [] (const clap_host*, clap_id, clap_param_clear_flags) {},
             // request_flush: its next block takes the changes, run even if it sleeps (as request_process)
-            [] (const clap_host* h) { of (h).process.store (true, std::memory_order_release); },
+            [] (const clap_host* h) { of (h).flush.store (true, std::memory_order_release); of (h).process.store (true, std::memory_order_release); },
         };
         static const clap_host_latency latency { [] (const clap_host* h) { of (h).latencyChanged = true; } };
         static const clap_host_tail tail { [] (const clap_host* h) { of (h).tailChanged.store (true, std::memory_order_release); } };
@@ -735,12 +736,65 @@ void ClapInstance::takeNote (const clap_event_header& e)
     start (n.key, (uint8_t) std::max (1L, std::lround (velocity * 127)), n.channel, n.note_id);
 }
 
+// The values set since the last block, as events at its first frame.
+bool ClapInstance::addEdits()
+{
+    if (! anyPending.exchange (false, std::memory_order_acq_rel)) return false;
+    applyingParams.store (true, std::memory_order_release);
+    for (auto* p : parameters)
+    {
+        auto edit = p->value.load (std::memory_order_acquire);
+        if (! edit.queued()) continue;
+        if (eventCount == maxEvents) // no room this block: still queued
+        {
+            anyPending.store (true, std::memory_order_release);
+            break;
+        }
+        auto& v = events[eventCount++].param;
+        v = {};
+        v.header = { sizeof (clap_event_param_value), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        v.param_id = p->id;
+        v.cookie = p->cookie;
+        v.note_id = -1; v.port_index = -1; v.channel = -1; v.key = -1;
+        v.value = p->plain (edit.normalised);
+        // If another edit arrived it keeps its place for the next block.
+        p->value.compare_exchange_strong (edit, { edit.normalised, edit.revision + 1u },
+                                          std::memory_order_release, std::memory_order_relaxed);
+    }
+    return true;
+}
+
+clap_input_events ClapInstance::inEvents()
+{
+    return { this,
+        [] (const clap_input_events* l) { return static_cast<const ClapInstance*> (l->ctx)->eventCount; },
+        [] (const clap_input_events* l, uint32_t i) -> const clap_event_header* {
+            auto* self = static_cast<const ClapInstance*> (l->ctx);
+            return i < self->eventCount ? &self->events[i].header : nullptr;
+        } };
+}
+
+void ClapInstance::flushParams()
+{
+    if (! active || params == nullptr || params->flush == nullptr) return;
+    const bool asked = host->flush.exchange (false, std::memory_order_acq_rel);
+    if (! asked && ! anyPending.load (std::memory_order_acquire)) return;
+    AudioScope audioThread; // active: CLAP's flush() is the audio thread's, never beside process()
+    eventCount = 0;
+    const bool edits = addEdits();
+    const auto in = inEvents();
+    const clap_output_events out { this, &ClapInstance::pushOut };
+    params->flush (plugin, &in, &out);
+    if (edits) applyingParams.store (false, std::memory_order_release);
+}
+
 void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
 {
     const int frames = std::min (buffer.getNumSamples(), block);
     keyWritten = 0;
     // This block answers any request to be run so far; one made from here on wants the next.
     host->process.store (false, std::memory_order_release);
+    host->flush.store (false, std::memory_order_release);
     blockRan = false;
     if (! active || frames <= 0) { buffer.clear(); midi.clear(); return; }
     AudioScope audioThread;
@@ -781,31 +835,7 @@ void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
             t.loop_end_seconds = (clap_sectime) std::llround (time.loopEnd * beat * (double) CLAP_SECTIME_FACTOR);
         }
     }
-    const bool edits = anyPending.exchange (false, std::memory_order_acq_rel);
-    if (edits)
-    {
-        applyingParams.store (true, std::memory_order_release);
-        for (auto* p : parameters)
-        {
-            auto edit = p->value.load (std::memory_order_acquire);
-            if (! edit.queued()) continue;
-            if (auto* e = add())
-            {
-                auto& v = e->param;
-                v = {};
-                v.header = { sizeof (clap_event_param_value), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
-                v.param_id = p->id;
-                v.cookie = p->cookie;
-                v.note_id = -1; v.port_index = -1; v.channel = -1; v.key = -1;
-                v.value = p->plain (edit.normalised);
-                // If another edit arrived it keeps its place for the next block.
-                p->value.compare_exchange_strong (edit, { edit.normalised, edit.revision + 1u },
-                                                  std::memory_order_release, std::memory_order_relaxed);
-            }
-            else // no room this block: still queued
-                anyPending.store (true, std::memory_order_release);
-        }
-    }
+    const bool edits = addEdits();
     if (notePort >= 0 && midiNotes && queuedAllOff != 0)
     {
         // All sound/notes off as MIDI that a full block left for these ones, before anything newer.
@@ -921,12 +951,7 @@ void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
         }
     }
 
-    clap_input_events in { this,
-        [] (const clap_input_events* l) { return static_cast<const ClapInstance*> (l->ctx)->eventCount; },
-        [] (const clap_input_events* l, uint32_t i) -> const clap_event_header* {
-            auto* self = static_cast<const ClapInstance*> (l->ctx);
-            return i < self->eventCount ? &self->events[i].header : nullptr;
-        } };
+    const auto in = inEvents();
     clap_output_events out { this, &ClapInstance::pushOut };
     sent.clear();
     sentFrames = (uint32_t) frames;

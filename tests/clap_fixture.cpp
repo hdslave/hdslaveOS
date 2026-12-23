@@ -138,7 +138,14 @@ bool valueText(const clap_plugin* p, clap_id id, double v, char* out, uint32_t s
     return true;
 }
 bool textValue(const clap_plugin* p, clap_id, const char* text, double* v) { of(p).main(); *v = std::atof(text); return true; }
-void flush(const clap_plugin*, const clap_input_events*, const clap_output_events*) {}
+void event(Plugin& s, const clap_event_header* e);
+// The values a host sends between blocks: taken on the audio thread alone (it is active whenever it is asked here).
+void flush(const clap_plugin* p, const clap_input_events* in, const clap_output_events*) {
+    auto& s = of(p);
+    s.audio();
+    if (s.threads && !s.threads->is_audio_thread(s.host)) return;
+    for (uint32_t i = 0, n = in->size(in); i < n; ++i) event(s, in->get(in, i));
+}
 const clap_plugin_params params {paramCount, paramInfo, paramValue, valueText, textValue, flush};
 
 // State: Level, Wave and Gain as three doubles (fixture_fail_saves(1), or MELODEE_TEST_FAIL_SAVES in the

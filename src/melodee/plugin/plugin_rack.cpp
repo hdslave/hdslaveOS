@@ -647,6 +647,7 @@ public:
         // Stopped (stop_tail()) while nothing runs it: let go here, or the first sound it hears again would be faded out.
         if (stopped.load(std::memory_order_relaxed) == Stopped::Asked) let_go();
         pass_time(std::min(frames, EngineHost::block));
+        if (clap) clap->flushParams(); // a knob turned while its slot is bypassed is saved with it
     }
     // A CLAP plug-in's steady_time counts frames it was not run for, at its own rate (one bridged a whole frame at a
     // time).
@@ -1837,18 +1838,18 @@ void PluginRack::save_user_preset(unsigned entry, uint32_t generation, const std
     wake.notify_one();
 }
 
-void PluginRack::load_user_preset(unsigned entry, const std::string& name) {
+void PluginRack::load_user_preset(unsigned entry, const std::string& name, int undo_track) {
     if (entry >= max_plugins) return;
     {
         std::lock_guard<std::mutex> held(lock);
         auto& e = entries[entry];
-        jobs.push_back({Job::Kind::LoadPatch, entry, e.generation, name, 0, 0, {}, false, ++e.selection, {}, {}});
+        jobs.push_back({Job::Kind::LoadPatch, entry, e.generation, name, 0, 0, {}, false, ++e.selection, {}, {}, undo_track});
     }
     wake.notify_one();
 }
 
 void PluginRack::user_preset(const Job& job) {
-    PresetResult result {job.entry, job.generation, job.selection, job.kind == Job::Kind::SavePatch, job.path, {}, {}};
+    PresetResult result {job.entry, job.generation, job.selection, job.kind == Job::Kind::SavePatch, job.path, {}, {}, job.undo_track};
     if (!result.saving) {
         UserPresets library;
         {

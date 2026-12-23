@@ -61,6 +61,7 @@
 #include "melodee/shell/page_stack.h"
 #include "melodee/shell/sequences.h"
 #include "melodee/shell/pad_colour.h"
+#include "melodee/shell/screen_view.h"
 #include "melodee/shell/mpc_wav_slices.h"
 #include "melodee/shell/update.h"
 #include "melodee/shell/pattern_name.h"
@@ -424,7 +425,20 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
 bool Context::reformat() {
     send({Type::AllNotesOff, 255});
     free_retired();
-    return send_reload(new ProjectPack(project, patterns), true); // the same project: its loops stay
+    if (!send_reload(new ProjectPack(project, patterns), true)) return false; // the same project: its loops stay
+    // The reload drops the audio tracks' regions and the frozen tracks' prints: made and sent again at the new rate, as
+    // for a project just opened (set_project()). A freeze asked for and not playing yet is asked for again.
+    audio_stale = 0xffff;
+    for (unsigned t = 0; t < track_count; ++t) {
+        const uint32_t bit = 1u << t;
+        const TrackFreeze next = freeze_requested[t].frozen() ? freeze_requested[t] : freeze_submitted[t].frozen() ? freeze_submitted[t] : prints.freeze[t];
+        if (!next.frozen() || ((thawing | unfreeze_waiting) & bit)) continue; // live, or on its way there
+        clear_submitted_freeze(t);
+        if (frozen(t)) freeze_restoring |= bit;
+        added_prints[t].adding = {};
+        request_freeze(t, next);
+    }
+    return true;
 }
 
 bool Context::send_reload(ProjectPack* pack, bool keep_loops) {
@@ -620,9 +634,11 @@ void Context::select_track(unsigned t) {
     if (ui.page == PageId::Sounds) audition(-1);
     stage_tick(UINT32_MAX); // a sound still waiting to load lands on the track it was turned on
     const unsigned was = ui.track;
+    const unsigned chain = fx_chain_page(ui.page) ? page_chain(project, ui) : 0;
     if (t % track_count != ui.track) ui.note_knobs = 0; // Record's knobs are the input's again
     if (t % track_count != ui.track) close_note_fx(ui); // a MIDI FX's full page, sheet or picker is its track's
     ui.track = uint8_t(t % track_count);
+    if (fx_chain_page(ui.page) && page_chain(project, ui) != chain) ui.fx_panel = ui.fx_panel_device = false; // its effect's full page is that chain's
     ui.held_step = -1;
     ui.held_trig = false;
     ui.held_step_button = false;
@@ -2039,7 +2055,7 @@ void Context::set_mute(unsigned t, bool on) {
 // take's undo takes it back too: a clip that is not the take's own is kept there as it was before its first mute.
 void Context::record_mute(unsigned t, bool on, uint32_t snap) {
     const int position = host.position_of(t);
-    if (!ui.recording || !host.playing() || host.count_in() || position < 0 || !project.tracks[t].used() || frozen(t)) return;
+    if (!ui.recording || !host.playing() || host.count_in() || position < 0 || !project.tracks[t].used() || freeze_protects_track(t)) return;
     const unsigned n = host.pattern_of(t) % pattern_count;
     auto& p = patterns.at[t][n];
     if (p.empty() && t != ui.track % track_count) return; // nothing plays there to mute
@@ -3422,6 +3438,7 @@ void Context::set_recording(bool on) {
         if (ui.settings.click == 2) send_click();
         return;
     }
+    if (on) close_hold(hold.pad); // a held pad's step so far is a step before the take's, which starts from it (take_keeps())
     ui.recording = on;
     send({Type::SongRecord, 0, 0, 0, int16_t(on)});
     if (ui.settings.click == 2) send_click(); // the Rec metronome follows Seq Record

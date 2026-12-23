@@ -48,6 +48,25 @@ inline ScreenPlace plugin_screen_place(const Project& project, const UiState& ui
     return {};
 }
 
+// Each tick: an effect's full page goes once what it was opened on is not there to draw it (as keep_note_fx_view() has
+// it for a MIDI FX's): the effect in hand gone, bypassed or another kind (an undo), its plug-in not opening, crashed or
+// with no page of its own. One still opening keeps it (another plug-in picked on its page). Its keys go to the page
+// while it is open, so one left open with nothing drawn would leave the chain page deaf (melodee-hdslave).
+inline void keep_fx_panel(const Project& project, UiState& ui) {
+    if (!ui.fx_panel) return;
+    bool there = false;
+    if (fx_chain_page(ui.page)) {
+        const unsigned n = page_chain(project, ui), k = ui.fx_cursor[UiState::cursor_of(n)];
+        const auto& chain = project.chain(n);
+        there = k < chain.count() && chain.slots[k].kind == plugin_effect_kind && !chain.slots[k].bypass;
+        const auto& panel = ui.plugin_panel;
+        if (there && unsigned(chain.slots[k].params[0]) == panel.entry)
+            there = panel.status == PluginStatus::Ready ? panel.has_screen
+                                                        : panel.status != PluginStatus::Failed && panel.status != PluginStatus::Crashed;
+    }
+    if (!there) ui.fx_panel = ui.fx_panel_device = false;
+}
+
 // Checks without the prints at hand (the tools'): as with no track frozen (hdslaveOS). The shell and the pages pass theirs.
 inline ScreenPlace plugin_screen_place(const Project& project, const UiState& ui) { return plugin_screen_place(project, ui, {}); }
 

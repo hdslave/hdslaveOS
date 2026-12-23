@@ -42,6 +42,7 @@ struct clap_plugin_audio_ports;
 struct clap_plugin_note_ports;
 struct clap_plugin_preset_load;
 struct clap_event_header;
+struct clap_input_events;
 struct clap_output_events;
 struct sample_screen;
 
@@ -93,6 +94,10 @@ public:
     // Frames (at its rate) of blocks the rack let it sleep through, without a processBlock: CLAP's steady_time counts
     // them too, so the plug-in can tell from it how long it slept (melodee-hdslave). Audio thread.
     void slept (int64_t frames) { steadyTime += frames; }
+    // At the end of a block it was not run in at all (its slot bypassed, its track empty): the values set here since,
+    // or what it asked a flush for, go to it by its params' flush(), so what it saves and shows is what was set
+    // (melodee-hdslave). Audio thread.
+    void flushParams();
     bool acceptsMidi() const override { return notePort >= 0; }
     bool producesMidi() const override { return notesOut; } // it has a note port out; what one without sends counts too
     juce::AudioProcessorEditor* createEditor() override { return nullptr; }
@@ -206,6 +211,8 @@ private:
     std::vector<std::pair<uint32_t, int>> byId;      // clap_id to index in `parameters`, sorted
     std::atomic<bool> anyPending { false };
     std::atomic<bool> applyingParams { false }; // queued edits being delivered in the current audio block
+    clap_input_events inEvents();                // this block's events, as the plug-in reads them
+    bool addEdits();                             // the queued edits as this block's events; false with none (audio thread)
     Parameter* bypass = nullptr;
 
     struct Event;                   // room for any event this host sends

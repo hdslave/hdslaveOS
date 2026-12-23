@@ -161,6 +161,7 @@ Changing the selection reuses the clip starts already held in memory. If memory 
 the requested starts, Freeze reports the error and keeps the previous selection playing. A first
 freeze that fails leaves the track live. A track cannot record notes or Motion while
 its freeze is pending. Cancel the request or unfreeze the track to resume recording.
+A track frozen while you record keeps what you played up to then, as one undo step.
 
 To freeze single clips, hold **SEQ** and press **SAMPLE RECORD**: each
 clip pad freezes or thaws that clip. The prints are made when you let

@@ -402,6 +402,23 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
             pattern.set_step(i, note);
         }
     }
+    constexpr unsigned audio_track = 4;
+    if (mode == "freeze-rate") { // an audio track with a second's take beside the frozen one
+        fs::create_directories(c.takes_folder());
+        SampleData take;
+        take.rate = rate;
+        take.frames = rate;
+        take.left.resize(rate);
+        for (unsigned i = 0; i < rate; ++i) take.left[i] = 0.5f * std::sin(float(i) * 0.05f);
+        take.right = take.left;
+        CHECK(write_wav(c.takes_folder() + "/" + audio_take_name(1), take).empty());
+        load_sound(c.project.tracks[audio_track], EngineKind::Audio, 0);
+        AudioRegion region;
+        region.take = 1;
+        region.frames = region.take_frames = uint32_t(dsp::model_rate);
+        region.tempo = c.project.tempo;
+        c.patterns.at[audio_track][0].audio = region;
+    }
     host->load(c.project, c.patterns);
     host->set_audio_format(rate, block);
     host->streams().start();
@@ -427,7 +444,122 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         CHECK(c.prints.freeze[0].patterns[0] == mask);
     };
 
-    if (mode == "freeze-recording") {
+    if (mode == "freeze-take") {
+        // A track frozen while Seq Record is on: what the take wrote is kept as one undo step, the print holds it, and
+        // the take's end asks nothing.
+        c.play();
+        for (unsigned i = 0; i < 32; ++i) render();
+        auto& pattern = c.patterns.at[0][0];
+        const Pattern before = pattern;
+        const size_t steps = c.edits.size();
+        c.set_recording(true);
+        c.key(78, 110, true);
+        for (unsigned i = 0; i < 40; ++i) render();
+        c.key(78, 0, false);
+        const Pattern taken = pattern;
+        CHECK(taken != before);
+        prepare(1);
+        CHECK(pattern == taken && c.edits.size() == steps + 1);
+        c.set_mute(0, true); // its mute is no point of a clip the prints have already taken
+        c.set_mute(0, false);
+        CHECK(pattern == taken);
+        deliver();
+        for (unsigned i = 0; i < 5 * rate / block && !(host->frozen_tracks() & 1); ++i) render(); // to the next bar
+        c.print_tick();
+        CHECK(c.frozen(0));
+        c.set_recording(false);
+        CHECK(pattern == taken && c.edits.size() == steps + 1);
+        CHECK(shell->ui().ask == UiState::Ask::None);
+        c.unfreeze(0);
+        render();
+        c.print_tick();
+        c.undo();
+        CHECK(pattern == before);
+        c.redo();
+        CHECK(pattern == taken);
+        // A clip's length turned just before its freeze (SEQ held, SAMPLE RECORD, its pad): kept as well.
+        c.open(PageId::Stage);
+        c.touch_scope(UndoScope {UndoScope::Kind::Pattern, 0, 0}, 1);
+        CHECK(c.gesture.edit != nullptr);
+        pattern.length *= 2;
+        const Pattern longer = pattern;
+        prepare(1);
+        c.close_gesture();
+        CHECK(pattern == longer && shell->ui().ask == UiState::Ask::None && c.edits.size() == steps + 2);
+        c.print_sheet_cancel();
+        c.unfreeze(0);
+        render();
+        c.print_tick();
+        c.undo();
+        CHECK(pattern == taken);
+        // A step put in by a pad still held as a take begins is a step of its own before it.
+        c.open(PageId::Roll);
+        c.open_hold(0);
+        CHECK(c.hold.edit != nullptr);
+        Step note;
+        note.notes[0] = {72, 110};
+        note.length = 1;
+        pattern.set_step(9, note);
+        const Pattern stepped = pattern;
+        c.set_recording(true);
+        c.close_hold(0);
+        c.set_recording(false);
+        CHECK(pattern == stepped && c.edits.size() == steps + 2);
+        c.undo();
+        CHECK(pattern == taken);
+    } else if (mode == "freeze-rate") {
+        // Another sample rate (Settings > AUDIO): the engine lets go of prints and takes with the rate they were read
+        // at. The frozen track, the deep-frozen one and the audio track sound again by themselves.
+        auto pass = [&] {
+            c.print_tick();
+            render();
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            ++c.now;
+        };
+        auto heard = [&](unsigned t) { // over two bars, from the top
+            CHECK(host->send({Command::Type::Play}));
+            float peak = 0;
+            for (unsigned i = 0; i < 4 * rate / block; ++i) { pass(); peak = std::max(peak, host->meter(t)); }
+            CHECK(host->send({Command::Type::Stop}));
+            for (unsigned i = 0; i < 64; ++i) pass();
+            return peak;
+        };
+        for (const bool unload : {false, true}) {
+            for (unsigned i = 0; i < 200; ++i) pass();
+            prepare(1, unload);
+            deliver();
+            selected(1);
+            CHECK(c.deep(0) == unload);
+            const float print = heard(0), take = heard(audio_track);
+            CHECK(print > 0.01f && take > 0.1f);
+            for (const unsigned next : {44100u, rate}) {
+                host->set_audio_format(next, block);
+                CHECK(c.reformat());
+                for (unsigned i = 0; i < 8000 && !((host->frozen_tracks() & 1) && !c.freeze_pending(0)); ++i) pass();
+                CHECK((host->frozen_tracks() & 1) && c.frozen(0) && c.deep(0) == unload);
+                for (unsigned i = 0; i < 200; ++i) pass();
+                CHECK(std::fabs(heard(0) - print) < 0.1f * print);
+                CHECK(std::fabs(heard(audio_track) - take) < 0.1f * take);
+            }
+            // Asked for as the rate changes, and not playing yet: it is frozen all the same.
+            c.unfreeze(0);
+            for (unsigned i = 0; i < 8000 && (c.frozen(0) || (host->frozen_tracks() & 1)); ++i) pass(); // a deep one's plug-in opens first
+            CHECK(!c.frozen(0) && !(host->frozen_tracks() & 1));
+            prepare(1, unload);
+            c.print_tick();
+            CHECK(c.freeze_pending(0));
+            host->set_audio_format(44100, block);
+            CHECK(c.reformat());
+            for (unsigned i = 0; i < 8000 && !c.frozen(0); ++i) pass();
+            CHECK(c.frozen(0) && c.deep(0) == unload && (host->frozen_tracks() & 1));
+            host->set_audio_format(rate, block);
+            CHECK(c.reformat());
+            for (unsigned i = 0; i < 8000 && c.freeze_pending(0); ++i) pass();
+            CHECK(c.frozen(0) && (host->frozen_tracks() & 1));
+            c.unfreeze(0);
+            for (unsigned i = 0; i < 64; ++i) pass();
+        }
+    } else if (mode == "freeze-recording") {
         c.play();
         for (unsigned i = 0; i < 32; ++i) render();
         CHECK(host->playing() && host->position_of(0) >= 0);
@@ -927,6 +1059,7 @@ int main(int argc, char** argv) {
     CHECK(argc == 4);
     if (mode == "freeze-steady") { setenv("MELODEE_TEST_TRANSPORT", "1", 1); setenv("MELODEE_TEST_CLOCK", "1", 1); }
     if (mode == "freeze-replace" || mode == "freeze-queue" || mode == "freeze-recording" || mode == "freeze-steady"
+        || mode == "freeze-take" || mode == "freeze-rate"
         || mode.rfind("deep-freeze-", 0) == 0) {
         freeze_transitions(card, plugin, mode);
         return 0;
@@ -1067,7 +1200,8 @@ int main(int argc, char** argv) {
         slot.kind = NoteFxKind::Plugin;
         slot.params[0] = 4;
     }
-    if (mode == "turn-effect") { // Test Gain on track 1's chain too
+    if (mode == "effect-page") kit_on(1); // and a kit, with effects of Melodee's own
+    if (mode == "turn-effect" || mode == "bypassed-turn" || mode == "effect-page") { // Test Gain on track 1's chain too
         project.plugins[3] = ref;
         project.plugins[3].id = clap_id_hash("org.melodee.test.gain");
         auto& slot = project.chain(0).slots[0];
@@ -2073,6 +2207,99 @@ int main(int argc, char** argv) {
         c.freeze_requested[0] = {};
         tap(SurfaceButton::WheelPush);
         wait([&] { return rack->programs(entry).current == list[rows[1].at].index; });
+        shell->set_plugins(nullptr);
+        return 0;
+    }
+    // A value set while its slot is bypassed (so it is run in no block) reaches the plug-in all the same: what it saves is
+    // what its page shows. Off and on again after it: still that value.
+    if (mode == "bypassed-turn") {
+        const unsigned gain = 3;
+        wait([&] { return ready(gain); });
+        CHECK(values(gain)[2] == 1);
+        c.toggle_bypass(0, 0);
+        CHECK(project.chain(0).slots[0].bypass);
+        for (int k = 0; k < 40; ++k) tick();
+        set_control_of(gain, "Gain", 250);
+        wait([&] { return values(gain)[2] == 0.5; });
+        PluginPanel panel;
+        rack->panel(gain, 0, panel);
+        CHECK(panel.params[0].value == 250);
+        c.toggle_bypass(0, 0);
+        for (int k = 0; k < 40; ++k) tick();
+        CHECK(values(gain)[2] == 0.5);
+        shell->set_plugins(nullptr);
+        return 0;
+    }
+    // A plug-in effect's full page open on its chain, then another track picked, or its slot bypassed by something else:
+    // the page goes, and the chain page takes Minus / Plus, Mute and Push again.
+    if (mode == "effect-page") {
+        const unsigned gain = 3;
+        for (unsigned k = 0; k < 3; ++k) c.set_effect(1, k, EffectKind(1 + k));
+        wait([&] { return ready(gain); });
+        c.open(PageId::Rack);
+        auto full_page = [&] {
+            wait([&] { return ui.plugin_panel.entry == gain && plugin_screen_place(project, ui).area == 1; });
+            tap(SurfaceButton::WheelPush);
+            CHECK(ui.fx_panel);
+            for (int k = 0; k < 40; ++k) tick(); // drawn a while: it stays
+            CHECK(ui.fx_panel && ui.plugin_panel.screen);
+        };
+        full_page();
+        pick_track(1);
+        CHECK(ui.track == 1 && ui.page == PageId::Rack && !ui.fx_panel);
+        tap(SurfaceButton::Plus);
+        CHECK(ui.fx_cursor[UiState::cursor_of(1)] == 1);
+        tap(SurfaceButton::Mute);
+        CHECK(project.chain(1).slots[1].bypass && !ui.mute_latch);
+        tap(SurfaceButton::WheelPush);
+        CHECK(ui.sheet_open);
+        ui.sheet_open = false;
+        pick_track(0);
+        CHECK(!ui.fx_panel);
+        full_page();
+        c.toggle_bypass(0, 0); // as an undo or MIDI Remote does under it
+        tick();
+        CHECK(!ui.fx_panel);
+        tap(SurfaceButton::Mute);
+        CHECK(!project.chain(0).slots[0].bypass && !ui.mute_latch);
+        full_page();
+        shell->set_plugins(nullptr);
+        return 0;
+    }
+    // A user preset picked is one undo step, as one of the plug-in's own is: undo brings back the sound before it, a value
+    // turned by hand since the last preset included, and its name; redo the preset. One in by MIDI keeps none.
+    if (mode == "undo-user-preset") {
+        wait([&] { return ready(entry); });
+        auto keep_as = [&](const char* name, int level) {
+            set_control("Level", level);
+            wait([&] { return std::abs(values(entry)[0] - level / 1000.0) < 1e-6; });
+            rack->save_user_preset(entry, rack->preset_generation(entry), name);
+            wait([&] { return std::string(ref.preset) == std::string("/user/") + name; });
+        };
+        auto place = [&](const std::string& name) {
+            const auto list = rack->programs(entry).list;
+            for (size_t n = 0; n < list.size(); ++n) if (list[n].user() && list[n].name == name) return int(n);
+            return -1;
+        };
+        auto heard = [&](double level, const char* preset) {
+            wait([&] { return ready(entry) && std::abs(values(entry)[0] - level) < 1e-6; });
+            CHECK(std::string(ref.preset) == preset);
+        };
+        keep_as("Mine", 900);
+        keep_as("Other", 330);
+        set_control("Level", 250); // by hand, on top of Other
+        heard(0.25, "/user/Other");
+        const size_t steps = c.edits.size();
+        c.choose_plugin_program(entry, place("Mine"));
+        heard(0.9, "/user/Mine");
+        CHECK(c.edits.size() == steps + 1);
+        undo();
+        heard(0.25, "/user/Other");
+        redo();
+        heard(0.9, "/user/Mine");
+        c.midi_program(1, unsigned(place("Other")));
+        heard(0.33, "/user/Other");
+        CHECK(c.edits.size() == steps + 1);
         shell->set_plugins(nullptr);
         return 0;
     }
