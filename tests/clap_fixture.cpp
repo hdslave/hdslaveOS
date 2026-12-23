@@ -347,6 +347,7 @@ void event(Plugin& s, const clap_event_header* e) {
     if (e->type == CLAP_EVENT_PARAM_VALUE) {
         auto& v = *reinterpret_cast<const clap_event_param_value*>(e);
         if (auto* f = field(s, v.param_id)) *f = v.value;
+        if (v.param_id == 9 && std::getenv("MELODEE_TEST_WAVE_SETS_LEVEL")) { s.level = 0.5; s.outLevel = 64; } // as a model select sets its knobs
     } else if (e->type == CLAP_EVENT_NOTE_ON) {
         s.phases[reinterpret_cast<const clap_event_note*>(e)->key] = 0;
         s.pulse = 16;

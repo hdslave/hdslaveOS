@@ -2474,6 +2474,28 @@ int main(int argc, char** argv) {
             rack->set_param(entry, wave, form);
             wait([&] { return ready(entry) && values(entry)[0] == to / 1000.0 && values(entry)[1] == form / 500.0; });
         }
+        // In the order they were set: here Wave sets Level, as a model sets its knobs. Level turned after it stays as turned,
+        // and turned before it is what Wave made of it, though Level is the first of the two parameters.
+        for (const bool after : {true, false}) {
+            setenv("MELODEE_TEST_WAVE_SETS_LEVEL", "1", 1);
+            const int form = after ? 0 : 1000;
+            if (after) rack->set_param(entry, wave, 1000);
+            for (int k = 0; k < 4; ++k) tick();
+            CHECK(values(entry)[1] != form / 500.0);
+            rack->reload(entry);
+            c.sync_plugins();
+            CHECK(rack->status(entry) == PluginStatus::Loading);
+            rack->set_param(entry, after ? wave : level, after ? form : 900);
+            tick();
+            rack->set_param(entry, after ? level : wave, after ? 900 : form);
+            tick();
+            CHECK(rack->status(entry) == PluginStatus::Loading);
+            wait([&] { return ready(entry); });
+            for (int k = 0; k < 4; ++k) tick();
+            CHECK(values(entry)[1] == form / 500.0);
+            CHECK(values(entry)[0] == (after ? 0.9 : 0.5));
+            unsetenv("MELODEE_TEST_WAVE_SETS_LEVEL");
+        }
         // Not where it opens with a state given to it: a project's, or an undo's.
         const auto kept = rack->state(entry);
         rack->set_param(entry, level, 700);

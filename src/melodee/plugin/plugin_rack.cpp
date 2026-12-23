@@ -593,19 +593,23 @@ public:
     // hdslaveOS: a value set by hand (under the rack's lock, off the audio thread). The plug-in has it once a block has
     // run for it, so a state read before that is without it: the values set since are kept in the order they came, and
     // all of them while another instance opens to take this one's place with that state (opening_again()), which is given
-    // them then (hand_over()).
+    // them then (late_for()).
     void set_value(int index, float v) {
         instance->getParameters()[index]->setValue(v);
         if (!replaced) drop_taken();
         late.erase(std::remove_if(late.begin(), late.end(), [&](const Late& l) { return l.index == index; }), late.end());
-        late.push_back({index, blocks_run.load(std::memory_order_acquire) + 2}); // a block under way may be past it
+        late.push_back({index, blocks_run.load(std::memory_order_acquire) + 2, ++values_set}); // a block under way may be past it
         note_change();
     }
     void opening_again(bool yes = true) { // before its state is read for that; false: put off
         if (yes) drop_taken();
         replaced = yes;
     }
-    void hand_over(PluginHandle& next) const { // as they are now; by id, as its file may be another version of it
+    // Those set after `given` (then the last set), as `next`'s parameters and as they are now, in the order they were set;
+    // by id, as its file may be another version of it.
+    struct SetValue { int index; float value; };
+    std::vector<SetValue> late_for(const PluginHandle& next, uint32_t& given) const {
+        std::vector<SetValue> out;
         const auto& mine = instance->getParameters();
         const auto& others = next.instance->getParameters();
         auto id = [](juce::AudioProcessorParameter* p) {
@@ -613,11 +617,21 @@ public:
             return hosted ? hosted->getParameterID() : juce::String(p->getParameterIndex());
         };
         for (const auto& l : late) {
+            if (int32_t(l.order - given) <= 0) continue;
             const auto want = id(mine[l.index]);
             int at = l.index < others.size() && id(others[l.index]) == want ? l.index : -1;
             for (int n = 0; at < 0 && n < others.size(); ++n) if (id(others[n]) == want) at = n;
-            if (at >= 0) next.set_value(at, mine[l.index]->getValue());
+            if (at >= 0) out.push_back({at, mine[l.index]->getValue()});
         }
+        given = values_set;
+        return out;
+    }
+    // Before it is offered: a value, and the block that has it take it. Of values in one block a plug-in hears the first
+    // of its parameters first, whichever was set last: a model that sets its knobs would undo a knob set after it.
+    void take_value(const SetValue& set) {
+        set_value(set.index, set.value);
+        const uint32_t was = blocks_run.load(std::memory_order_relaxed);
+        for (unsigned n = 0; n < 8 && blocks_run.load(std::memory_order_relaxed) == was; ++n) warm_up(1); // at another rate not each one runs it
     }
     // Events with nowhere to go since it opened: MIDI its pending room had no place for, and a CLAP plug-in's own.
     uint32_t dropped() const { return dropped_midi.load(std::memory_order_relaxed) + (clap ? clap->droppedEvents() : 0); }
@@ -934,7 +948,8 @@ public:
     std::vector<std::string> preset_files; // an MPC plug-in's .xpl presets, program xpl_first on (under the rack's lock)
 
 private:
-    struct Late { int index; uint32_t taken; }; // a value set by hand, and `blocks_run` once the plug-in has it for certain
+    struct Late { int index; uint32_t taken, order; }; // a value set by hand, `blocks_run` once the plug-in has it for certain, and which it was
+    uint32_t values_set = 0;
     std::vector<Late> late;                     // under the rack's lock, and so `replaced`
     bool replaced = false;                      // its state read for the instance that takes its place
     std::atomic<uint32_t> blocks_run {0};       // written by the audio thread alone
@@ -2739,6 +2754,18 @@ void PluginRack::load(const Job& job) {
 
     PluginHandle* raw = handle.get();
     bool stale = false;
+    uint32_t given = 0;
+    auto late_now = [&] { // hdslaveOS: values its state was read without (the caller holds the lock)
+        const auto& entry = entries[job.entry];
+        const bool own = entry.generation == job.generation && entry.hand_over && entry.live && entry.live_own;
+        return own ? entry.live->late_for(*raw, given) : std::vector<PluginHandle::SetValue> {};
+    };
+    for (unsigned round = 0; round < 8; ++round) { // given without the lock; one set meanwhile comes after them
+        std::vector<PluginHandle::SetValue> late;
+        { std::lock_guard<std::mutex> held(lock); late = late_now(); }
+        if (late.empty()) break;
+        for (const auto& set : late) raw->take_value(set);
+    }
     {
         std::lock_guard<std::mutex> held(lock);
         auto& entry = entries[job.entry];
@@ -2749,7 +2776,7 @@ void PluginRack::load(const Job& job) {
             raw->transport.store(entry.transport, std::memory_order_relaxed); // before the audio thread first runs it
             raw->unheard.store(entry.unheard, std::memory_order_relaxed);
             raw->program = program_keyed(raw->programs, entry.preset); // its state already plays it: the name only
-            if (entry.hand_over && entry.live && entry.live_own) entry.live->hand_over(*raw); // hdslaveOS: values its state was read without
+            for (const auto& set : late_now()) raw->set_value(set.index, set.value); // the last of them, set since
             entry.hand_over = false;
             entry.live = raw;
             entry.live_own = true;
