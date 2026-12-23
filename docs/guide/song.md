@@ -253,6 +253,12 @@ Exports go to `Melodee/Mixdowns`, `Melodee/Stems/<name>/` and
 `Melodee/MIDI` on the card. A `.mid` file in the browser loads its notes
 onto the selected track's clip.
 
+A **MIDI FILE** has a track for each Melodee track with notes. A MIDI track
+on **Multi** becomes one for each channel its pads play, **CH 1** to
+**CH 16** after its name, with every note Middle C, as the pads send them.
+Loaded back onto a track on **Multi**, each Middle C goes to the pad of its
+channel.
+
 ### Stems of kit pads
 
 **STEMS** also writes each kit pad the song plays as a WAV of its own, in a
