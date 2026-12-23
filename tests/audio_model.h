@@ -9,6 +9,8 @@
 // - so are the takes beside each project's file, by the names it gives them: there, or not come along and the player told,
 // - so with the one sample each project plays: there are three, all of one name, each with a level of its own,
 // - a save that did not end well is told, and the project is still to save; one that did leaves no message behind,
+// - a recording lies beside the project as it surely was on the card when it began, under a number that was free there and
+//   beside the one a save on its way takes it to,
 // - and nothing half done lies about.
 #pragma once
 #include "card_fault.h"
@@ -19,6 +21,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <dirent.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -47,6 +51,7 @@ template <typename House> struct AudioModel {
     std::unique_ptr<House> h;
     std::map<std::string, Saved> saved; // by name
     std::string open;                   // the one open, "": it has no file
+    std::string home;                   // and as it is on the card, while saves of it are on their way
     Clips now {};
     unsigned pad = 0;
     bool pad_lost = false;
@@ -57,6 +62,7 @@ template <typename House> struct AudioModel {
     unsigned recorded = 0;
     double in_gain = 0, out_gain = 0;   // from a recording's level to its file's, and to what is heard
     bool changed = false;               // since the last save that was asked for with nothing on its way
+    bool unread = false;                // the card could not read one of the files as the last save was asked for
     std::string stale;                  // said at the end: what else goes wrong says more
     std::set<std::string> said;
     std::vector<std::string> story;
@@ -143,10 +149,10 @@ template <typename House> struct AudioModel {
     }
     std::string lies(unsigned recording) { // where a file holds it
         std::string out;
-        for (const auto& e : std::filesystem::recursive_directory_iterator(folder)) {
-            const std::string file = e.path().string();
-            if (e.path().extension() != ".wav" || file.find(" Audio/") == std::string::npos || recording_of(in_file(file) / in_gain) != recording) continue;
-            out += (out.empty() ? "; it is in " : ", ") + e.path().lexically_relative(folder).string();
+        for (const auto& at : all()) {
+            const std::string file = at.string();
+            if (at.extension() != ".wav" || file.find(" Audio/") == std::string::npos || recording_of(in_file(file) / in_gain) != recording) continue;
+            out += (out.empty() ? "; it is in " : ", ") + at.lexically_relative(folder).string();
         }
         return out.empty() ? "; it is nowhere" : out;
     }
@@ -179,10 +185,34 @@ template <typename House> struct AudioModel {
                 wrong(name + "'s " + melodee::audio_take_name(take) + (got ? " is r" + std::to_string(got) : std::string(" is gone")) + ", not r" + std::to_string(r) + lies(r));
             }
         }
-        for (const auto& e : std::filesystem::recursive_directory_iterator(folder)) {
-            const auto end = e.path().extension().string();
-            if (end == ".part" || end == ".copying" || end == ".new") wrong("left lying: " + e.path().filename().string());
+        for (const auto& at : all()) {
+            const auto end = at.extension().string();
+            if (end == ".part" || end == ".copying" || end == ".new") wrong("left lying: " + at.filename().string());
         }
+    }
+
+    static std::vector<std::string> files(const std::string& in) { // its names, whatever a CardFault does to readdir(), or another thread to them
+        std::vector<std::string> out;
+        dirent** list = nullptr;
+        const int count = ::scandir(in.c_str(), &list, nullptr, nullptr);
+        for (int n = 0; n < count; ++n) {
+            if (const std::string name = list[n]->d_name; name != "." && name != "..") out.push_back(name);
+            std::free(list[n]);
+        }
+        std::free(list);
+        return out;
+    }
+    std::vector<std::filesystem::path> all() const { // the projects, their folders and what is in those
+        std::vector<std::filesystem::path> out;
+        for (const auto& one : files(folder)) {
+            out.push_back(folder + "/" + one);
+            for (const auto& file : files(folder + "/" + one)) out.push_back(folder + "/" + one + "/" + file);
+        }
+        return out;
+    }
+    bool copying() const {
+        const auto there = all();
+        return std::any_of(there.begin(), there.end(), [](const auto& at) { return at.string().find(".copying") != std::string::npos; });
     }
 
     // ---- what the player does
@@ -192,6 +222,19 @@ template <typename House> struct AudioModel {
     std::set<std::string> renamed; // while they are: a save to such a name goes with the project that had it
     void step(const Clips& next) { done.push_back({now, next}); undone.clear(); now = next; }
 
+    std::string beside() { // the project the open one surely is on the card, "": none yet
+        std::string at = home;
+        for (const auto& s : out) for (const auto& e : h->c().saves_ended) if (e.number == s.number && e.refused == melodee::SaveRefusal::None) at = s.to;
+        return at;
+    }
+    std::set<unsigned> numbers(const std::string& name) { // the takes that lie beside it, whole or not
+        std::set<unsigned> out;
+        for (const auto& file : files(folder + "/" + name + " Audio")) {
+            const auto end = file.find(".wav");
+            if (const unsigned take = end == std::string::npos ? 0 : melodee::audio_take_of(file.substr(0, end + 4))) out.insert(take);
+        }
+        return out;
+    }
     bool record(unsigned clip) {
         auto& c = h->c();
         const unsigned next = recorded + 1;
@@ -201,6 +244,10 @@ template <typename House> struct AudioModel {
         c.project.tracks[track].pattern = uint8_t(clip);
         h->host->send({melodee::Command::Type::Pattern, uint8_t(track), 0, 0, int16_t(clip)});
         pass();
+        const std::string at = beside().empty() ? open : beside();
+        auto there = numbers(at);
+        if (!out.empty() && std::none_of(c.saves_ended.begin(), c.saves_ended.end(), [&](const auto& e) { return e.number == out.back().number; }))
+            there.merge(numbers(out.back().to)); // and where the last save on its way takes it
         if (!c.record_audio(track)) return false;
         h->tone = level(next);
         h->host->send({melodee::Command::Type::Play});
@@ -214,6 +261,9 @@ template <typename House> struct AudioModel {
         const auto& region = c.patterns.at[track][clip].audio;
         tell("record r" + std::to_string(next) + " into clip " + std::to_string(clip + 1) + ": take " + std::to_string(region.take));
         for (const auto& [r, take] : number) if (r == now[clip] && take == region.take) wrong("the recording did not land: '" + h->notice() + "'");
+        const auto lies_in = c.files.of(melodee::audio_take_name(region.take), {});
+        if (lies_in.empty() || lies_in.front() != folder + "/" + at + " Audio") wrong("it lies in " + (lies_in.empty() ? "no folder" : lies_in.front()) + ", not beside " + at);
+        if (there.count(region.take)) wrong("its number was taken");
         number[next] = region.take;
         ++recorded;
         Clips to = now;
@@ -255,6 +305,7 @@ template <typename House> struct AudioModel {
         h->c().switch_to(*project, *bank, {});
         settle(20);
         open.clear();
+        home.clear();
         now = {};
         pad_lost = false;
         absent.clear();
@@ -332,7 +383,9 @@ template <typename House> struct AudioModel {
         open = is.empty() ? "" : std::filesystem::path(is).stem().string();
         if (!well && changed && !h->c().dirty) wrong("a save that did not end well, and the project counts as saved");
         if (well && last != open) wrong("saved as " + last + ", open is " + open);
-        if (well && stale.empty() && (message.find("take") != std::string::npos || message.find("not save") != std::string::npos)) stale = "the Project page still says '" + message + "' after " + story.back();
+        home = open;
+        const bool lacks = unread || std::any_of(now.begin(), now.end(), [&](unsigned r) { return absent.count(r) > 0; }); // that is said with each save
+        if (well && stale.empty() && ((message.find("take") != std::string::npos && !(lacks && message.find("missing") != std::string::npos)) || message.find("not save") != std::string::npos)) stale = "the Project page still says '" + message + "' after " + story.back();
     }
     std::string any(bool there) { // a project's name: one on the card, or any
         std::vector<std::string> names;
@@ -358,6 +411,7 @@ template <typename House> struct AudioModel {
             if (!takes.empty()) (how == 2 ? fault.folder : fault.file) = takes[roll(unsigned(takes.size()))];
             if (!takes.empty()) tell("(cannot read " + std::filesystem::path(how == 2 ? fault.folder : fault.file).lexically_relative(folder).string() + ")");
         }
+        unread = !fault.file.empty();
         const bool held = roll(2);
         if (held) fault.hold(int(roll(16)));
         ask(name);
@@ -392,7 +446,7 @@ template <typename House> struct AudioModel {
     void opened(const std::string& name) {
         until("opened", [&] { return h->c().project_path == path(name) && !h->shell->ui().loading; });
         settle(20);
-        open = name;
+        open = home = name;
         now = saved.at(name).at;
         pad = saved.at(name).pad;
         pad_lost = saved.at(name).pad_told && sample_at(h->c().project.samples[0].path) != int(pad);
@@ -427,6 +481,7 @@ template <typename House> struct AudioModel {
         saved.erase(name);
         renamed.insert(name);
         if (open == name) open = to;
+        if (home == name) home = to;
         if (out.empty()) until("renamed", [&] { return !h->store->moving(); });
         settle(10);
         return true;
@@ -437,7 +492,7 @@ template <typename House> struct AudioModel {
         tell("duplicate " + name);
         h->store->duplicate(path(name));
         saved[name + " copy"] = saved[name];
-        until("duplicated", [&] { return std::filesystem::exists(path(name + " copy")); });
+        until("duplicated", [&] { return std::filesystem::exists(path(name + " copy")) && !copying(); });
         settle(10);
         return true;
     }
@@ -466,8 +521,8 @@ template <typename House> struct AudioModel {
             if (!any_done) continue;
             settle(6);
             if (!in_gain && recorded) {
-                for (const auto& e : std::filesystem::recursive_directory_iterator(folder)) // one recorded as a SAVE AS was on its way lies in the project before
-                    if (e.path().filename() == melodee::audio_take_name(number[1])) in_gain = std::max(in_gain, in_file(e.path().string()) / level(1));
+                for (const auto& at : all()) // one recorded as a SAVE AS was on its way lies in the project before
+                    if (at.filename() == melodee::audio_take_name(number[1])) in_gain = std::max(in_gain, in_file(at.string()) / level(1));
                 if (!(in_gain > 0)) wrong("the first recording is not there");
             }
             if (in_gain) look();

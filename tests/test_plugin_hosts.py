@@ -382,8 +382,9 @@ class PluginHostTests(unittest.TestCase):
                 self.run_rack_fixture("prints-" + part)
 
     def test_a_card_that_fails_is_told_and_loses_nothing(self):
-        """hdslaveOS: a Save As that is not whole, the Set Overview's pads, a sample's copy, a take's name."""
-        for part in ("short", "pads", "copies", "names", "threads", "stock"):
+        """hdslaveOS: a Save As that is not whole or cut off, a take's dates and name, a project left as one is on its way,
+        the Set Overview's pads, a sample's copy."""
+        for part in ("short", "cut", "dates", "leaving", "pads", "copies", "names", "threads", "stock"):
             with self.subTest(part=part):
                 self.run_rack_fixture("prints-" + part)
 
@@ -395,8 +396,9 @@ class PluginHostTests(unittest.TestCase):
 
     def test_recordings_and_projects_at_random_against_a_plain_model(self):
         """hdslaveOS: which recording each clip plays and which files are there, on a card that fills up, fails and is slow
-        (tests/audio_model.h). Each of these runs lost or silenced one, but for the last: that left its message behind."""
-        for run in ("20-60", "126-60", "14-60", "4-60", "17-60"):
+        (tests/audio_model.h). Each of these runs lost or silenced one, but for the last two: 17 left its message behind, and
+        12 records under a number that is taken where a save on its way goes, unless that folder is looked into."""
+        for run in ("20-60", "126-60", "14-60", "4-60", "17-60", "12-60"):
             with self.subTest(run=run):
                 self.run_rack_fixture("prints-audio-" + run)
 
