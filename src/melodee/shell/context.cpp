@@ -436,7 +436,7 @@ bool Context::reformat() {
         clear_submitted_freeze(t);
         if (frozen(t)) freeze_restoring |= bit;
         added_prints[t].adding = {};
-        request_freeze(t, next);
+        request_freeze(t, next, freeze_requested[t].frozen() ? freeze_again[t] : ClipSet {});
     }
     return true;
 }

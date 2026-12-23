@@ -600,7 +600,9 @@ public:
     }
     double tail_seconds() const override { return declared_tail; }
     // An instrument that cannot say its tail (IdleGate::unknown_tail_seconds) counts as saying none: its ringing is heard
-    // in its output. An effect's stays, so a ring print listens on for a repeat as long as it may (print_ring_limit_seconds).
+    // in its output. An effect's stays, so a ring print listens on for a repeat as long as it may (print_ring_limit_seconds),
+    // but it is not one told (tail_told()): what sounds on through it is not taken for a tail that ends.
+    bool tail_told() const override { return declared_tail != IdleGate::unknown_tail_seconds; }
     static_assert(IdleGate::endless_tail == endless_tail_seconds, "a tail with no end, said the same way to the engine host");
     double told_tail(double seconds) const { return instrument && seconds == IdleGate::unknown_tail_seconds ? 0.0 : seconds; }
     void take_tail() { // audio thread: a CLAP plug-in told its tail again

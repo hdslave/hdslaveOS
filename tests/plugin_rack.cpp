@@ -9,8 +9,10 @@
 // module.json), a new build of it (dsp-50.so) and the stand-in MIDI effect (midi_fx.so, midi_fx.json).
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/engine_host.h"
+#include "melodee/engine/print_render.h"
 #include "melodee/model/input_config.h"
 #include "melodee/model/project_file.h"
+#include "melodee/plugin/idle_gate.h"
 #include "melodee/plugin/note_fx_files.h"
 #include "melodee/plugin/plugin_files.h"
 #include "melodee/plugin/plugin_kinds.h"
@@ -146,6 +148,49 @@ struct Paged final : juce::AudioPluginInstance, ScreenSource {
         return true;
     }
     bool wantsProcess() const override { return false; }
+};
+
+// Files named .tail: Drone, an instrument that sounds from its first note on, as loud as it began or `falls` dB quieter a
+// second; and Through, an effect that lets it pass and says of its tail what `says` holds, as a plug-in of `format`.
+struct Tailed final : juce::AudioPluginInstance {
+    static inline double falls = 0, says = 0; // set before the rack opens them
+    static inline const char* format = "";
+    const bool drone;
+    bool on = false;
+    uint64_t since = 0;
+    explicit Tailed(bool drone) : drone(drone) {}
+    static bool describe(const std::string& path, PluginFile& out) {
+        if (path.size() < 5 || path.compare(path.size() - 5, 5, ".tail") != 0) return false;
+        out.path = out.library = path;
+        out.name = "Tailed";
+        out.instrument = path.find("Drone") != std::string::npos;
+        return true;
+    }
+    static std::unique_ptr<juce::AudioPluginInstance> open(const PluginFile& f, double, int, std::string&) { return std::make_unique<Tailed>(f.path.find("Drone") != std::string::npos); }
+    const juce::String getName() const override { return "Tailed"; }
+    void fillInPluginDescription(juce::PluginDescription& d) const override { d.name = getName(); d.isInstrument = drone; d.pluginFormatName = drone ? "CLAP" : format; }
+    void prepareToPlay(double, int) override {}
+    void releaseResources() override {}
+    void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override {
+        if (!drone) return;
+        for (const auto m : midi) if (m.getMessage().isNoteOn() && !on) { on = true; since = 0; }
+        for (int f = 0; f < buffer.getNumSamples(); ++f) {
+            const float x = on ? float(0.5 * std::pow(10.0, -falls * double(since++) / 48000 / 20)) : 0.0f;
+            for (int c = 0; c < buffer.getNumChannels(); ++c) buffer.setSample(c, f, x);
+        }
+    }
+    double getTailLengthSeconds() const override { return drone ? IdleGate::unknown_tail_seconds : says; }
+    bool acceptsMidi() const override { return drone; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override { return {}; }
+    void changeProgramName(int, const juce::String&) override {}
+    void getStateInformation(juce::MemoryBlock&) override {}
+    void setStateInformation(const void*, int) override {}
 };
 
 using Note = std::tuple<bool, int>; // start or end, key
@@ -587,6 +632,52 @@ void song_loop(const std::string& path) {
     rack.reset();
 }
 
+// hdslaveOS: a Ring print of a drone stops ten seconds after the pass, also through an effect that cannot say its tail,
+// whatever its format; a sound that dies away through it is followed to its end. (What a plug-in of each format says:
+// tests/clap_host.cpp, tests/vst2_host.cpp, tests/lv2_host.cpp; a Schwung effect: the one with an echo below.)
+void ring_through(const std::filesystem::path& folder) {
+    for (const char* name : {"Drone.tail", "Through.tail"}) std::ofstream(folder / name).put('\n');
+    auto seconds = [&](const char* format, double says, double falls) { // after the pass
+        Tailed::format = format; Tailed::says = says; Tailed::falls = falls;
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        std::snprintf(project->plugins[0].path, sizeof(project->plugins[0].path), "%s", (folder / "Drone.tail").string().c_str());
+        std::snprintf(project->plugins[1].path, sizeof(project->plugins[1].path), "%s", (folder / "Through.tail").string().c_str());
+        auto& track = project->tracks[0];
+        load_sound(track, EngineKind::Plugin, 0);
+        track.plugin = 0;
+        track.fx.slots[0] = {plugin_effect_kind, false, {1}};
+        auto& pattern = bank->at[0][0];
+        pattern.length = 4 * sixteenth_ticks;
+        Step step;
+        step.notes[0] = {60, 110};
+        pattern.set_step(0, step);
+        print_project(*project, *bank, 0, 0);
+        auto host = std::make_unique<EngineHost>(EngineHost::Lean {2});
+        host->set_audio_format(48000, EngineHost::block);
+        host->load(*project, *bank);
+        auto rack = std::make_unique<PluginRack>(*host, "ring-", true);
+        rack->sync(*project);
+        bool ready = false;
+        for (int n = 0; n < 3000 && !(ready = host->attach_print_plugins(*project) && rack->status(0) == PluginStatus::Ready && rack->status(1) == PluginStatus::Ready); ++n)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(ready);
+        const auto made = render_print(*host, 0, pattern.length, PrintTap::PostFx, PrintTail::Ring);
+        rack.reset();
+        CHECK(made.error.empty());
+        return (double(made.left.size()) - double(made.pass)) / 48000;
+    };
+    const double unknown = IdleGate::unknown_tail_seconds;
+    for (const auto& [format, says] : {std::pair<const char*, double> {"CLAP", unknown}, {"VST", unknown}, {"Schwung", unknown}, {"LV2", 0}}) {
+        const double drone = seconds(format, says, 0), dying = seconds(format, says, 4);
+        CHECK(std::abs(drone - 10) < 0.01);
+        CHECK(std::abs(dying - (70 - 6.02) / 4) < 0.5);
+        if (std::abs(drone - 10) >= 0.01) std::fprintf(stderr, "a drone through a %s effect with no word of its tail: %.2f s\n", format, drone);
+    }
+    CHECK(std::abs(seconds("VST3", 0, 0) - 10) < 0.01);  // told: none
+    CHECK(std::abs(seconds("VST3", 15, 0) - 30) < 0.01); // told: longer than ten, with an end
+}
+
 // The pitch the rack's output (left) holds, in Hz at the device's 48 kHz, from its rising edges after the first tenth
 // of a second; 0: none.
 double pitch_of(const std::vector<int32_t>& left) {
@@ -926,6 +1017,8 @@ void schwung_echo(const std::string& builds) {
         CHECK(t.open(2));
         if (playing) t.host->send({Command::Type::Play, 0, 0, 0, 0});
         t.render(300, nullptr, false); // a second of silence: both may sleep
+        // The synth says two seconds of tail; the effect cannot say, so what sounds on through it is no tail told.
+        CHECK(t.host->print_tail_seconds(0, true) == 2 + IdleGate::unknown_tail_seconds && t.host->print_tail_seconds(0, true, true) == 2);
         std::vector<int32_t> left;
         t.host->send({Command::Type::NoteOn, 0, 0, 60, 100});
         t.render(20, &left); // 58 ms
@@ -1463,6 +1556,7 @@ int main(int argc, char** argv) {
     const int32_t id = clap_id_hash("org.melodee.test.notes");
     register_plugin_kind({"OTHER", &Other::describe, &Other::open, nullptr, nullptr});
     register_plugin_kind({"PAGE", &Paged::describe, &Paged::open, nullptr, nullptr});
+    register_plugin_kind({"TAIL", &Tailed::describe, &Tailed::open, nullptr, nullptr});
     dsp::device_rate = 48000;
     // Set here, once: a rack's thread may read the environment as long as it lives. The CLAP one will not start while
     // the file `kept_out` is there.
@@ -1503,6 +1597,7 @@ int main(int argc, char** argv) {
 
     song_loop(std::filesystem::path(other).replace_filename("Synth.other").string());
     held_inputs(builds);
+    ring_through(std::filesystem::path(other).parent_path());
     Other::blocks = 0; // run there
 
     { // a format whose notes are not taken (-1): they go past it, and it is not run

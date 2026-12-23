@@ -215,6 +215,7 @@ void Context::seq_print_end() {
     PrintAsk ask;
     ask.track = uint8_t(t);
     ask.patterns = want;
+    if (frozen(t)) ask.untouched = prints.freeze[t].patterns; // these play on as they are
     ask.tap = f.tap;
     ask.tail = f.tail;
     ask.mode = PrintAsk::Freeze;

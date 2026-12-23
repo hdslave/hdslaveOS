@@ -1379,8 +1379,9 @@ they pass over clips with notes. K1 TAP: Post FX
 the print). K2 TAIL: Loop (two passes printed, the second kept, so a tail
 wraps into the start), Ring (one pass, then its tail until it falls
 silent: 30 s at most where the tail told is longer than 10 s and has an
-end, or the sound is dying away, else 10 s; stopped while it sounds, it
-fades out over half a second) or Cut (one pass). K3 is empty. Beside the pads:
+end, or the sound is dying away, else 10 s; a plug-in that cannot say how
+long its tail is counts as one that does not end; stopped while it sounds,
+it fades out over half a second) or Cut (one pass). K3 is empty. Beside the pads:
 CARD, a bar of the card's used space with the prints' share in ice and
 their size in MB, and CPU, a bar of the track's load with the part freezing
 saves in ice and how much (−22 %); the cells count the lit clips. B1 CANCEL,

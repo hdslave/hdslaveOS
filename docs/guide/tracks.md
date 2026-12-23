@@ -145,9 +145,11 @@ chain. This saves CPU. The pads still play the sound live.
    If playback runs out of buffered audio, the screen shows **Frozen playback missed audio**.
    It also follows the tail each plug-in reports at the selected tap. A kit's recorded pad sends can ring out even when its track insert is silent.
    Ring goes on until the sound has died away, 30 seconds after the clip ends at most, and keeps 200 ms of trailing silence.
-   A sound that does not die away (a drone, a delay that feeds itself, a plug-in that says its tail has no end) stops after
-   ten seconds. A tail that is stopped fades out over its last half second.
-   A clip frozen by an earlier version whose tail was cut off after ten seconds is printed again when its project opens.
+   A sound that does not die away (a drone, a delay that feeds itself, a plug-in that says its tail has no end, or that
+   cannot say how long it is) stops after ten seconds. A tail that is stopped fades out over its last half second.
+   Earlier versions cut every tail off after ten seconds. Opening a project leaves such a print as it is: freeze the clip
+   again to print its whole tail. The old print stays if the new one cannot be made (a plug-in or a sample is missing, or
+   the card is full).
 6. Press **B3** (**FREEZE**).
 
 ![The PRINT sheet](../images/screens/print.png)
@@ -233,7 +235,8 @@ To unfreeze, open the **PRINT** sheet and press **SHIFT** + **B1**
 (**UNFREEZE**), or press **B3** (**UNFREEZE**) with no clip lit. A
 deep-frozen track shows **THAWING** while its plug-ins load again; the
 prints play meanwhile. The prints stay on the card. At the next freeze,
-only clips you changed are printed again.
+only clips you changed are printed again, and those whose tail an earlier
+version cut off.
 
 ---
 

@@ -83,7 +83,9 @@ bool Context::freeze(const PrintAsk& ask) {
     for (auto bits : f.patterns) any |= bits != 0;
     if (!any) { printer->note("track " + std::to_string(t + 1) + " has no clip with notes to freeze"); return false; }
     added_prints[t] = {};
-    request_freeze(t, f);
+    ClipSet again = f.patterns;
+    for (size_t n = 0; n < again.size(); ++n) again[n] &= ~ask.untouched[n];
+    request_freeze(t, f, again);
     return true;
 }
 
@@ -104,11 +106,12 @@ void Context::keep_take(unsigned t) {
     take_edit = std::make_unique<Edit>(begin_edit("Take", of, clip, song));
 }
 
-void Context::request_freeze(unsigned t, const TrackFreeze& selection) {
+void Context::request_freeze(unsigned t, const TrackFreeze& selection, const ClipSet& again) {
     const uint32_t bit = 1u << t;
     finish_freeze_sheet(t);
     if (++freeze_serial[t] == 0) ++freeze_serial[t]; // zero means no active pack in the engine
     freeze_requested[t] = selection;
+    freeze_again[t] = again;
     freeze_waiting |= bit;
     unfreeze_waiting &= ~bit;
     thawing &= ~bit;
@@ -395,6 +398,7 @@ void Context::print_tick() {
         job.serial = freeze_serial[t];
         job.opening = ui.loading;
         job.added = added_prints[t].adding;
+        if (freeze_job) job.again = freeze_again[t];
         job.patterns = clips_in_job(project, patterns, t, f, job.added);
         job.project = std::make_unique<Project>(project);
         if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // slice hits as Chop has them (issue 24)

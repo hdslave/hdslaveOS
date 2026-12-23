@@ -43,6 +43,7 @@ struct PrintJob {
     unsigned track = 0;
     std::vector<uint8_t> patterns;       // to print, in this order
     ClipSet added {};                    // those of them the freeze does not hold yet: one that fails is left out of its pack
+    ClipSet again {};                    // hdslaveOS: those the player freezes, now: only here is a print that stands made anew, if its end was cut off
     PrintTap tap = PrintTap::PostFx;
     PrintTail tail = PrintTail::Loop;
     std::unique_ptr<Project> project;    // copies, as they are now
@@ -120,6 +121,7 @@ struct PrintResult {
     PrintRecord record;
     bool made = false;     // a new file (false: skipped as unchanged, or failed)
     std::string error;     // empty: made or skipped
+    std::string kept;      // skipped, though it was to be made anew: why (PrintJob::again)
     double seconds = 0;    // wall time, the plug-ins' opening included
     double times_real = 0; // the pattern's frames rendered against the wall time of the rendering alone
     double host_mb = 0;    // the print host's resident memory (and its rack's plug-ins), measured as it was made

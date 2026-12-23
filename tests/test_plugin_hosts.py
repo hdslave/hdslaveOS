@@ -367,6 +367,10 @@ class PluginHostTests(unittest.TestCase):
     def test_freeze_replacement_reuses_pins_and_preserves_selection_on_failure(self):
         self.run_rack_fixture("freeze-replace")
 
+    def test_an_older_builds_cut_off_print_is_made_anew_only_when_it_is_frozen_again(self):
+        """hdslaveOS: opening a project never touches a print that is there; a freeze that cannot make it keeps it."""
+        self.run_rack_fixture("print-again")
+
     def test_freeze_and_unfreeze_retry_when_the_audio_queue_is_full(self):
         self.run_rack_fixture("freeze-queue")
 

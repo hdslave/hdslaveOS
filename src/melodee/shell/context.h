@@ -758,6 +758,7 @@ public:
         bool check = false;          // AutoSample: the check alone, its findings in `melodee-print status`
         bool probe_first = false;    // AutoSample: the check, then sampled as it heard (as the sheet does)
         bool deep = false; // freeze plan F2d: a deep freeze (every pattern that prints, Post FX)
+        ClipSet untouched {}; // hdslaveOS: of `patterns`, those frozen before that the player left alone (Seq held): not frozen again
     };
     void print(const PrintAsk& ask);
     void print_tick();
@@ -804,7 +805,7 @@ public:
     // track whose prints wait for the print engine. refreeze(): the track's prints checked and played again (after
     // the audio thread took the track anew: a copy, an undo, a move).
     bool freeze(const PrintAsk& ask);
-    void request_freeze(unsigned track, const TrackFreeze& selection);
+    void request_freeze(unsigned track, const TrackFreeze& selection, const ClipSet& again = {}); // `again`: the clips the player freezes (PrintJob::again)
     void cancel_freeze_request(unsigned track);
     void finish_freeze_sheet(unsigned track);
     void reject_freeze(unsigned track, const std::string& error);
@@ -842,6 +843,7 @@ public:
     std::array<uint64_t, (pattern_count + 63) / 64> freezable(unsigned track) const;
     std::array<uint32_t, track_count> freeze_serial {};
     std::array<TrackFreeze, track_count> freeze_requested {}; // on the print worker or waiting for the audio queue
+    std::array<ClipSet, track_count> freeze_again {}; // hdslaveOS: of each, the clips the player froze; none where a project opens or a track is copied
     std::array<TrackFreeze, track_count> freeze_submitted {}; // waiting for the engine's bar-line decision
     std::array<uint32_t, track_count> freeze_submitted_serial {};
     uint32_t freeze_waiting = 0, freeze_restoring = 0, unfreeze_waiting = 0;

@@ -24,6 +24,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <thread>
 
 using namespace melodee;
@@ -144,8 +145,8 @@ static void native_ring_wav(const std::string& card, const std::string& plugin) 
         }
     }
     // A loop that loses a little each time round is still sounding thirty seconds after the pass: it stops there, faded
-    // out. An older build stopped after ten, in the middle of it: such a print, kept with its project, is made again,
-    // once; one made here stands. (A steady sound, stopped after ten: the core's ring_long_tails().)
+    // out, and stands. (A steady sound, stopped after ten: the core's ring_long_tails(). A print an older build stopped
+    // after ten, in the middle of it: print_again().)
     {
         PrintTable known;
         auto run = [&] {
@@ -160,28 +161,233 @@ static void native_ring_wav(const std::string& card, const std::string& plugin) 
             return made;
         };
         const auto file = fs::path(prints_folder((fs::path(card) / "long.mldp").string())) / run().record.file;
-        auto last = [&] { SampleData wav; CHECK(read_wav(file.string(), wav).empty()); return wav; };
-        const auto whole = last();
+        SampleData whole;
+        CHECK(read_wav(file.string(), whole).empty());
         const float rate = dsp::sample_rate();
         CHECK(std::abs(int64_t(whole.frames) - int64_t(32 * rate)) <= 2 && whole.left.back() == 0 && whole.right.back() == 0);
         CHECK(*std::max_element(whole.left.end() - size_t(rate), whole.left.end() - size_t(rate / 2)) > 0.01f);
         CHECK(!run().made); // unchanged
-        {
-            std::fstream old(file, std::ios::binary | std::ios::in | std::ios::out); // its last frames as they were before there was a fade
-            const std::vector<float> loud(64, 0.1f);
-            old.seekp(-std::streamoff(loud.size() * sizeof(float)), std::ios::end);
-            old.write(reinterpret_cast<const char*>(loud.data()), std::streamsize(loud.size() * sizeof(float)));
-        }
-        CHECK(last().left.back() == 0.1f);
-        {
-            const fs::path away = plugin + ".away"; // its plug-in is gone from the card: the print stands as it is, or the track would fall silent
-            fs::rename(plugin, away);
-            CHECK(!run().made && last().left.back() == 0.1f);
-            fs::rename(away, plugin);
-        }
-        CHECK(run().made && last().left == whole.left && last().right == whole.right);
-        CHECK(!run().made);
     }
+}
+
+// hdslaveOS: a Ring print of an older build, stopped ten seconds after the pass in the middle of its sound. Opening its
+// project plays it as it is: the file and its record stay, whatever this build would make of them. It is made anew when
+// the player freezes that clip again, and only when the new one can be made whole: the old one stands until then.
+static void print_again(const std::string& card, const std::string& plugin) {
+    dsp::device_rate.store(44100);
+    const float rate = 44100;
+    struct Bench { // a Shell and its print engine, its ticks and its audio run from here
+        std::unique_ptr<EngineHost> host = std::make_unique<EngineHost>();
+        std::unique_ptr<PrintEngine> printer;
+        std::unique_ptr<Shell> shell;
+        std::array<int32_t, EngineHost::block * 2> audio {};
+        explicit Bench(SampleLibrary* library) : printer(std::make_unique<PrintEngine>(library)), shell(std::make_unique<Shell>(*host)) {
+            host->set_render_threads(0);
+            printer->set_pager(&host->streams());
+            shell->set_printer(printer.get());
+            host->set_audio_format(44100, EngineHost::block);
+            context().now = 1000;
+        }
+        Context& context() { return shell->context(); }
+        void settle() { // until track 1 plays its prints
+            auto& c = context();
+            auto until = std::chrono::steady_clock::now() + patience;
+            auto done = [&] { return !shell->ui().loading && c.frozen(0) && !c.freeze_pending(0) && !c.freeze_waiting && !printer->busy() && (host->frozen_tracks() & 1); };
+            do {
+                c.reload_tick();
+                c.print_tick();
+                host->render(audio.data(), EngineHost::block, 0.7f);
+                ++c.now;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (printer->busy()) until = std::chrono::steady_clock::now() + patience; // half a minute of audio a clip, and a disk others write to
+            } while (!done() && std::chrono::steady_clock::now() < until);
+            if (!done()) std::fprintf(stderr, "print-again: loading %d frozen %d pending %d waiting %x busy %d playing %x\n%s\n", shell->ui().loading, c.frozen(0),
+                                      c.freeze_pending(0), c.freeze_waiting, printer->busy(), host->frozen_tracks(), printer->status().c_str());
+            CHECK(done());
+        }
+        void open(const Project& project, const PatternBank& bank, const std::string& path, const PrintTable& prints) {
+            context().switch_to(project, bank, path, nullptr, &prints);
+            settle();
+        }
+        void freeze_sheet() { // PRINT, its FREEZE over the clips as they are frozen
+            context().open_print_sheet();
+            shell->ui().print_sheet.tail = PrintTail::Ring;
+            context().print_sheet_go(false);
+            CHECK(shell->ui().print_sheet.printing);
+            settle();
+            CHECK(!shell->ui().print_sheet.printing);
+        }
+        void seq_pad(unsigned clip) { // Seq held + Sample Record, a clip's pad, let go
+            context().seq_print_start();
+            CHECK(shell->ui().seq_print);
+            context().seq_print_pad(clip);
+            context().seq_print_end();
+            if (context().freeze_waiting) settle();
+        }
+    };
+    auto bytes_of = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        CHECK(bool(in));
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto file_of = [](Bench& b, unsigned clip) {
+        const auto* r = b.context().prints.find(0, clip);
+        CHECK(r != nullptr);
+        return fs::path(prints_folder(b.context().project_path)) / r->file;
+    };
+    auto whole = [&](Bench& b, unsigned clip) { // thirty seconds after the pass, faded out, and its record says so
+        SampleData wav;
+        CHECK(read_wav(file_of(b, clip).string(), wav).empty());
+        return std::abs(int64_t(wav.frames) - int64_t(32 * rate)) <= 2 && wav.left.back() == 0 && b.context().prints.find(0, clip)->frames == wav.frames;
+    };
+    auto cut = [&](Bench& b, unsigned clip) { // the clip's print as the older build left it, its record too
+        const auto file = file_of(b, clip);
+        SampleData wav;
+        CHECK(read_wav(file.string(), wav).empty() && whole(b, clip));
+        const auto frames = uint32_t(12 * rate);
+        CHECK(*std::max_element(wav.left.begin() + frames - 32, wav.left.begin() + frames) > 0.001f); // in the middle of its sound
+        std::vector<float> both(size_t(frames) * 2);
+        for (uint32_t n = 0; n < frames; ++n) { both[2 * n] = wav.left[n]; both[2 * n + 1] = wav.right[n]; }
+        const fs::path beside = file.string() + ".old"; // put in place, as the one there may be playing
+        WavStream old;
+        CHECK(old.open(beside.string(), unsigned(rate), 32, 4096, 2) && old.add(both.data(), frames) && old.close());
+        fs::rename(beside, file);
+        auto record = *b.context().prints.find(0, clip);
+        record.frames = frames;
+        b.context().prints.put(record);
+    };
+    auto song = [&](Project& project, PatternBank& bank) { // two clips of one note into a loop that fades slowly
+        project.tempo = 1200;
+        auto& track = project.tracks[0];
+        track.fx.slots[0] = {uint8_t(EffectKind::Looper), false, {30, 1, 100, 100, 0, 0}};
+        for (unsigned p = 0; p < 2; ++p) {
+            auto& pattern = bank.at[0][p];
+            pattern.length = 16 * sixteenth_ticks;
+            Step step;
+            step.notes[0] = {track.engine == EngineKind::Sampler ? uint8_t(sampler_first_note) : uint8_t(69), 110};
+            pattern.set_step(15, step);
+        }
+    };
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    load_sound(project->tracks[0], EngineKind::Plugin, 0);
+    project->tracks[0].plugin = 0;
+    std::snprintf(project->plugins[0].path, sizeof(PluginRef::path), "%s", plugin.c_str());
+    song(*project, *bank);
+    PrintTable first; // clip 1 frozen, not printed yet
+    first.freeze[0].state = FreezeState::Frozen;
+    first.freeze[0].tail = PrintTail::Ring;
+    first.freeze[0].set(0, true);
+    const std::string path = (fs::path(card) / "again.mldp").string();
+    {
+        Bench b(nullptr);
+        auto& c = b.context();
+        b.open(*project, *bank, path, first);
+        CHECK(whole(b, 0) && c.dirty);
+        cut(b, 0);
+        const PrintTable saved = c.prints; // as an older build saved the project
+        const auto file = file_of(b, 0);
+        const auto old = bytes_of(file);
+        // Opened: the print and its record as they were, and nothing to save.
+        b.open(*project, *bank, path, saved);
+        CHECK(bytes_of(file) == old && *c.prints.find(0, 0) == *saved.find(0, 0) && !c.dirty);
+        CHECK(b.printer->status().find("unchanged") != std::string::npos);
+        // Another freeze of the track, a clip put in with Seq held: this one was left alone.
+        b.seq_pad(1);
+        CHECK(c.prints.freeze[0].plays(0) && c.prints.freeze[0].plays(1) && whole(b, 1) && bytes_of(file) == old);
+        // Its plug-in gone from the card, or the new one not to be written: the old one plays on, and the log says why.
+        fs::rename(plugin, plugin + ".away");
+        b.freeze_sheet();
+        CHECK(bytes_of(file) == old && *c.prints.find(0, 0) == *saved.find(0, 0));
+        CHECK(b.printer->status().find("kept=plug-in did not open") != std::string::npos);
+        fs::rename(plugin + ".away", plugin);
+        fs::create_directories(file.string() + ".part");
+        b.freeze_sheet();
+        CHECK(bytes_of(file) == old && b.printer->status().find("kept=could not write") != std::string::npos);
+        // Frozen again: made anew, whole.
+        b.freeze_sheet();
+        CHECK(whole(b, 0) && c.dirty);
+        const auto made = bytes_of(file);
+        CHECK(made.compare(4096, old.size() - 4096, old, 4096) == 0); // up to where the old one stopped it is the same
+        // The project closed unsaved: its record has the old length, and it plays that much of the new file. The next
+        // freeze puts the record right.
+        b.open(*project, *bank, path, saved);
+        CHECK(bytes_of(file) == made && c.prints.find(0, 0)->frames == uint32_t(12 * rate) && !c.dirty);
+        b.freeze_sheet();
+        CHECK(whole(b, 0) && bytes_of(file) == made);
+        // One made here is unchanged however often it is frozen again.
+        struct stat before {}, after {};
+        CHECK(::stat(file.c_str(), &before) == 0);
+        b.freeze_sheet();
+        CHECK(::stat(file.c_str(), &after) == 0 && before.st_ino == after.st_ino);
+        // Taken out and put in again with Seq held is frozen again too.
+        b.seq_pad(1);
+        CHECK(c.prints.freeze[0].plays(1));
+        cut(b, 1);
+        b.seq_pad(1);
+        CHECK(!c.prints.freeze[0].plays(1) && !whole(b, 1));
+        b.seq_pad(1);
+        CHECK(c.prints.freeze[0].plays(1) && whole(b, 1));
+    }
+    // A kit whose sample is gone from the card: its print is all there is of its sound.
+    const fs::path source = fs::path(card) / "Again.wav";
+    SampleData kick;
+    adopt(kick, std::vector<float>(2048, 0.25f), std::vector<float>(2048, 0.5f), 44100);
+    CHECK(write_wav(source.string(), kick).empty());
+    auto kit = std::make_unique<Project>();
+    auto beats = std::make_unique<PatternBank>();
+    load_sound(kit->tracks[0], EngineKind::Sampler, 0);
+    kit->tracks[0].pads[0].sample = 0;
+    kit->tracks[0].pads[0].play = PadPlay::OneShot;
+    auto& ref = kit->samples.edit(0);
+    std::snprintf(ref.path, sizeof(ref.path), "%s", source.c_str());
+    ref.frames = kick.frames;
+    song(*kit, *beats);
+    const std::string kit_path = (fs::path(card) / "again kit.mldp").string();
+    EngineHost samples_host;
+    SampleLibrary there(samples_host), gone(samples_host); // the kit's sample read, and not
+    HardwareMixer mixer;
+    Platform platform;
+    SystemServices services;
+    ClockIo clock;
+    CardShare share(services, card, card + "/mounts", card + "/gadget", card + "/saved");
+    PowerButton power;
+    JackDetect jacks;
+    UsbAudioOutput usb;
+    MidiPorts midi;
+    Hardware hardware {mixer, platform, services, clock, share, power, jacks, usb, midi};
+    there.service(hardware);
+    CHECK(there.load(0, source.string(), false));
+    for (const auto until = std::chrono::steady_clock::now() + patience; there.loads_waiting() && std::chrono::steady_clock::now() < until;) {
+        there.service(hardware);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(!there.loads_waiting());
+    PrintTable kept;
+    std::string old;
+    {
+        Bench b(&there);
+        b.open(*kit, *beats, kit_path, first);
+        cut(b, 0);
+        kept = b.context().prints;
+        old = bytes_of(file_of(b, 0));
+    }
+    {
+        Bench b(&gone);
+        b.open(*kit, *beats, kit_path, kept);
+        CHECK(bytes_of(file_of(b, 0)) == old && *b.context().prints.find(0, 0) == *kept.find(0, 0) && !b.context().dirty);
+        b.freeze_sheet();
+        CHECK(bytes_of(file_of(b, 0)) == old && *b.context().prints.find(0, 0) == *kept.find(0, 0));
+        CHECK(b.printer->status().find("kept=a sample is not loaded") != std::string::npos);
+    }
+    {
+        Bench b(&there);
+        b.open(*kit, *beats, kit_path, kept);
+        CHECK(bytes_of(file_of(b, 0)) == old);
+        b.freeze_sheet();
+        CHECK(whole(b, 0));
+    }
+    std::printf("print-again ok\n");
 }
 
 // The sample library already holds the short stereo kick. The first hit must fill a clean
@@ -1105,6 +1311,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (mode == "native-ring") { native_ring_wav(card, plugin); return 0; }
+    if (mode == "print-again") { print_again(card, plugin); return 0; }
     if (mode == "stale-stage") { stale_stage(card, plugin); return 0; }
     if (mode == "picker-art") { picker_art(card, plugin); return 0; }
     if (mode == "song-take-start") { song_take_start(card); return 0; }
