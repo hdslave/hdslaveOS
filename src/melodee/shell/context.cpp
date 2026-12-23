@@ -154,7 +154,8 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
         number = store->save_collected(path, std::move(collected), std::move(bytes), std::move(plan), std::move(chops), from, replace);
     }
     if (new_pad >= 0) store->claim_pad(path, new_pad); // once the file is there (refused: claimed at the next first save)
-    if (project_path.empty() && !audio_staging_from.empty()) audio_sent_path = path; // its takes play on from where they are
+    // Its takes play on from where they are (hdslaveOS: Save As too: their copies are not there yet).
+    if (project_path.empty() ? !audio_staging_from.empty() : audio_sent_path == project_path) audio_sent_path = path;
     project_path = path;
     plugins_late = late != 0;
     dirty = plugins_late; // a plug-in not read whole: still changed, until a save reads it
@@ -187,11 +188,18 @@ unsigned Context::save_ends() {
             if (!s.gone) { // the card's file now; what saves still on their way carry is not in it
                 bool after = false;
                 for (const auto& o : saves_out) after = after || (!o.other && !o.temp && o.changed);
+                after = after || !end.left.empty();
                 save_anchor = {s.path, s.name, s.audio_sent, false, -1, after};
                 prints_saved = s.prints; // hdslaveOS: the files it plays now: another one's may go
                 prints_sweep = true;
             }
-            if (end.number == last_save) save_refused = false;
+            if (end.number != last_save) continue;
+            save_refused = !end.left.empty();
+            if (save_refused) { // hdslaveOS: not all of it is there: said, and still to save
+                notice(ui::Icon::Warn, end.left);
+                dirty = true;
+                out |= FileRefused;
+            }
             continue;
         }
         if (end.number != last_save) continue; // a later save carries the same changes: its end says
@@ -211,7 +219,7 @@ unsigned Context::save_ends() {
 Context::SaveState Context::save_state(uint32_t number) const {
     if (!number) return SaveState::Written;
     for (const auto& s : saves_out) if (s.number == number) return SaveState::Out;
-    for (const auto& e : saves_ended) if (e.number == number) return e.refused == SaveRefusal::None ? SaveState::Written : SaveState::Refused;
+    for (const auto& e : saves_ended) if (e.number == number) return e.refused == SaveRefusal::None && e.left.empty() ? SaveState::Written : SaveState::Refused;
     return SaveState::Written;
 }
 

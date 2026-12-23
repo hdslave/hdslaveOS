@@ -18,6 +18,7 @@
 #include "melodee/shell/xpj_document.h"
 #include "melodee/engine/sample_data.h"
 #include "melodee/shell/sample_lists.h"
+#include "melodee/shell/sample_sound.h"
 #include "melodee/shell/settings.h"
 #include "melodee/shell/stock_settings.h"
 #include "melodee/shell/stock_vst2.h"
@@ -106,14 +107,16 @@ bool copy_sample(const fs::path& from, const fs::path& to) {
     return true;
 }
 
-// `name` in `folder`, as it is there or in another case ("x.WAV" for "x.wav"); "" when none.
-fs::path file_in(const std::string& folder, const std::string& name) {
-    std::error_code error;
+// `name` in `folder`, as it is there or in another case ("x.WAV" for "x.wav"); "" when none. hdslaveOS: `unsure` set where
+// the folder could not be read to its end without it.
+fs::path file_in(const std::string& folder, const std::string& name, bool& unsure) {
+    std::error_code error, walk;
     if (folder.empty()) return {};
     const fs::path exact = fs::path(folder) / name;
     if (fs::is_regular_file(exact, error)) return exact;
-    for (const auto& item : FolderEntries(folder, error))
+    for (const auto& item : FolderEntries(folder, walk))
         if (lower(item.path().filename().string()) == lower(name) && item.is_regular_file(error)) return item.path();
+    unsure = unsure || (walk && !nothing_at(folder));
     return {};
 }
 
@@ -132,8 +135,11 @@ void copy_factory_temp() {
         if (fs::copy_file(source, target, fs::copy_options::overwrite_existing, error)) fs::permissions(target, mode, error);
         error.clear();
     };
-    for (const auto& item : FolderEntries(fs::path(from) / "Temp-Project_[ProjectData]", error))
+    const fs::path data = fs::path(from) / "Temp-Project_[ProjectData]";
+    std::error_code walk;
+    for (const auto& item : FolderEntries(data, walk))
         if (item.is_regular_file(error)) copy(item.path(), fs::path(temp_data) / item.path().filename());
+    if (walk && !nothing_at(data)) return; // hdslaveOS: cut short too
     const std::string part = std::string(temp_file) + ".new";
     copy(fs::path(from) / "Temp-Project.xpj", part);
     fs::rename(part, temp_file, error);
@@ -314,9 +320,9 @@ bool ProjectStore::push(Request* request) {
     return false;
 }
 
-void ProjectStore::end_save(uint32_t number, SaveRefusal refused) {
+void ProjectStore::end_save(uint32_t number, SaveRefusal refused, const std::string& left) {
     std::lock_guard<std::mutex> guard(lock);
-    save_ends.push_back({number, refused});
+    save_ends.push_back({number, refused, left});
 }
 
 std::vector<SaveEnd> ProjectStore::take_save_ends() {
@@ -359,6 +365,8 @@ bool ProjectStore::taken(const std::string& path) const {
 
 void ProjectStore::moved(const std::string& from, const std::string& to) {
     moves_made.push_back({++move_count, {from, to}});
+    if (left_behind.from == from) left_behind.from = to;
+    if (left_behind.to == from) left_behind.to = to;
     std::lock_guard<std::mutex> guard(lock);
     moves.push_back({from, to});
 }
@@ -803,9 +811,11 @@ bool dot_name(const fs::path& path) { auto name = path.filename().string(); retu
 // The Set Overview's pads (shell/set_overview.h): a folder's `.move-pads`, a line a file, "pad<TAB>file" (as
 // melodee-move's own app kept them, so a Move's pads carry over), written whole or not at all.
 constexpr const char* pads_file = ".move-pads";
-std::map<std::string, int> read_pads(const fs::path& dir) {
+// hdslaveOS: `whole` false: it could not be read to its end, so it is not to be written from what was.
+std::map<std::string, int> read_pads(const fs::path& dir, bool& whole) {
     std::map<std::string, int> out;
     std::ifstream file(dir / pads_file);
+    whole = file.is_open() || nothing_at(dir / pads_file);
     std::string line;
     while (std::getline(file, line)) {
         const auto tab = line.find('\t');
@@ -813,6 +823,7 @@ std::map<std::string, int> read_pads(const fs::path& dir) {
         const int pad = std::atoi(line.substr(0, tab).c_str());
         if (pad >= 0 && pad < 100000) out[line.substr(tab + 1)] = pad;
     }
+    whole = whole && !file.bad();
     return out;
 }
 void write_pads(const fs::path& dir, const std::map<std::string, int>& pads) {
@@ -821,7 +832,7 @@ void write_pads(const fs::path& dir, const std::map<std::string, int>& pads) {
     {
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         for (const auto& [name, pad] : pads) file << pad << '\t' << name << '\n';
-        if (!file) { fs::remove(temporary, error); return; }
+        if (!file.flush()) { fs::remove(temporary, error); return; }
     }
     fs::rename(temporary, path, error);
 }
@@ -835,7 +846,9 @@ int free_pad_of(const std::map<std::string, int>& pads) {
 // A file's pad changed in its folder's file: `pad` -1 lets it go; a pad another file holds is not taken.
 void keep_pad(const fs::path& file, int pad, bool any_free = false) {
     const auto dir = file.parent_path();
-    auto pads = read_pads(dir);
+    bool whole;
+    auto pads = read_pads(dir, whole);
+    if (!whole) return;
     const auto name = file.filename().string();
     if (pad < 0 && !any_free) { if (pads.erase(name)) write_pads(dir, pads); return; }
     pads.erase(name);
@@ -943,19 +956,43 @@ void carry_loops(const fs::path& from, const fs::path& to, bool copy) {
 }
 // Freeze plan F2d: Save As takes the prints along, so a frozen track plays them under the new name without printing
 // again, and (F3) the audio tracks' takes, which cannot be made again (a file still being written, a .part, stays behind).
-void copy_prints(const fs::path& from, const fs::path& to) {
-    for (const char* tail : {" Prints", " Audio"}) {
-        std::error_code error;
-        auto source = project_folder_of(from, tail);
-        if (!fs::is_directory(source, error)) continue;
-        auto target = project_folder_of(to, tail);
+// hdslaveOS: what could not come is said ("3 takes not copied"; "Some", its folder not read to its end), "" when all of
+// it did. No half file goes by a take's name, nor another project's: with `replace`, those of the project `to` was go
+// first. `rest`: only what is not there yet.
+std::string copy_prints(const fs::path& from, const fs::path& to, bool replace, bool rest) {
+    std::string said;
+    for (const char* tail : {" Audio", " Prints"}) {
+        const bool takes = !std::strcmp(tail, " Audio");
+        const auto source = project_folder_of(from, tail), target = project_folder_of(to, tail);
+        std::error_code error, walk;
+        if (replace)
+            for (const auto& entry : FolderEntries(target, error)) {
+                std::error_code e;
+                const auto name = entry.path().filename();
+                if (takes ? audio_take_of(name.stem().string() + ".wav") > 0 : print_file_named(name.string())) fs::remove(entry.path(), e);
+            }
+        if (!fs::is_directory(source, error) && (!error || nothing_at(source))) continue;
         std::filesystem::create_directories(target, error);
-        for (const auto& entry : FolderEntries(source, error)) {
+        unsigned left = 0;
+        for (const auto& entry : FolderEntries(source, walk)) {
             std::error_code e;
-            if (!entry.is_regular_file(e) || entry.path().extension() == ".part") continue;
-            fs::copy_file(entry.path(), target / entry.path().filename(), fs::copy_options::overwrite_existing, e);
+            const auto copy = target / entry.path().filename(), part = fs::path(copy.string() + ".part");
+            if (entry.path().extension() == ".part") continue;
+            bool came = true;
+            if (!entry.is_regular_file(e)) came = !e;
+            else if (rest && !nothing_at(copy)) came = fs::is_regular_file(copy, e);
+            else {
+                if (fs::copy_file(entry.path(), part, fs::copy_options::overwrite_existing, e)) fs::rename(part, copy, e);
+                came = !e;
+                if (!came) fs::remove(part, e);
+            }
+            left += !came && entry.path().extension() == ".wav"; // a take's overview is made again
         }
+        if (!left && !walk) continue;
+        if (!said.empty()) said += ", ";
+        said += (!walk ? std::to_string(left) : said.empty() ? "Some" : "some") + (takes ? " take" : " print") + (walk || left > 1 ? "s" : "");
     }
+    return said.empty() ? said : said + " not copied";
 }
 } // namespace
 
@@ -1032,16 +1069,46 @@ std::string ProjectStore::stock_sample_name(const std::string& path) {
     if (folder == temp_data || folder == stock_open->source_data) return stem;
     if (auto found = stock_open->names.find(path); found != stock_open->names.end()) return found->second;
     std::vector<std::string> taken; // lower case, without ".wav": files there, and names given since
-    std::error_code error;
+    std::vector<fs::path> unsure;   // hdslaveOS: a folder not read to its end: asked for each name
     for (const std::string& dir : {std::string(temp_data), stock_open->source_data})
-        if (!dir.empty())
+        if (!dir.empty()) {
+            std::error_code error;
             for (const auto& item : FolderEntries(dir, error))
                 if (lower(item.path().extension().string()) == ".wav") taken.push_back(lower(item.path().stem().string()));
+            if (error && !nothing_at(dir)) unsure.emplace_back(dir);
+        }
     for (const auto& [from, name] : stock_open->names) taken.push_back(lower(name));
-    std::string name = mpc_sample_name(stem, [&](const std::string& n) { return std::find(taken.begin(), taken.end(), lower(n)) != taken.end(); });
+    std::string name = mpc_sample_name(stem, [&](const std::string& n) {
+        return std::find(taken.begin(), taken.end(), lower(n)) != taken.end()
+            || std::any_of(unsure.begin(), unsure.end(), [&](const fs::path& dir) { return !nothing_at(dir / (n + ".wav")); });
+    });
     if (name.empty()) name = stem;
     stock_open->names[path] = name;
     return name;
+}
+
+namespace {
+// hdslaveOS: a sample and its copy as they are now, by their sizes and dates.
+std::string copy_facts(const std::string& from, const std::string& copy) {
+    std::string out = from;
+    for (const auto& path : {from, copy}) {
+        std::error_code e;
+        out += '\n' + std::to_string(fs::file_size(path, e)) + ' ' + std::to_string(fs::last_write_time(path, e).time_since_epoch().count());
+    }
+    return out;
+}
+} // namespace
+
+// hdslaveOS: whether the file at `copy` sounds as `from` does (shell/sample_sound.h): read once, not at each save, and
+// again only when one of them has another size or date.
+bool ProjectStore::copy_of(const std::string& from, const std::string& copy) {
+    const std::string now = copy_facts(from, copy);
+    auto& facts = copies[copy];
+    if (facts == now) return true;
+    const uint64_t sound = sample_sound(from);
+    if (!sound || sound != sample_sound(copy)) return false;
+    facts = now;
+    return true;
 }
 
 // Issue 90: each sample copied into the project's folder, unless its copy there is as new as it; a chop written this
@@ -1066,7 +1133,10 @@ bool ProjectStore::collect_samples(const Request& r) {
         } else if (there) { // its copy is as new as it: stays
             std::error_code a, b;
             const auto source = fs::last_write_time(c.from, a), copy = fs::last_write_time(c.to, b);
-            if (!a && !b && source <= copy) continue;
+            if (!a && !b && source <= copy) { // hdslaveOS: and it is one of it, not another sound's left there
+                if (copy_of(c.from, c.to)) continue;
+                if (!ours) { ++failed; continue; }
+            }
         }
         if (!fs::exists(c.from, e)) { if (!there) ++failed; continue; } // gone: an older copy still plays
         const auto part = c.to + ".part";
@@ -1075,6 +1145,7 @@ bool ProjectStore::collect_samples(const Request& r) {
         if (e) { fs::remove(part, e); ++failed; continue; }
         for (const auto& [to, chop] : r.chops)
             if (to == c.to) write_mpc_slices(to, chop);
+        copies[c.to] = copy_facts(c.from, c.to);
     }
     for (const auto& [to, chop] : r.chops) { // a chop changed on a sample whose copy stayed: into the copy too
         bool copied = false;
@@ -1143,10 +1214,11 @@ bool ProjectStore::save_stock(const Request& r) {
         if (fs::is_regular_file(data / name, error)) continue;
         fs::path source;
         for (const auto& c : report.copy) if (lower(c.name) == lower(name) && fs::is_regular_file(c.from, error)) source = c.from;
-        if (source.empty()) source = file_in(stock_open->source_data, name);
-        if (source.empty()) source = file_in(temp_data, name);
-        if (source.empty()) continue; // not found anywhere: listed, as it was
-        if (!copy_sample(source, data / name)) publish_message("Could not copy " + name);
+        bool unsure = false;
+        if (source.empty()) source = file_in(stock_open->source_data, name, unsure);
+        if (source.empty()) source = file_in(temp_data, name, unsure);
+        if (source.empty() && !unsure) continue; // not found anywhere: listed, as it was
+        if (source.empty() || !copy_sample(source, data / name)) publish_message("Could not copy " + name);
     }
     stock_midi_into(document);
     const auto bytes = mpc_file_bytes(xpj::write(document));
@@ -1241,10 +1313,16 @@ void ProjectStore::run(Request& r) {
         if (collects && collected) prune_samples(r); // what it no longer names, now its file is there
         scanned.erase(r.path); // read again whatever its time says: a card's clock steps two seconds at a time
         if (r.kind == Request::Kind::SaveCopy) break; // not the open project: nothing to resume, no save counted
-        if (!r.from.empty() && r.from != r.path) copy_prints(r.from, r.path); // Save As (freeze plan F2d)
+        // Save As (freeze plan F2d). hdslaveOS: what did not come along is said, and tried once more by its next save.
+        const bool as = !r.from.empty() && r.from != r.path;
+        std::string from = r.from, left;
+        if (as) left = copy_prints(from, r.path, r.replace, false);
+        if (left.empty() && left_behind.to == (as ? r.from : r.path)) left = copy_prints(from = left_behind.from, r.path, false, true);
+        left_behind = as && !left.empty() ? LeftBehind {from, r.path} : LeftBehind {};
+        if (!left.empty()) publish_message(left);
         remember(r.path); // only the open project is saved, and before the count moves, so a leave after it keeps it
         saved.fetch_add(1, std::memory_order_release);
-        if (r.number) end_save(r.number, SaveRefusal::None);
+        if (r.number) end_save(r.number, SaveRefusal::None, left);
         break;
     }
     case Request::Kind::NewStock: {
@@ -1289,6 +1367,7 @@ void ProjectStore::run(Request& r) {
         auto* l = new LoadedProject {r.path, {}, read_file(r.path), false, {}, {}, card_of(root)};
         l->load = r.serial;
         held = {}; // a Load still waiting on its missing samples is dropped: this one asks instead (it ends that one too)
+        left_behind = {}; // its files may change now
         if (l->bytes.empty()) l->error = "Could not read";
         else if (stock_project_path(r.path)) { open_stock(l); return; }
         else if (is_mpc_project(r.path) || is_drum_program(r.path)) import_mpc(*l, root);
@@ -1371,7 +1450,8 @@ void ProjectStore::run(Request& r) {
         if (project_there(target)) { publish_message("A folder has that name"); return; } // "<name> Loops" and the like, without a project
         fs::rename(r.path, target, error);
         if (error) { publish_message("Could not rename"); return; }
-        if (const auto pads = read_pads(fs::path(r.path).parent_path()); overview_in_use() && pads.count(fs::path(r.path).filename().string())) { // its pad kept
+        bool whole;
+        if (const auto pads = read_pads(fs::path(r.path).parent_path(), whole); overview_in_use() && pads.count(fs::path(r.path).filename().string())) { // its pad kept
             const int pad = pads.at(fs::path(r.path).filename().string());
             keep_pad(r.path, -1);
             keep_pad(target, pad, true);
@@ -1453,11 +1533,14 @@ bool ProjectStore::write_temp(xpj::Document& document, const std::string& copy_a
         for (const auto& item : FolderEntries(temp_data, error)) fs::remove_all(item.path(), error);
         error.clear();
     }
-    if (!copy_all_from.empty()) // as the stock app's Load copies them: 0644
-        for (const auto& item : FolderEntries(copy_all_from, error)) {
-            if (item.is_regular_file(error)) copy_sample(item.path(), fs::path(temp_data) / item.path().filename());
-            error.clear();
-        }
+    if (!copy_all_from.empty()) { // as the stock app's Load copies them: 0644
+        std::error_code walk;
+        bool whole = true;
+        for (const auto& item : FolderEntries(copy_all_from, walk))
+            if (item.is_regular_file(error)) whole = copy_sample(item.path(), fs::path(temp_data) / item.path().filename()) && whole;
+        error.clear();
+        if (!whole || (walk && !nothing_at(copy_all_from))) publish_message("Could not copy the samples"); // hdslaveOS: it stands for the project, short of some
+    }
     for (const auto& c : copy) { // as the stock app copies a sample loaded onto a pad: under its name there, 0644
         const fs::path target = fs::path(temp_data) / c.name;
         if (!fs::exists(target, error) && fs::path(c.from) != target) copy_sample(c.from, target);
@@ -1611,7 +1694,8 @@ void ProjectStore::scan() {
             if (file_entry(entry)) entries.push_back(std::move(entry));
         }
     } else if (!dir.empty() && fs::is_directory(dir, error)) {
-        for (const auto& item : FolderEntries(dir, error)) {
+        std::error_code walk;
+        for (const auto& item : FolderEntries(dir, walk)) {
             if (dot_name(item.path())) continue;
             ProjectEntry e;
             e.path = item.path().string();
@@ -1652,13 +1736,14 @@ void ProjectStore::scan() {
         // The Set Overview's pads: each entry keeps its own; one new to the folder takes the first free pad, oldest
         // first, and the file is written again (not in the stock app's folders, read only: there in memory alone; nor
         // before the Set Overview is in use, use_overview()).
-        auto pads = read_pads(dir);
-        bool changed = false;
+        // hdslaveOS: a list or a file not read to its end: a file not seen is not gone, and nothing is written.
+        bool changed = false, whole;
+        auto pads = read_pads(dir, whole);
         for (auto& e : entries) if (auto at = pads.find(fs::path(e.path).filename().string()); at != pads.end()) e.pad = at->second;
         for (auto at = pads.begin(); at != pads.end();) { // files gone from the folder let their pads go
             bool there = false;
             for (const auto& e : entries) there |= fs::path(e.path).filename().string() == at->first;
-            if (there) ++at; else { at = pads.erase(at); changed = true; }
+            if (there || walk) ++at; else { at = pads.erase(at); changed = true; }
         }
         for (size_t n = entries.size(); n-- > 0;) {
             auto& e = entries[n];
@@ -1667,7 +1752,7 @@ void ProjectStore::scan() {
             pads[fs::path(e.path).filename().string()] = e.pad;
             changed = true;
         }
-        if (changed && overview_in_use() && !in_stock(folder) && !on_internal(folder) && !on_card_top(folder)) write_pads(dir, pads);
+        if (changed && whole && !walk && overview_in_use() && !in_stock(folder) && !on_internal(folder) && !on_card_top(folder)) write_pads(dir, pads);
     }
     if (has_project_lists(folder) && !root.empty() && !app_profile().stock_projects) { // issue 182: after the pads, which they take none of
         ProjectEntry stars, last_open;

@@ -10900,9 +10900,9 @@ unsigned failed_saves() {
       // trying that save again.
         const fs::path temp("/data/TempProjects");
         std::error_code error;
-        if (fs::exists(temp, error) || ::geteuid() != 0) std::printf("MOVE_JOBS note: a refused save, the stock temp project not walked (not in a container)\n");
+        const bool data_made = !fs::exists("/data", error);
+        if (::geteuid() != 0 || !fs::create_directories(temp, error)) std::printf("MOVE_JOBS note: a refused save, the stock temp project not walked (not in a container)\n"); // or another test's now
         else {
-            const bool data_made = !fs::exists("/data", error);
             RefusingCard card(false);
             const fs::path root = card.top / "Projects";
             ::setenv("MELODEE_PROJECTS", root.c_str(), 1);

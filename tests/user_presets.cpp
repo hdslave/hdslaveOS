@@ -8,6 +8,7 @@
 #include "melodee/plugin/plugin_support.h" // plugin_support_folder: relative-stage
 #include "melodee/plugin/preset_rows.h"
 #include "melodee/shell/audio_tracks.h"
+#include "melodee/shell/mpc3_export.h" // export_mpc3_project: prints-stock opens one
 #include "melodee/shell/packs.h" // picker-art
 #include "melodee/ui/covers.h"
 #include "melodee/shell/features.h" // stage_skip: the page Stage shows
@@ -26,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <sched.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
@@ -1119,6 +1121,308 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         }
         CHECK(h.plays(1) && h.c().prints.find(1, 0)->file == "Track 1 A1.wav");
         CHECK(bytes_of(projects + "/L Prints/Track 1 A1.wav") == print);
+    } else if (part == "short") { // saved as another project: what does not come along is said, and not saved yet
+        clips = 2;
+        song(true);
+        const fs::path takes = projects + "/K Audio", there = projects + "/L Audio";
+        auto wav = [&](float level) {
+            SampleData d;
+            adopt(d, std::vector<float>(44100, level), std::vector<float>(44100, level), 44100);
+            CHECK(write_wav(top + "/take.wav", d).empty());
+            return bytes_of(top + "/take.wav");
+        };
+        const auto other = wav(0.9f);
+        {
+            House h(hw, card);
+            h.open(file);
+            h.freeze();
+            fs::create_directories(takes);
+            for (unsigned take = 1; take <= 4; ++take) write_file(takes / audio_take_name(take), wav(0.1f * float(take)));
+            load_sound(h.c().project.tracks[4], EngineKind::Audio, 0);
+            for (unsigned n = 0; n < 4; ++n) {
+                auto& r = h.c().patterns.at[4][n].audio;
+                r.take = uint16_t(n + 1);
+                r.frames = r.take_frames = 44100;
+                r.tempo = 1200;
+            }
+            h.save();
+        }
+        auto whole = [&](const char* name) {
+            unsigned same = 0;
+            for (unsigned take = 1; take <= 4; ++take) {
+                const auto copy = projects + "/" + name + " Audio/" + audio_take_name(take);
+                same += fs::is_regular_file(copy) && bytes_of(copy) == bytes_of(takes / audio_take_name(take));
+            }
+            return same;
+        };
+        auto save_as = [&](House& h, const char* name, bool replace = false) { // what the player is told by the time it is saved
+            std::set<std::string> said;
+            h.c().save_project_to(projects + "/" + name + ".mldp", replace);
+            h.c().patterns.at[4][0].audio.gain -= 10; // a clip edited meanwhile
+            for (int n = 0; n < 20; ++n) { // the card's thread comes to it later
+                h.shell->lights(h.lights, h.now += 5);
+                said.insert(h.notice());
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            h.until("saved", [&] { said.insert(h.notice()); return !h.c().file_save_out(); });
+            for (int n = 0; n < 60; ++n) { h.pass(); said.insert(h.notice()); }
+            CHECK(whole("K") == 4);
+            return said;
+        };
+        auto saved = [&](House& h) { return !h.c().dirty && h.c().save_state(h.c().last_save) == Context::SaveState::Written; };
+        auto told = [&](House& h, const std::string& what) {
+            ProjectStore::View v;
+            h.store->view(v);
+            return h.notice() == what && v.message == what && h.c().dirty && h.c().save_state(h.c().last_save) == Context::SaveState::Refused;
+        };
+        { // its takes play on from where they are until the copies are there
+            House h(hw, card);
+            h.open(file);
+            const auto said = save_as(h, "All");
+            CHECK(saved(h) && whole("All") == 4);
+            for (const auto& words : said) CHECK(words.find("missing") == std::string::npos);
+        }
+        { // the folder read short: said, and the next save brings the rest
+            House h(hw, card);
+            h.open(file);
+            {
+                CardFault fault;
+                fault.folder = takes.string();
+                save_as(h, "L");
+                CHECK(fault.hits() == 1);
+            }
+            CHECK(told(h, "Some takes not copied") && whole("L") < 4);
+            h.save();
+            CHECK(saved(h) && whole("L") == 4);
+        }
+        { // one that cannot be written, over a project with takes of its own: those are not played for what did not come
+            for (unsigned take = 1; take <= 4; ++take) write_file(there / audio_take_name(take), other);
+            write_file(there / "Vocals.wav", "the player's own");
+            House h(hw, card);
+            h.open(file);
+            {
+                CardFault fault;
+                fault.folder = takes.string();
+                save_as(h, "L", true);
+            }
+            CHECK(told(h, "Some takes not copied"));
+            for (unsigned take = 1; take <= 4; ++take) CHECK(!fs::exists(there / audio_take_name(take)) || bytes_of(there / audio_take_name(take)) != other);
+            h.open(file);
+            fs::remove(there / audio_take_name(2));
+            fs::create_directories(there / audio_take_name(2) / "x");
+            save_as(h, "L", true);
+            CHECK(told(h, "1 take not copied") && whole("L") == 3);
+            h.save();
+            CHECK(told(h, "1 take not copied"));
+            fs::remove_all(there / audio_take_name(2));
+            CHECK(bytes_of(there / "Vocals.wav") == "the player's own");
+            h.open(file); // and saved on from the one that lacks it: the third has it
+            fs::create_directories(there / audio_take_name(2) / "x");
+            save_as(h, "L", true);
+            save_as(h, "M");
+            CHECK(saved(h) && whole("M") == 4);
+            fs::remove_all(there / audio_take_name(2));
+        }
+        { // so with its prints
+            House h(hw, card);
+            h.open(file);
+            {
+                CardFault fault;
+                fault.folder = prints.string();
+                save_as(h, "N");
+            }
+            CHECK(told(h, "Some prints not copied") && h.plays());
+            h.save();
+            CHECK(saved(h));
+            for (const auto& name : listed()) CHECK(bytes_of(projects + "/N Prints/" + name) == bytes_of(prints / name));
+        }
+    } else if (part == "pads") { // the Set Overview's pads: a list or a file not read to its end loses none
+        for (const char* name : {"A", "B", "C", "D"}) { song(true); fs::rename(file, projects + "/" + name + ".mldp"); }
+        song(true);
+        const std::string kept = "9\tA.mldp\n4\tB.mldp\n30\tC.mldp\n2\tD.mldp\n17\tK.mldp\n";
+        write_file(projects + "/.move-pads", kept);
+        House h(hw, card);
+        h.store->use_overview();
+        auto pads = [&] { // as the card is listed again
+            h.store->rescan();
+            for (int n = 0; n < 20; ++n) h.pass();
+            ProjectStore::View v;
+            h.store->view(v);
+            std::map<std::string, int> out;
+            for (const auto& e : v.entries) if (e.kind != ProjectEntry::Kind::Folder) out[e.name] = e.pad;
+            return out;
+        };
+        const std::map<std::string, int> all {{"A", 9}, {"B", 4}, {"C", 30}, {"D", 2}, {"K", 17}};
+        CHECK(pads() == all);
+        {
+            CardFault fault;
+            fault.folder = projects;
+            const auto some = pads();
+            CHECK(fault.hits() && some.size() < 5);
+            for (const auto& [name, pad] : some) CHECK(all.at(name) == pad);
+        }
+        CHECK(bytes_of(projects + "/.move-pads") == kept && pads() == all);
+        {
+            CardFault fault;
+            fault.file = projects + "/.move-pads";
+            pads();
+            h.store->remove(projects + "/D.mldp");
+            for (int n = 0; n < 20; ++n) h.pass();
+            CHECK(fault.hits());
+        }
+        CHECK(!fs::exists(projects + "/D.mldp") && bytes_of(projects + "/.move-pads") == kept);
+        auto left = all;
+        left.erase("D");
+        CHECK(pads() == left && bytes_of(projects + "/.move-pads").find("D.mldp") == std::string::npos); // read whole: gone
+    } else if (part == "copies") { // a sample's copy in the project's folder is one of it, not another's of that name
+        auto wav = [&](const fs::path& path, float level, int days) {
+            SampleData d;
+            adopt(d, std::vector<float>(22050, level), std::vector<float>(22050, level), 44100);
+            fs::create_directories(path.parent_path());
+            CHECK(write_wav(path.string(), d).empty());
+            fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::hours(24 * days));
+            return bytes_of(path);
+        };
+        song(true);
+        const std::string kick = card + "/Packs/Kick.wav";
+        const fs::path copy = projects + "/K Samples/Kick.wav";
+        const auto sound = wav(kick, 0.3f, 30);
+        auto named = [&](const std::string& path) { // the sample a project's file names
+            auto p = std::make_unique<Project>();
+            auto b = std::make_unique<PatternBank>();
+            const auto bytes = bytes_of(path);
+            CHECK(load_project({bytes.begin(), bytes.end()}, *p, *b).empty());
+            return std::string(p->samples[0].path);
+        };
+        auto plays = [&](House& h, const std::string& path) { std::snprintf(h.c().project.samples.edit(0).path, sizeof(SampleRef::path), "%s", path.c_str()); };
+        {
+            House h(hw, card);
+            h.open(file);
+            h.save();
+            CHECK(samples_folder_made(copy.parent_path().string()));
+            wav(copy, 0.6f, 0); // left there by a save that kept it for an undo, or could not take it out
+            plays(h, kick);
+            h.save();
+            CHECK(bytes_of(copy) == sound && named(file) == copy);
+            // One that is of it is not written again.
+            fs::last_write_time(copy, fs::file_time_type::clock::now() - std::chrono::hours(24));
+            const auto date = fs::last_write_time(copy);
+            h.save();
+            CHECK(fs::last_write_time(copy) == date && bytes_of(copy) == sound && named(file) == copy);
+        }
+        // In a folder made by hand a file of the player's stays, and the project names its own where it is.
+        const fs::path own = projects + "/H Samples/Kick.wav";
+        const auto mine = wav(own, 0.8f, 0);
+        House h(hw, card);
+        h.open(file);
+        plays(h, kick);
+        h.c().save_project_to(projects + "/H.mldp");
+        h.until("saved", [&] { return !h.c().file_save_out(); });
+        CHECK(bytes_of(own) == mine && named(projects + "/H.mldp") == kick);
+    } else if (part == "names") { // a take goes under a name surely free: not one the card cannot tell about
+        const fs::path takes = card + "/Recorded";
+        fs::create_directories(takes);
+        for (const char* name : {"TAKE 1.wav", "RECALL 1.wav"}) fs::create_symlink(name, takes / name); // no end to it: exists() fails
+        song(true);
+        House h(hw, card);
+        h.open(file);
+        std::vector<int32_t> in(EngineHost::block * 2, 1 << 28);
+        auto hears = [&](unsigned blocks) { for (unsigned n = 0; n < blocks; ++n) { h.host->render(h.audio.data(), EngineHost::block, 0.7f, in.data()); if (n % 16 == 0) h.library->service(hw); } };
+        auto lands = [&](unsigned slot, const std::string& name) {
+            h.until(name.c_str(), [&] { return h.library->slot(slot).path == (takes / (name + ".wav")).string(); });
+            CHECK(fs::is_regular_file(takes / (name + ".wav")));
+        };
+        h.host->send({Command::Type::RecordArm, uint8_t(InputSource::Mic), 0, 5, -96});
+        hears(200);
+        h.host->send({Command::Type::RecordStop});
+        lands(5, "TAKE 2");
+        RecallOptions whole;
+        whole.grab = 2;
+        CHECK(h.library->recall(6, whole));
+        lands(6, "RECALL 2");
+    } else if (part == "threads") { // the threads a print's plug-in starts wait for all others: none that was there does
+        song(false);
+        auto idle = [] {
+            unsigned n = 0;
+            for (const auto& t : fs::directory_iterator("/proc/self/task")) n += sched_getscheduler(std::atoi(t.path().filename().c_str())) == SCHED_IDLE;
+            return n;
+        };
+        House h(hw, card);
+        h.open(file);
+        const auto before = idle();
+        CardFault fault;
+        fault.folder = "/proc/" + std::to_string(::getpid()) + "/task";
+        fault.times = 1;
+        h.freeze();
+        CHECK(h.plays() && fault.hits() == 1);
+        CHECK(idle() <= before + 1); // the print's own
+    } else if (part == "stock") { // the MPC's own projects (app_profile stock_projects): the temp project's samples
+        const fs::path temp = "/data/TempProjects", data = temp / "Temp-Project_[ProjectData]", made = fs::path(top) / "factory", first = made / data.filename();
+        const bool data_made = !fs::exists("/data");
+        bool ours = false; // the app's own checks have a test there too
+        for (int n = 0; ::geteuid() == 0 && n < 600 && !(ours = fs::create_directories(temp)); ++n) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!ours) { std::printf("prints-stock not run: not in a container\n"); return; }
+        auto wav = [&](const fs::path& path, float level) {
+            SampleData d;
+            adopt(d, std::vector<float>(2205, level), std::vector<float>(2205, level), 44100);
+            fs::create_directories(path.parent_path());
+            CHECK(write_wav(path.string(), d).empty());
+            return bytes_of(path);
+        };
+        song(true);
+        {
+            auto p = std::make_unique<Project>();
+            auto b = std::make_unique<PatternBank>();
+            const auto bytes = bytes_of(file);
+            Mpc3Export report;
+            CHECK(load_project({bytes.begin(), bytes.end()}, *p, *b).empty() && export_mpc3_project(*p, *b, projects, "Stock", report).empty());
+        }
+        const fs::path stock = projects + "/Stock.xpj", own = projects + "/Stock_[ProjectData]";
+        for (const char* name : {"Kick.wav", "Kick001.wav", "Kick002.wav"}) wav(own / name, 0.2f);
+        const auto kick = wav(card + "/Packs/Kick.wav", 0.7f);
+        fs::create_directories(first);
+        fs::copy(own, first);
+        fs::copy_file(stock, made / "Temp-Project.xpj");
+        const auto profile = app_profile();
+        app_profile().stock_projects = true;
+        static std::string from;
+        app_profile().factory_temp = (from = made.string()).c_str();
+        auto count = [](const fs::path& folder) { return std::distance(fs::directory_iterator(folder), fs::directory_iterator()); };
+        { // the factory's copied short: not taken for whole, and copied again at the next start
+            CardFault fault;
+            fault.folder = first.string();
+            House h(hw, card);
+            CHECK(fault.hits() && !fs::exists(temp / "Temp-Project.xpj"));
+        }
+        {
+            House h(hw, card);
+            CHECK(fs::exists(temp / "Temp-Project.xpj") && count(data) == count(own));
+            auto said = [&] { ProjectStore::View v; h.store->view(v); return v.message; };
+            {
+                CardFault fault;
+                fault.folder = own.string();
+                h.open(stock.string());
+                CHECK(fault.hits() && said() == "Could not copy the samples");
+            }
+            h.open(stock.string());
+            CHECK(count(data) == count(own));
+            // One put on a pad: under a name no file there has, those the list lacks too.
+            h.c().project.samples.edit(1) = h.c().project.samples[0];
+            std::snprintf(h.c().project.samples.edit(1).path, sizeof(SampleRef::path), "%s/Packs/Kick.wav", card.c_str());
+            h.c().project.tracks[0].pads[0].sample = 1;
+            {
+                CardFault fault;
+                fault.folder = data.string();
+                h.c().autosave_temp();
+                for (int n = 0; n < 100; ++n) h.pass();
+                CHECK(fault.hits());
+            }
+            CHECK(fs::exists(data / "Kick003.wav") && bytes_of(data / "Kick003.wav") == kick);
+            for (const char* name : {"Kick.wav", "Kick001.wav", "Kick002.wav"}) CHECK(bytes_of(data / name) == bytes_of(own / name));
+        }
+        app_profile() = profile;
+        fs::remove_all(temp);
+        if (data_made) fs::remove("/data");
     } else if (part.rfind("model", 0) == 0) { // prints-model-SEED-STEPS
         unsigned seed = 0, steps = 0;
         CHECK(std::sscanf(part.c_str(), "model-%u-%u", &seed, &steps) == 2);

@@ -46,7 +46,9 @@ void Context::sync_audio() {
         audio_tracks = std::make_shared<AudioTracks>(host);
         audio_tracks->set_pager(&host.streams());
     }
-    const std::string folder = takes_folder();
+    std::string folder = takes_folder();
+    if (const auto& before = save_anchor.path.empty() ? audio_staging_from : save_anchor.path; file_save_out() && save_anchor.path != project_path && !before.empty())
+        folder = audio_folder(before); // hdslaveOS: Save As, its takes being copied
     const bool all = project_path != audio_sent_path;
     audio_sent_path = project_path;
     for (unsigned t = 0; t < track_count; ++t) {

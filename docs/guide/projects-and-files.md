@@ -12,6 +12,10 @@ Press **SHIFT** + **Pad 16**.
   file yet reads **SAVE AS**. **SHIFT** + **B1** (**SAVE AS**) saves it
   under a new name; the old file stays as it was. **K3** (**FOLDER**)
   sets the folder it goes into (see [Choose the folder](#choose-the-folder)).
+  The project's audio takes and prints are copied with it. If the card fails
+  at some of them, a notice says how many (**3 takes not copied**) and the
+  project stays **UNSAVED**: save it again to copy the rest. The old project
+  keeps all of its own.
 - **B2** (**OPEN**): the list of projects.
 - **B3** (**NEW**): start a new project (asks first). The question says
   whether the open project is saved first or its changes are lost.

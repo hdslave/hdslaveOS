@@ -381,6 +381,12 @@ class PluginHostTests(unittest.TestCase):
             with self.subTest(part=part):
                 self.run_rack_fixture("prints-" + part)
 
+    def test_a_card_that_fails_is_told_and_loses_nothing(self):
+        """hdslaveOS: a Save As that is not whole, the Set Overview's pads, a sample's copy, a take's name."""
+        for part in ("short", "pads", "copies", "names", "threads", "stock"):
+            with self.subTest(part=part):
+                self.run_rack_fixture("prints-" + part)
+
     def test_prints_at_random_against_a_plain_model(self):
         """hdslaveOS: what each frozen clip plays and which files are there, through long random runs (tests/print_model.h)."""
         for run in ("5-80", "6-80", "7-80"):

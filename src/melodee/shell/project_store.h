@@ -265,11 +265,13 @@ private:
     // Issue 90: the copies a save's project names made in its folder; false when a copy could not be made. The files no
     // slot names are taken out by prune_samples(), only once the project's file is written.
     bool collect_samples(const Request& r);
+    bool copy_of(const std::string& from, const std::string& copy);
+    std::unordered_map<std::string, std::string> copies; // service thread: each copy known to be of its file (copy_of())
     void prune_samples(const Request& r);
     bool push(Request* request); // false: no room, the request gone (a numbered save ended, refused)
     uint32_t save_number = 0;    // MIDI thread: the last save's number
     std::vector<SaveEnd> save_ends; // under `lock`: for take_save_ends()
-    void end_save(uint32_t number, SaveRefusal refused); // any thread
+    void end_save(uint32_t number, SaveRefusal refused, const std::string& left = {}); // any thread
     SaveRefusal refusal_of(const std::string& path, size_t bytes) const; // service thread: a write to `path` failed
     SaveRefusal refuse_save(const Request& r, size_t bytes); // service thread: said on the Project page, and why
     SaveRefusal stock_refusal = SaveRefusal::Unknown;        // service thread: why save_stock() last returned false
@@ -297,6 +299,9 @@ private:
     // A Load whose samples were not all found (LoadedProject::missing), until settle_missing() answers.
     struct HeldLoad { std::string path; std::vector<uint8_t> bytes; std::vector<std::string> missing; uint32_t load = 0; };
     HeldLoad held;
+    // hdslaveOS: a Save As whose prints or takes did not all come along, until its next save or another project is opened.
+    struct LeftBehind { std::string from, to; };
+    LeftBehind left_behind;
     // Load of an .xpj: read, the temp project made from it, handed to the app; `ask`: held first while samples are missing.
     void open_stock(LoadedProject* l, bool ask = true);
     // `document` gets the stock app's MIDI settings first, as the stock app writes them into every project. `copy`:
