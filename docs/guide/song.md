@@ -304,7 +304,9 @@ folder with the samples. MPC One, Live, Key, X and the MPC 3 software open it.
 - A MIDI track becomes an MPC MIDI track on its channel, with its bank and
   program. Pick its output port on the MPC. An MPC MIDI track has one
   channel, so a track on **Multi** becomes one MPC MIDI track for each
-  channel its pads play, **CH 1** to **CH 16** after its name.
+  channel its pads play, **CH 1** to **CH 16** after its name. Its bank and
+  program go out on channel 1: with one set, there is a **CH 1** track for
+  them even when no pad plays channel 1.
 - A track sent to a submix plays into the same submix in MPC 3. Each
   submix a track plays into keeps its level, pan, mute and solo.
 - Effects, sends, the mixer's strips (trim, EQ, compressor, width), a
@@ -338,7 +340,9 @@ to a computer and open the `.als` in Ableton Live 12.1 or later.
 - A MIDI track becomes a MIDI track. Each clip sends its program. Pick
   its output port and channel in Live. A Live track plays one channel, so a
   track on **Multi** becomes one MIDI track for each channel its pads play,
-  **CH 1** to **CH 16** after its name.
+  **CH 1** to **CH 16** after its name. Its programs go out on channel 1:
+  with one set, there is a **CH 1** track for them even when no pad plays
+  channel 1.
 - An audio track's takes become audio clips.
 - Each track keeps its level, pan, mute, solo and sends. Buses that tracks
   send to become return tracks.

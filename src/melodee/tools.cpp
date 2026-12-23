@@ -5323,7 +5323,7 @@ static int mpc_import(const char* path) {
 // "T.P~W" warps that pad at W (1 Seq, 50..200 %), "S:T.P@B+N" puts a song clip of pattern P on track T's lane at bar B
 // (from 0) for N bars, "L:T.P=TICKS" sets pattern P of track T that long (960 a quarter), "K:T=PATH" makes track T a
 // keygroup of PATH (its notes kept, as MIDI notes), "M:T=CH,PROG" a MIDI track on channel CH sending program PROG
-// (as Stage shows it, 0 Off; its notes kept).
+// (as Stage shows it, 0 Off; its notes kept), "P:T.P=PROG" gives its pattern P a program of its own.
 static int project_export(bool live, const char* path, const char* folder, const char* name, int changes, char** change) {
     std::ifstream file(path, std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
@@ -5362,6 +5362,10 @@ static int project_export(bool live, const char* path, const char* folder, const
             load_sound(track, EngineKind::Midi, 0);
             track.params[midi_track::Channel] = int16_t(channel);
             track.params[midi_track::Program] = int16_t(program);
+            continue;
+        }
+        if (std::sscanf(change[c], "P:%u.%u=%u", &t, &n, &program) == 3 && t < track_count && n < pattern_count) {
+            patterns->at[t][n].program = decltype(Pattern::program)(program);
             continue;
         }
         if (std::sscanf(change[c], "K:%u=%n", &t, &used) == 1 && used && t < track_count) {
@@ -8199,6 +8203,10 @@ unsigned undo_jobs() {
         check(!pattern().feel.strength && !pattern().feel.humanize && !pattern().feel.humanize_velocity && pattern().feel.swing == 60, "as written: the four off, the clip's swing as it was");
         one_press("the feel heard again", [&] { tap(B::TopRight); }, felt);
         check(pattern().feel == feel, "the feel back whole");
+        undo(); // back to as written: B3 still turns the feel on
+        check(!pattern().feel.strength && pattern().feel.swing == 60, "as written again by an undo");
+        one_press("the feel heard after an undo", [&] { tap(B::TopRight); }, felt);
+        check(pattern().feel == feel, "the feel back whole after an undo");
         with([&](Context& c) { // a deep freeze's clip: asked, and nothing kept to put back
             c.ui.tc_stash_at = -1;
             c.prints.freeze[0].state = FreezeState::Frozen; c.prints.freeze[0].set(c.track().pattern, true); c.edits.clear();

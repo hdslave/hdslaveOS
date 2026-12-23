@@ -32,14 +32,20 @@ class Mpc3Export(unittest.TestCase):
     def run_tool(self, *args):
         return subprocess.run([str(BINARY), *map(str, args)], capture_output=True, text=True, timeout=120)
 
-    def export(self, folder, *changes, pads=None):
+    def export(self, folder, *changes, pads=None, up=0):
         source = Path(folder) / "in"
         data = source / "Song_[ProjectData]"
         data.mkdir(parents=True)
         (data / "Kick.wav").write_bytes(wav(44100))
         (data / "Snare.wav").write_bytes(wav(22050))
-        path = write(source, "Song", project(pads or [instrument("Kick.wav", 10, 90, group=2),
-                                                      instrument("Snare.wav", 10, 40, volume=48 / 127, filter_type=3, cutoff=0.5, one_shot=False)]))
+        song = project(pads or [instrument("Kick.wav", 10, 90, group=2),
+                                instrument("Snare.wav", 10, 40, volume=48 / 127, filter_type=3, cutoff=0.5, one_shot=False)])
+        for played in song["data"]["sequences"]:  # its notes `up` pads on
+            for clips in played["value"]["trackClipMaps"]:
+                for clip in clips:
+                    for event in clip["value"]["eventList"]["events"]:
+                        event["note"]["note"] += up
+        path = write(source, "Song", song)
         out = Path(folder) / "out"
         out.mkdir()
         result = self.run_tool("--mpc3-export", path, out, "Beat", *[c.replace("FOLDER", str(folder)) for c in changes])
@@ -599,6 +605,18 @@ class Mpc3Export(unittest.TestCase):
         clips = {c["key"]: c["value"]["eventList"]["events"] for c in second["trackClipMaps"][0]}
         self.assertEqual([(e["time"], e["note"]["note"]) for e in clips["MIDI OUT CH 1"]], [(0, 60)])
         self.assertEqual([(e["time"], e["note"]["note"]) for e in clips["MIDI OUT CH 2"]], [(960, 60)])
+
+    def test_multi_midi_track_without_a_pad_on_its_first_channel(self):
+        # hdslaveOS: its bank and program go out on channel 1 all the same: a track of its own sends them. With none, no
+        # track for it.
+        for change, first in (("M:0=17,11", [("MIDI OUT CH 1", 0, True, 10)]), ("M:0=17,0", [])):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                report, out = self.export(folder, change, up=2)
+                self.assertIn("midi=%d" % (2 + len(first)), report)
+                _, data = read(out / "Beat.xpj")
+                made = [(t["name"], t["midiOutputRoute"]["outputChannel"], t["midiBankAndProgramNumber"]["midiProgramNumberEnable"],
+                         t["midiBankAndProgramNumber"]["midiProgramNumber"]) for t in data["tracks"] if t["name"].startswith("MIDI OUT")]
+                self.assertEqual(made, first + [("MIDI OUT CH 3", 2, False, 0), ("MIDI OUT CH 4", 3, False, 0)])
 
     def test_warped_pad(self):
         with tempfile.TemporaryDirectory() as folder:

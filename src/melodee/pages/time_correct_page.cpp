@@ -185,7 +185,8 @@ void soft(Context& c, int key) {
         return;
     }
     // QUANTIZE: the feel off to compare by ear, and back; one undo step each way. The clip's swing (K3) stays, and with
-    // it alone there is nothing to turn off: what is kept to put back stays too.
+    // it alone there is nothing to turn off. What is kept to put back stays kept once it is back: an undo of that leaves
+    // the clip as written, for B3 to turn on again.
     const auto f = c.pattern().feel;
     auto turned = f;
     turned.swing = 50;
@@ -202,7 +203,6 @@ void soft(Context& c, int key) {
         c.notice(ui::Icon::Time, "As written");
     } else if (ui.tc_stash_at == here) {
         if (!put("Feel", ui.tc_stash)) return;
-        ui.tc_stash_at = -1;
         c.notice(ui::Icon::Time, "Feel heard");
     }
 }

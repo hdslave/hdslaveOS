@@ -46,15 +46,21 @@ class LiveExport(unittest.TestCase):
     def run_tool(self, *args):
         return subprocess.run([str(BINARY), *map(str, args)], capture_output=True, text=True, timeout=120)
 
-    def export(self, folder, *changes, pads=None):
+    def export(self, folder, *changes, pads=None, up=0):
         """The MPC Sample project of test_mpc_project (a kit of Kick and Snare, 3/4, A1 and A2) as "Beat Project"."""
         source = Path(folder) / "in"
         data = source / "Song_[ProjectData]"
         data.mkdir(parents=True)
         (data / "Kick.wav").write_bytes(wav(44100))
         (data / "Snare.wav").write_bytes(wav(22050))
-        path = write(source, "Song", project(pads or [instrument("Kick.wav", 10, 90, group=2),
-                                                      instrument("Snare.wav", 10, 40, volume=48 / 127, filter_type=3, cutoff=0.5, one_shot=False)]))
+        song = project(pads or [instrument("Kick.wav", 10, 90, group=2),
+                                instrument("Snare.wav", 10, 40, volume=48 / 127, filter_type=3, cutoff=0.5, one_shot=False)])
+        for played in song["data"]["sequences"]:  # its notes `up` pads on
+            for clips in played["value"]["trackClipMaps"]:
+                for clip in clips:
+                    for event in clip["value"]["eventList"]["events"]:
+                        event["note"]["note"] += up
+        path = write(source, "Song", song)
         out = Path(folder) / "out"
         out.mkdir()
         result = self.run_tool("--live-export", path, out, "Beat", *[c.replace("FOLDER", str(folder)) for c in changes])
@@ -191,6 +197,21 @@ class LiveExport(unittest.TestCase):
         first = [slot.find("ClipSlot/Value/MidiClip") for slot in slots(self.tracks(root)[0])]
         self.assertIsNone(first[0])
         self.assertEqual(notes(first[1]), [(0.0, 60)])
+
+    def test_multi_midi_track_without_a_pad_on_its_first_channel(self):
+        # hdslaveOS: its bank and program go out on channel 1 all the same: a track of its own sends them, a clip in each
+        # scene without a note. A pattern's own program too; with none there is nothing to send, and no track for it.
+        both = [("MIDI OUT CH 3", [[(0.0, 60)]], ["-1"]), ("MIDI OUT CH 4", [[(0.0, 60)], [(1.0, 60)]], ["-1", "-1"])]
+        for changes, first in ((("M:0=17,11",), ("MIDI OUT CH 1", [[], []], ["10", "10"])),
+                               (("M:0=17,0", "P:0.1=5"), ("MIDI OUT CH 1", [[]], ["4"])),
+                               (("M:0=17,0",), None)):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as folder:
+                _, out = self.export(folder, *changes, up=2)
+                seen = []
+                for track in self.tracks(live_set(out / "Beat.als")):
+                    clips = [clip for clip in (slot.find("ClipSlot/Value/MidiClip") for slot in slots(track)) if clip is not None]
+                    seen.append((name_of(track), [notes(clip) for clip in clips], [value(clip, "ProgramChange") for clip in clips]))
+                self.assertEqual(seen, ([first] if first else []) + both)
 
     def test_prints_beside_plugin_track(self):
         # A plug-in track: a MIDI track of its notes, no instrument, and an audio track of its prints beside it.
