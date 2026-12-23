@@ -28,6 +28,14 @@ import tarfile
 import urllib.request
 import zlib
 
+
+def unpack(tar, folder, members=None):
+    """extractall() with Python's "data" filter where it has one. The build image's (Debian 12's 3.11.2) does not, and
+    refuses the argument; every archive here is checked against its SHA-256 before it is opened."""
+    options = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+    tar.extractall(folder, members=members, **options)
+
+
 REVISION = "5bb28733cec313b63fbd415b574b5ae35c8aa8b8"  # google/fonts
 BASE = f"https://raw.githubusercontent.com/google/fonts/{REVISION}/ofl/rubik/"
 FILES = {
@@ -211,7 +219,7 @@ def prepare_iphone(root):
         shutil.rmtree(staging, ignore_errors=True)
         shutil.rmtree(path, ignore_errors=True)
         with tarfile.open(archive) as tar:
-            tar.extractall(staging, filter="data")
+            unpack(tar, staging)
         (staging / f"{repository.split('/')[1]}-{commit}").rename(path)
         staging.rmdir()
         archive.unlink()
@@ -241,7 +249,7 @@ def prepare_quickjs(root):
     shutil.rmtree(staging, ignore_errors=True)
     shutil.rmtree(path, ignore_errors=True)
     with tarfile.open(archive) as tar:
-        tar.extractall(staging, filter="data")
+        unpack(tar, staging)
     (staging / f"quickjs-{QUICKJS_VERSION}").rename(path)
     staging.rmdir()
     archive.unlink()
@@ -269,7 +277,7 @@ def prepare_schwung(root):
     with tarfile.open(archive) as tar:
         members = [m for m in tar.getmembers()
                    if any(m.name.startswith(top + prefix) for prefix in parts) or m.name in (table, licence)]
-        tar.extractall(staging, members=members, filter="data")
+        unpack(tar, staging, members)
     path.mkdir(parents=True)
     for prefix, name in parts.items():
         (staging / top / prefix).rename(path / name)
