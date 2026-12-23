@@ -1403,6 +1403,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         bool audible = false, switched = false, saw_empty = false, saw_other_lead = false;
         unsigned windows = 0;
         const unsigned seconds = short_bar ? 12 : 27;
+        host->streams().stop(); // these seconds pass in a fraction of one: the pager keeps up with them, not with the clock
         for (unsigned i = 0; i < seconds * rate / block; ++i) {
             const unsigned frames = i * block;
             c.now = begin + uint32_t(uint64_t(frames) * 1000 / rate);
@@ -1412,6 +1413,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
                 c.print_tick();
                 std::this_thread::sleep_for(std::chrono::microseconds(350));
             }
+            while (host->streams().pump()) {}
             render();
             switched |= (host->printing_tracks() & 1) != 0;
             saw_empty |= host->pattern_of(0) == empty;
@@ -1445,8 +1447,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
         }
         if (clock_reverts) {
             CHECK(rack->status(0) == PluginStatus::None && (host->printing_tracks() & 1));
-            // Drive the pager from the test thread and leave the rack asleep until after the tempo reversal.
-            host->streams().stop();
+            // The rack is left asleep until after the tempo reversal.
             const uint32_t since = c.now;
             c.set_tempo(600);
             for (unsigned n = 0; n < 7 * rate / block; ++n) {
@@ -1489,6 +1490,7 @@ static void freeze_transitions(const std::string& card, const std::string& plugi
                         saw_thaw |= (c.thawing & 1) != 0;
                         std::this_thread::sleep_for(std::chrono::microseconds(350));
                     }
+                    while (host->streams().pump()) {}
                     render();
                     sounded |= std::any_of(audio.begin(), audio.end(), [](int32_t v) { return v != 0; });
                     if (!saw_live && !(host->frozen_tracks() & 1)) {
