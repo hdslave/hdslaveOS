@@ -1394,6 +1394,7 @@ public:
     void play_continue(bool external = false, bool after_stop = false, int64_t song_ticks = -1);
     void fill(bool on);                        // Play held while playing (roadmap P1): FILL trig conditions play while it is down
     void stop();
+    void all_off();
     void tap_tempo();
     void set_tempo(int tenths);
 

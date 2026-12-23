@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/plugin/vst2_instance.h"
 #include "melodee/plugin/host_time.h"
+#include "melodee/plugin/idle_gate.h"
 
 #include "melodee/plugin/screen_ids.h"
 
@@ -75,7 +76,10 @@ private:
 AudioProcessor::BusesProperties Vst2Instance::busesOf (const vst2::Effect& effect)
 {
     BusesProperties buses;
-    if (effect.numInputs > 0)
+    // An effect with four inputs: stereo in and a stereo sidechain in 3 and 4, as VST2 hosts give one.
+    if (effect.numInputs == 4 && (effect.flags & vst2::flag::isSynth) == 0)
+        buses = buses.withInput ("Input", AudioChannelSet::stereo(), true).withInput ("Sidechain", AudioChannelSet::stereo(), true);
+    else if (effect.numInputs > 0)
         buses = buses.withInput ("Input", channelSet (effect.numInputs), true);
     if (effect.numOutputs > 0)
         buses = buses.withOutput ("Output", channelSet (effect.numOutputs), true);
@@ -345,6 +349,16 @@ void Vst2Instance::releaseResources()
     active = false;
 }
 
+void Vst2Instance::reset()
+{
+    std::lock_guard<std::recursive_mutex> held (mainLock);
+    if (! active) return;
+    dispatch (vst2::op::stopProcess);
+    dispatch (vst2::op::mainsChanged, 0, 0);
+    dispatch (vst2::op::mainsChanged, 0, 1);
+    dispatch (vst2::op::startProcess);
+}
+
 void Vst2Instance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
 {
     const int frames = std::min (buffer.getNumSamples(), block);
@@ -396,7 +410,10 @@ void Vst2Instance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
 double Vst2Instance::getTailLengthSeconds() const
 {
     const auto samples = dispatch (vst2::op::getTailSize);
-    return samples > 1 ? (double) samples / rate : 0.0;
+    // 0: it does not know (a looper or a freeze among them). 1: none. INT32_MAX: no end, as JUCE's plug-ins say it.
+    if (samples <= 0) return IdleGate::unknown_tail_seconds;
+    if (samples >= INT32_MAX) return IdleGate::endless_tail;
+    return (double) samples / rate;
 }
 
 int Vst2Instance::getCurrentProgram()

@@ -2,6 +2,17 @@
 
 Changes in Melodee for the Akai MPC Sample. Install and update steps, and the notes of earlier versions, are on the [releases page](https://github.com/keremimo/melodee-sample/releases).
 
+## 1.1.0 (2026-12-22)
+
+### New
+
+- **Plug-in effects hear a sidechain.** A plug-in effect with a sidechain input has one more page after its own, **SIDECHAIN**, with **KEY** on **K1**: **Off**, a track 1-16 or a bus A-D. What keys it plays into that input, as a keyed Compressor hears its key, so a dynamic EQ on track 3 can follow the kick on track 1. This works with CLAP plug-ins (their second audio input) and VST2 effects with four inputs (inputs 3 and 4), 32-bit ones too. VST3 and LV2 plug-ins do not get it yet.
+
+### Fixed
+
+- **A loop held in a plug-in effect plays on.** With nothing played into it, an effect such as MoodRing was put to sleep in the first gap of its loop longer than half a second, and the loop stayed silent. An effect that does not report how long it rings now stays awake for 2 minutes after its last sound, and one that reports a longer tail than 10 seconds, such as Driftz or Springz, keeps all of it.
+- **STOP ends the tails of plug-in effects.** Press **STOP** while stopped, and loops, echoes and reverbs in plug-in effects fade out at once and are cleared. **MIDI panic** does the same. Schwung effects fall silent, but cannot be cleared.
+
 ## 1.0.4 (2026-12-20)
 
 ### New

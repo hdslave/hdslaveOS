@@ -112,10 +112,16 @@ one owner per piece of state.
   gate's quiet count starts again from it: the plug-in runs on for the
   gate's half second (measured: 173 blocks at 44.1 kHz) before it can sleep
   again, as after a note. So an effect resting through a stop hears it; a
-  plug-in that hears no change sleeps on. A Schwung module that plays a
-  stream of its own (a source: Radio Garden) never sleeps while it is open;
-  a Schwung audio effect, which cannot say its tail, stays awake 10 s after
-  its last sound. A sleeping plug-in's load shows 0.
+  plug-in that hears no change sleeps on. A Schwung module that plays a stream of its own (a source: Radio
+  Garden) never sleeps while it is open. An effect stays awake after its last
+  sound for the tail it reports, however long. One that cannot say its tail
+  gets 2 minutes, so a loop or a delay feeding itself goes on with nothing
+  played in, as long as it sounds at least that often: a VST2 that answers 0 (1 is no tail), a CLAP
+  without the tail extension, every LV2 and every Schwung audio effect. One
+  whose tail has no end (CLAP, VST3, or a VST2 that says 2147483647) never
+  sleeps once it has had sound. A VST3's 0 is no tail. A sleeping plug-in's
+  load shows 0. A Ring print (hdslaveOS) listens on for an effect's tail
+  too, 10 s at most, and drops the silence it heard at the end.
   A CLAP plug-in's `steady_time` counts the frames it slept through too
   (at its own rate), so on waking it can tell how long it slept: a call's
   `steady_time` is the last call's plus the last call's frames plus those
@@ -134,6 +140,17 @@ one owner per piece of state.
   by the gaps in `steady_time` (an LFO, a sequence; Cortex Filter 0.3.4
   does, by design) moves them through a bypass, a frozen or emptied track
   or an unplayed chain too, where before they stood still.
+- **Stop ends every plug-in tail**: Stop with the transport stopped, NOTES
+  OFF there and MIDI Panic (also while the song plays) call
+  `PluginRack::stop_tails()`. Whatever tail it reports, endless too, each
+  plug-in effect fades out in its next block, is cleared of its loop, echoes
+  or reverb, and sleeps until something comes in. The rack's thread does the
+  clearing (a CLAP's own `reset()` runs on the audio thread, as CLAP has it),
+  and what comes in meanwhile goes past the effect. A Schwung audio effect
+  has no call to clear it: it falls silent and sleeps, and what it held goes
+  on when sound next wakes it. An effect nothing runs just then
+  (its slot bypassed, its track frozen) is let go at that block's end, so it
+  comes back clear and with nothing faded (hdslaveOS).
 - **Screen thread** copies a `Snapshot` under a short lock shared with the
   MIDI thread, then draws without it.
 - **Rack thread** (`plugin/plugin_rack.*`) opens and frees plug-ins: it
@@ -2501,6 +2518,17 @@ loud in what is heard. At 44.1 kHz they play to the bit as before.
   any key of a loop track's chain are heard a block (128 frames) late. The
   file keeps keys in FXKY; the master compressor's Sidechain (one track or
   one of its kit pads) is as it was.
+- **Plug-in sidechain.** A plug-in effect with a sidechain input (a CLAP
+  plug-in's second audio input, a VST2 effect with four inputs: 3 and 4;
+  not a VST3 or LV2 yet)
+  has one more row after its own, the page SIDECHAIN, with KEY on K1, the
+  same keys and timing as a keyed Compressor. What keys it plays into that
+  input (silence while KEY is Off); its main input is the chain as ever. A
+  plug-in that runs at a rate of its own (an Open MPC plug-in at 44.1 kHz)
+  hears the key converted beside its input. The file keeps it in FXKY. One
+  that draws its own strip has no rows to turn through there: one detent on
+  is SIDECHAIN, one back the strip, and its full page stays its own
+  (hdslaveOS).
 - **SYNC on the delays (roadmap P4).** Echo (Knob FX's Delay), Ping pong
   (their K2 on the second row), Tape echo and Diff delay (K3 there) take a
   SYNC: Off (TIME in ms, as before) or a note value, 1/32 to 1/1 with

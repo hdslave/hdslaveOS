@@ -3,6 +3,7 @@
 #include "melodee/plugin/vst2_bridge_instance.h"
 #include "melodee/plugin/vst2_abi.h"
 #include "melodee/plugin/host_time.h"
+#include "melodee/plugin/idle_gate.h"
 
 #include "melodee/plugin/screen_ids.h"
 
@@ -183,7 +184,10 @@ std::unique_ptr<Vst2BridgeInstance> Vst2BridgeInstance::load (const File& librar
 AudioProcessor::BusesProperties Vst2BridgeInstance::busesOf (const bridge::Info& info)
 {
     BusesProperties buses;
-    if (info.numInputs > 0)
+    // An effect with four inputs: stereo in and a stereo sidechain in 3 and 4 (vst2_instance.cpp busesOf()).
+    if (info.numInputs == 4 && (info.flags & vst2::flag::isSynth) == 0)
+        buses = buses.withInput ("Input", AudioChannelSet::stereo(), true).withInput ("Sidechain", AudioChannelSet::stereo(), true);
+    else if (info.numInputs > 0)
         buses = buses.withInput ("Input", channelSet (info.numInputs), true);
     if (info.numOutputs > 0)
         buses = buses.withOutput ("Output", channelSet (info.numOutputs), true);
@@ -441,6 +445,17 @@ void Vst2BridgeInstance::releaseResources()
     active = false;
 }
 
+void Vst2BridgeInstance::reset()
+{
+    const std::lock_guard<InheritingMutex> held (connection->lock);
+    if (! active) return;
+    for (const int on : { 0, 1 })
+    {
+        shared->i0 = on;
+        call (bridge::Command::mains);
+    }
+}
+
 void Vst2BridgeInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
 {
     const std::lock_guard<InheritingMutex> held (connection->lock);
@@ -487,7 +502,11 @@ double Vst2BridgeInstance::getTailLengthSeconds() const
     const std::lock_guard<InheritingMutex> held (connection->lock);
     if (! call (bridge::Command::tailSize))
         return 0.0;
-    return shared->result > 1 ? shared->result / rate : 0.0;
+    // As Vst2Instance: 0 it does not know, 1 none, INT32_MAX no end.
+    const auto samples = shared->result;
+    if (samples <= 0) return IdleGate::unknown_tail_seconds;
+    if (samples >= INT32_MAX) return IdleGate::endless_tail;
+    return samples / rate;
 }
 
 int Vst2BridgeInstance::getCurrentProgram()

@@ -19,13 +19,11 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from test_melodee import SOURCES as MELODEE_SOURCES  # noqa: E402
-from test_schwung_host import OBJECTS as SCHWUNG_HOST_OBJECTS  # noqa: E402
+from sources import ARCHIVE  # noqa: E402
 OBJ = ROOT / "build/obj"
 OBJECTS = ["melodee/plugin/plugin_files.o", "juce_core.o", "juce_core_CompilationTime.o", "juce_core_zlib.o",
            "juce_events.o", "juce_audio_basics.o", "juce_audio_processors_headless.o",
            "juce_audio_processors_headless_lv2_libs.o"]
-SCHWUNG_OBJECTS = [o for o in SCHWUNG_HOST_OBJECTS if o not in OBJECTS]
 LV2_SDK = "build/deps/JUCE/modules/juce_audio_processors_headless/format_types/LV2_SDK"
 INCLUDES = ["src", "core/src", "base/src", "build/deps/JUCE/modules", "build/deps/clap/include", "sdk/melodee-screen",
             "sdk/sample-plugin-sdk/include", "sdk/sample-plugin-sdk/host/include"]
@@ -49,10 +47,10 @@ def build_lv2(bundle):
                     str(ROOT / "tests/lv2_fixture/tone.cpp"), "-o", str(bundle / "tone.so")], check=True)
 
 
-def compile_and_run(test, temp, plugin, host_source, extra_objects, expected, libraries=()):
+def compile_and_run(test, temp, plugin, host_source, expected, libraries=()):
     cxx = os.environ.get("CXX", "g++")
     host = Path(temp) / "host"
-    subprocess.run([cxx, *FLAGS, str(ROOT / host_source), *[str(OBJ / o) for o in extra_objects + OBJECTS],
+    subprocess.run([cxx, *FLAGS, str(ROOT / host_source), str(ARCHIVE),
                     *libraries, "-ldl", "-pthread", "-lrt", "-o", str(host)], check=True)
     result = subprocess.run([str(host), *map(str, plugin if isinstance(plugin, list) else [plugin])], capture_output=True, text=True, timeout=60,
                             env={**os.environ, "HOME": temp})
@@ -72,7 +70,7 @@ class IdleGateTests(unittest.TestCase):
 
 
 @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "aarch64"
-                     and all((OBJ / o).is_file() for o in OBJECTS + ["melodee/plugin/clap_instance.o"]),
+                     and ARCHIVE.is_file(),
                      "needs make's aarch64 objects")
 class PluginHostTests(unittest.TestCase):
     def test_idle_gate(self):
@@ -88,7 +86,7 @@ class PluginHostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             plugin = Path(temp) / "Test.clap"
             build_clap(plugin)
-            compile_and_run(self, temp, plugin, "tests/clap_host.cpp", ["melodee/plugin/clap_instance.o"], "clap ok")
+            compile_and_run(self, temp, plugin, "tests/clap_host.cpp", "clap ok")
 
     def test_user_preset_across_projects_and_sampler_shortcuts(self):
         subprocess.run(["make", "-s", "build/test-user-presets"], cwd=ROOT, check=True)
@@ -290,6 +288,9 @@ class PluginHostTests(unittest.TestCase):
             self.assertIn("MELODEE_PLUGIN_SCREEN a", result.stdout)
             self.assertEqual(left(), before)
 
+    def test_a_plugin_effects_sidechain_and_stop(self):
+        self.run_rack_fixture("sidechain")
+
     def test_steady_time_counts_the_frames_a_plugin_slept(self):
         for mode in ("steady-sleep", "freeze-steady"):
             with self.subTest(mode=mode):
@@ -383,26 +384,16 @@ class PluginHostTests(unittest.TestCase):
                             "-std=c++20", "-O2", "-fPIC", "-DNDEBUG", "-shared",
                             "-I" + str(ROOT / "build/deps/clap/include"), "-I" + str(ROOT / "sdk/melodee-screen"),
                             str(ROOT / "tests/clap_fixture.cpp"), "-o", str(plugin)], check=True)
-            compile_and_run(self, temp, plugin, "tests/clap_host.cpp", ["melodee/plugin/clap_instance.o"], "clap ok")
+            compile_and_run(self, temp, plugin, "tests/clap_host.cpp", "clap ok")
 
     def test_vst2_host_against_fixture(self):
         with tempfile.TemporaryDirectory() as temp:
             plugin = Path(temp) / "Test.so"
             subprocess.run([os.environ.get("CXX", "g++"), *FLAGS, "-shared", "-fPIC",
                             str(ROOT / "tests/vst2_fixture.cpp"), "-o", str(plugin)], check=True)
-            compile_and_run(self, temp, plugin, "tests/vst2_host.cpp",
-                            ["melodee/plugin/vst2_instance.o", "melodee/plugin/vst2_bridge_instance.o"], "vst2 ok")
+            compile_and_run(self, temp, plugin, "tests/vst2_host.cpp", "vst2 ok")
 
     def test_rack_with_a_midi_fx_plugin(self):
-        # The engine, the rack and what they use: the objects of the host tests' sources, then the rack's own.
-        rack = [s.replace("src/", "", 1).replace(".cpp", ".o") for s in MELODEE_SOURCES]
-        rack += ["melodee/plugin/%s.o" % n for n in ("plugin_rack", "plugin_support", "plugin_skin", "companion_screen", "user_presets",
-                                                     "clap_instance", "vst2_instance", "vst2_bridge_instance")]
-        rack += ["melodee/shell/%s.o" % n for n in ("file_finder", "moved_files")]  # hdslaveOS: find moved files
-        rack += ["sample_host/%s.o" % Path(s).stem for s in sorted((ROOT / "sdk/sample-plugin-sdk/host/src").glob("*.cpp"))]
-        rack += sorted(o.name for o in OBJ.glob("juce_graphics*.o"))
-        # Schwung's module host and the MPC's device, as the binary has them (tests/test_schwung_host.py).
-        rack += [o for o in SCHWUNG_OBJECTS if o not in rack]
         libraries = subprocess.run(["pkg-config", "--libs", "freetype2", "fontconfig"], capture_output=True, text=True, check=True).stdout.split()
         libraries += ["-Wl,--export-dynamic-symbol=schwung_move_info", "-lm"]
         with tempfile.TemporaryDirectory() as temp:
@@ -432,7 +423,7 @@ class PluginHostTests(unittest.TestCase):
             (schwung / "midi_fx.json").write_bytes((arp / "module.json").read_bytes())
             with mock.patch.dict(os.environ, MELODEE_PLUGIN_STAGE=temp + "/stage", MELODEE_PLUGIN_HOME=temp + "/home",
                                  MELODEE_SCHWUNG_RUN=temp + "/run"):
-                compile_and_run(self, temp, [clap, folder, other, schwung], "tests/plugin_rack.cpp", rack, "rack ok", libraries)
+                compile_and_run(self, temp, [clap, folder, other, schwung], "tests/plugin_rack.cpp", "rack ok", libraries)
 
     def test_screen_example(self):
         """The plug-in SDK's Screen Example (its IDs, sample.screen/1 and sampleScreen) builds with both entry points, and
@@ -471,7 +462,7 @@ class PluginHostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             bundle = Path(temp) / "Tone.lv2"
             build_lv2(bundle)
-            compile_and_run(self, temp, bundle, "tests/lv2_host.cpp", [], "lv2 ok")
+            compile_and_run(self, temp, bundle, "tests/lv2_host.cpp", "lv2 ok")
 
 
 if __name__ == "__main__":

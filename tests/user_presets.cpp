@@ -896,6 +896,8 @@ int main(int argc, char** argv) {
     const bool slept = mode == "steady-sleep", looped = mode == "song-loop";
     if (mode == "transport-wake" || mode == "load-wake" || steady || deaf || slept || looped) setenv("MELODEE_TEST_TRANSPORT", "1", 1); // the fixture keeps the transport it was told
     if (slept || looped) setenv("MELODEE_TEST_CLOCK", "1", 1); // and its steady_time and loop
+    const bool side = mode == "sidechain";
+    if (side) setenv("MELODEE_TEST_SIDECHAIN", "1", 1); // Test Gain has a sidechain input
     if (mode == "undo-steps") { // one instrument a file, and another beside the fixture
         setenv("MELODEE_TEST_ONE_PLUGIN", "1", 1);
         fs::copy_file(plugin, fs::path(plugin).parent_path() / "C.clap");
@@ -966,7 +968,7 @@ int main(int argc, char** argv) {
         slot.params[0] = 2;
     }
     if (steady) { project.tempo = 1270; project.swing = 60; } // a tick no whole number of frames, and swung
-    if (mode == "transport-wake" || steady || deaf || slept) { // and Test Gain on the master's chain (mixed, so run, even in silence)
+    if (mode == "transport-wake" || steady || deaf || slept || side) { // and Test Gain on the master's chain (mixed, so run, even in silence)
         project.plugins[2] = ref;
         project.plugins[2].id = clap_id_hash("org.melodee.test.gain");
         auto& slot = project.chain(master_chain).slots[0];
@@ -2185,6 +2187,82 @@ int main(int argc, char** argv) {
         CHECK(host->send({Command::Type::Play}) && host->send({Command::Type::Stop}));
         tick();
         CHECK(heard(gain).calls > effect_stopped && heard(gain).playing == 0);
+        shell->set_plugins(nullptr);
+        return 0;
+    }
+    // Test Gain on the master's chain, keyed by track 1 through its SIDECHAIN page; and its own page (it draws one).
+    if (side) {
+        const unsigned gain = 2;
+        auto& slot = project.chain(master_chain).slots[0];
+        auto resets = [&] {
+            auto bytes = rack->state(gain);
+            CHECK(bytes.size() == 4 + 4 * sizeof(double));
+            std::array<double, 4> v;
+            std::memcpy(v.data(), bytes.data() + 4, sizeof(v));
+            return int(v[3]);
+        };
+        auto loudest = [&](unsigned blocks) {
+            int64_t most = 0;
+            for (unsigned b = 0; b < blocks; ++b) {
+                tick();
+                for (auto x : audio) most = std::max(most, int64_t(std::llabs(int64_t(x))));
+            }
+            return double(most);
+        };
+        wait([&] { return ready(entry) && ready(gain); });
+        c.open(PageId::Master);
+        wait([&] { return ui.plugin_panel.entry == gain && ui.plugin_panel.screen; }); // its own strip under the slots
+        CHECK(ui.plugin_panel.side && !ui.plugin_panel.key_row && ui.plugin_panel.rows == 2);
+        CHECK(plugin_screen_place(project, ui).area == 1);
+        turn(1); // one turn on: SIDECHAIN, KEY on K1
+        tick();
+        CHECK(ui.plugin_panel.key_row && !ui.plugin_panel.screen && std::string(ui.plugin_panel.page_name) == "SIDECHAIN");
+        const auto cards = door_effect_cards(project, ui, master_chain, false);
+        CHECK(cards[0].kind == Binding::Kind::FxKey && cards[0].value == 0 && cards[1].kind != Binding::Kind::FxKey);
+        tap(SurfaceButton::WheelPush); // its full page is its own, not SIDECHAIN
+        wait([&] { return ui.fx_panel && ui.plugin_panel.screen; });
+        CHECK(!ui.plugin_panel.key_row && plugin_screen_place(project, ui).area == 0);
+        tap(SurfaceButton::TopRight); // B3: the chain
+        CHECK(!ui.fx_panel);
+        wait([&] { return ui.plugin_panel.screen; });
+        turn(1);
+        tick();
+        CHECK(ui.plugin_panel.key_row);
+        turn(-1); // back: its strip
+        wait([&] { return ui.plugin_panel.screen; });
+        CHECK(!ui.plugin_panel.key_row);
+        // Track 1 plays through the master; its key heard as well, twice as loud. KEY off again: as before.
+        CHECK(host->send({Command::Type::NoteOn, 0, 0, 69, 100}));
+        loudest(100);
+        const double alone = loudest(200);
+        CHECK(alone > 1000000);
+        c.set_effect_key(master_chain, 0, fx_key_track(0));
+        CHECK(slot.key == fx_key_track(0));
+        loudest(20);
+        const double keyed = loudest(200);
+        CHECK(keyed > alone * 1.5);
+        c.set_effect_key(master_chain, 0, 0);
+        loudest(20);
+        const double off = loudest(200);
+        CHECK(std::fabs(off - alone) < alone * 0.01);
+        CHECK(host->send({Command::Type::NoteOff, 0, 0, 69, 0}));
+        // Stop while stopped, its slot bypassed: let go though nothing runs it, so the first block it plays again is
+        // whole, cleared before it. Not bypassed: cleared by the block after the one that fades it.
+        CHECK(!host->playing() && resets() == 0);
+        c.toggle_bypass(master_chain, 0);
+        loudest(4);
+        c.stop();
+        loudest(4);
+        CHECK(resets() == 0); // not run
+        c.toggle_bypass(master_chain, 0);
+        set_control_of(gain, "Gain", 400); // it runs a block for it
+        tick();
+        CHECK(resets() == 1);
+        c.stop();
+        loudest(4);
+        set_control_of(gain, "Gain", 500);
+        tick();
+        CHECK(resets() == 2);
         shell->set_plugins(nullptr);
         return 0;
     }

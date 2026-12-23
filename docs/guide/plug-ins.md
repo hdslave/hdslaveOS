@@ -309,7 +309,29 @@ You can save the first preset directly from the chain.
 
 A kit pad's own chain and Knob FX take no plug-ins.
 
+A loop, an echo or a reverb in a plug-in effect rings on after the song stops.
+Press **STOP** again to end it.
+
 ![A plug-in effect's sheet](../images/screens/rackpluginsheet.png)
+
+### Sidechain
+
+A plug-in effect with a sidechain input can hear another track or a bus there, for
+example a dynamic EQ on track 3 that follows the kick on track 1.
+
+1. Open the plug-in effect's parameters.
+2. Turn the wheel past its last row to the page **SIDECHAIN**. A plug-in that draws its
+   own strip under the slots has it one turn on; turn back for the strip.
+3. Turn **K1**, **KEY**: **Off**, a track 1-16 or a bus A-D.
+
+The key is heard as by a keyed Compressor: a track as it leaves its chain and level, a bus
+after its chain. While **KEY** is **Off**, the sidechain input is silent.
+
+| Format | Sidechain input |
+| --- | --- |
+| CLAP | Its second audio input |
+| VST2 effect with four inputs, 32-bit ones too | Inputs 3 and 4 |
+| VST3, LV2 | None yet |
 
 ## MIDI FX plug-ins
 

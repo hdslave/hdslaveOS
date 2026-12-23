@@ -225,7 +225,11 @@ void row_step(Context& c, int way) {
     const auto& chain = c.project.chain(n);
     unsigned cursor = c.ui.fx_cursor[at];
     if (cursor < chain.count() && plugin_slot(chain.slots[cursor])) {
-        step_plugin_rows(c, unsigned(chain.slots[cursor].params[0]), way);
+        const unsigned entry = unsigned(chain.slots[cursor].params[0]);
+        const auto& panel = c.ui.plugin_panel;
+        if (panel.entry == entry && panel.side && plugin_screen_place(c.project, c.ui, c.prints.freeze).entry == int(entry))
+            way *= int(panel.rows); // its own strip shows no rows: the SIDECHAIN page is one turn on, the strip one back
+        step_plugin_rows(c, entry, way);
         return;
     }
     if (cursor >= chain.count()) return; // the plus: none

@@ -55,6 +55,9 @@ constexpr bool playsItself = true;
 constexpr bool playsItself = false;
 #endif
 
+// MELODEE_TEST_SIDECHAIN: Test Gain has a second stereo input, which it adds to what it gives.
+bool sidechained() { return std::getenv("MELODEE_TEST_SIDECHAIN") != nullptr; }
+
 struct Plugin {
     clap_plugin plugin {};
     const clap_host* host = nullptr;
@@ -71,6 +74,7 @@ struct Plugin {
     int repeatIn = -1;
     std::atomic<uint32_t> ringTail {0};
     bool secondBank = false;
+    std::atomic<int> resets {0};  // reset() calls (MELODEE_TEST_SIDECHAIN: in its state)
     int drawnBar = -1;            // its screen's bar as last drawn, pixels
     // The transport its last process call was given, and how many it has had (MELODEE_TEST_TRANSPORT: in its state).
     std::atomic<int> seenPlaying {-1};
@@ -148,6 +152,10 @@ bool save(const clap_plugin* p, const clap_ostream* out) {
     of(p).main();
     double v[3] {of(p).level, of(p).wave, of(p).gain};
     if (failSaves || std::getenv("MELODEE_TEST_FAIL_SAVES")) { out->write(out, v, sizeof(double)); return false; }
+    if (sidechained()) {
+        const double w[4] {v[0], v[1], v[2], double(of(p).resets.load())};
+        return out->write(out, w, sizeof(w)) == int64_t(sizeof(w));
+    }
     if (std::getenv("MELODEE_TEST_TRANSPORT")) {
         const auto& s = of(p);
         const double w[15] {v[0], v[1], v[2], double(s.seenPlaying.load()), s.seenBeats.load(), double(s.processCalls.load()),
@@ -167,12 +175,21 @@ bool load(const clap_plugin* p, const clap_istream* in) {
 }
 const clap_plugin_state state {save, load};
 
-uint32_t audioCount(const clap_plugin* p, bool input) { return input ? (of(p).instrument ? 0 : 1) : (of(p).instrument ? 2 : 1); }
+uint32_t audioCount(const clap_plugin* p, bool input) { return input ? (of(p).instrument ? 0 : sidechained() ? 2 : 1) : (of(p).instrument ? 2 : 1); }
 bool audioInfo(const clap_plugin* p, uint32_t i, bool input, clap_audio_port_info* info) {
     if (i == 1 && !input && of(p).instrument) { // the side-chain key: not main, stereo
         *info = {};
         info->id = 3;
         std::strcpy(info->name, "SC Key");
+        info->channel_count = 2;
+        info->port_type = CLAP_PORT_STEREO;
+        info->in_place_pair = CLAP_INVALID_ID;
+        return true;
+    }
+    if (i == 1 && input && !of(p).instrument && sidechained()) { // Test Gain's sidechain
+        *info = {};
+        info->id = 4;
+        std::strcpy(info->name, "Sidechain");
         info->channel_count = 2;
         info->port_type = CLAP_PORT_STEREO;
         info->in_place_pair = CLAP_INVALID_ID;
@@ -207,6 +224,7 @@ uint32_t tailGet(const clap_plugin* p) {
     if (fixture.threads && !fixture.threads->is_main_thread(fixture.host) && !fixture.threads->is_audio_thread(fixture.host)) ++wrongThread;
     if (fixture.dynamicRing) return fixture.ringTail.load();
     if (std::getenv("MELODEE_TEST_RING_TAIL")) return uint32_t(fixture.rate * 0.75);
+    if (std::getenv("FIXTURE_ENDLESS_TAIL")) return uint32_t(INT32_MAX);
     return std::max(uint32_t(tailSamples.load()), fixture.tailFrames.load());
 }
 const clap_plugin_tail tailExt {tailGet};
@@ -505,6 +523,8 @@ clap_process_status process(const clap_plugin* p, const clap_process* proc) {
             const uint32_t inCh = proc->audio_inputs[0].channel_count;
             out[0][f] = float(in[0][f] * s.gain);
             if (outCh > 1) out[1][f] = float((inCh > 1 ? in[1][f] : in[0][f]) * s.gain);
+            if (proc->audio_inputs_count > 1) // its sidechain, heard as it is
+                for (uint32_t c = 0; c < std::min(outCh, 2u); ++c) out[c][f] += proc->audio_inputs[1].data32[c][f];
         }
     }
     return CLAP_PROCESS_CONTINUE;
@@ -580,7 +600,8 @@ const void* extension(const clap_plugin* p, const char* id) {
     if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &audioPorts;
     if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &notePorts;
     if (!std::strcmp(id, CLAP_EXT_LATENCY)) return &latencyExt;
-    if (!std::strcmp(id, CLAP_EXT_TAIL)) return &tailExt;
+    // Test Sine cannot say its tail, but for the ring print tests.
+    if (!std::strcmp(id, CLAP_EXT_TAIL)) return !of(p).instrument || of(p).dynamicRing || std::getenv("MELODEE_TEST_RING_TAIL") ? &tailExt : nullptr;
     if (!std::strcmp(id, CLAP_EXT_PRESET_LOAD)) return &presetLoad;
     if (!std::strcmp(id, CLAP_EXT_REMOTE_CONTROLS) && of(p).instrument) return &remoteControls;
     return nullptr;
@@ -611,7 +632,7 @@ const clap_plugin* create(const clap_plugin_factory*, const clap_host* host, con
     p.deactivate = [](const clap_plugin* p) { of(p).main(); };
     p.start_processing = [](const clap_plugin* p) { of(p).audio(); return !of(p).notes || !keptOut(); };
     p.stop_processing = [](const clap_plugin* p) { of(p).audio(); };
-    p.reset = [](const clap_plugin* p) { of(p).phases.clear(); };
+    p.reset = [](const clap_plugin* p) { of(p).phases.clear(); ++of(p).resets; };
     p.process = process;
     p.get_extension = extension;
     // Then asks to be run, as a plug-in does when its main thread has something for its audio side.

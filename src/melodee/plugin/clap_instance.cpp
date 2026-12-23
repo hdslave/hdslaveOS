@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/plugin/clap_instance.h"
 #include "melodee/plugin/host_time.h"
+#include "melodee/plugin/idle_gate.h"
 #include "melodee/plugin/plugin_files.h"
 #include "melodee/plugin/preset_rows.h"
 
@@ -402,6 +403,9 @@ std::unique_ptr<ClapInstance> ClapInstance::load (const File& file, int32_t id, 
                 buses = input ? buses.withInput ("Input", channelSet (list[0].channels), true)
                               : buses.withOutput ("Output", channelSet (list[0].channels), true);
         }
+        // An effect's second input is its sidechain: a bus of its own, which the rack fills with what keys it.
+        if (! hasFeature (*chosen, CLAP_PLUGIN_FEATURE_INSTRUMENT) && inputs.size() > 1 && inputs[0].channels > 0 && inputs[1].channels > 0)
+            buses = buses.withInput ("Sidechain", channelSet (inputs[1].channels), true);
     }
     // Note ports: the first input one. Notes as CLAP notes when it prefers them (or takes nothing else).
     int notePort = -1;
@@ -743,6 +747,7 @@ void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
     if (! processing) processing = plugin->start_processing (plugin);
     if (! processing) { buffer.clear(); midi.clear(); return; }
     blockRan = true;
+    if (resetAsked.exchange (false, std::memory_order_acq_rel)) plugin->reset (plugin);
 
     // Events, in time order: the transport, parameter changes at 0, then the notes and MIDI.
     eventCount = 0;
@@ -937,8 +942,11 @@ void ClapInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
         inBuffers[i].channel_count = inputPorts[i].channels;
         for (uint32_t c = 0; c < inputPorts[i].channels; ++c, ++at)
         {
-            if (i == 0 && (int) c < buffer.getNumChannels() && (int) c < getTotalNumInputChannels())
-                std::memcpy (inputPointers[at], buffer.getReadPointer ((int) c), sizeof (float) * (size_t) frames);
+            // The main port's channels, then the sidechain's (port 1, when it is a bus: ClapInstance::load()), as JUCE
+            // lays the buses' channels out one after the other; a bus turned off leaves its port silent.
+            const int from = i == 0 ? (int) c : i == 1 && getBusCount (true) > 1 ? (int) (inputPorts[0].channels + c) : -1;
+            if (from >= 0 && from < buffer.getNumChannels() && from < getTotalNumInputChannels())
+                std::memcpy (inputPointers[at], buffer.getReadPointer (from), sizeof (float) * (size_t) frames);
             else if (c < 64) // silent, and flagged constant: zeroed once on prepareToPlay, not cleared every block
                 inBuffers[i].constant_mask |= uint64_t (1) << c;
             else
@@ -1003,9 +1011,9 @@ bool ClapInstance::takeTailChange (double& seconds)
 
 double ClapInstance::readTailSeconds() const
 {
-    if (tail == nullptr || ! active) return 0.0;
+    if (tail == nullptr || ! active) return IdleGate::unknown_tail_seconds; // no way to ask it
     const uint32_t samples = tail->get (plugin);
-    if (samples >= INT32_MAX) return 60.0; // "infinite"
+    if (samples >= INT32_MAX) return IdleGate::endless_tail; // "infinite"
     return samples > 1 ? (double) samples / rate : 0.0;
 }
 
