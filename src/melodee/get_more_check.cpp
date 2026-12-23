@@ -446,13 +446,15 @@ int get_more_check(const std::string& work_folder, const std::string& archives) 
     manager->stop();
     modules_folder((empty_card / "Melodee/Schwung/modules").string());
     rack->set_card(empty_card.string());
+    until([&](Context&) { return !view().looking; }, 10); // its thread is done with this device before there is another
 
     // ---- The Move: its own Schwung Manager installs; no Get more row, no Schwung folder for nothing.
     shell.set_modules(nullptr);
     on_card = false;
     use_tests_device();
-    with([](Context& c) { c.open_plugin_picker(UiState::PluginTarget::Instrument); return 0; });
-    check(until([&](Context&) { const auto v = view(); return !v.looking && v.home; }, 20), "the Move's picker");
+    // The picker opens on the folder it had, whose last list, the MPC's, stands until the new one is in: that one.
+    const uint32_t asked = with([](Context& c) { c.open_plugin_picker(UiState::PluginTarget::Instrument); return c.plugins->browse(""); });
+    check(until([&](Context&) { const auto v = view(); return v.listing >= asked && !v.looking && v.home; }, 20), "the Move's picker");
     const auto without = listed(); // one copy: begin() and end() of two calls are two lists
     check(std::none_of(without.begin(), without.end(), [](const std::string& n) { return n == "Schwung"; }),
           "no module: no Schwung folder (" + joined(without) + ")");
