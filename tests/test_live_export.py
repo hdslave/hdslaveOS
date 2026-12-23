@@ -172,6 +172,26 @@ class LiveExport(unittest.TestCase):
         self.assertEqual(value(a2, "ProgramChange"), "10")  # program 11, stored from 0
         self.assertEqual(notes(a2), [(0.0, 36), (1.0, 37)])
 
+    def test_multi_midi_track(self):
+        # hdslaveOS: on Multi each pad plays Middle C on a channel of its own, and a Live track plays one: a track for each
+        # channel played, its pad's notes on it. The program goes out on the first channel only, by a clip without its
+        # pad's notes too; a clip of another channel without any is left out.
+        with tempfile.TemporaryDirectory() as folder:
+            report, out = self.export(folder, "M:0=17,11")
+            root = live_set(out / "Beat.als")
+        self.assertIn("exported tracks=2 clips=4", report)
+        tracks = self.tracks(root)
+        self.assertEqual([name_of(t) for t in tracks], ["MIDI OUT CH 1", "MIDI OUT CH 2"])
+        clips = [[slot.find("ClipSlot/Value/MidiClip") for slot in slots(track)] for track in tracks]
+        self.assertEqual([[notes(clip) for clip in track] for track in clips], [[[], [(0.0, 60)]], [[(0.0, 60)], [(1.0, 60)]]])
+        self.assertEqual([[value(clip, "ProgramChange") for clip in track] for track in clips], [["10", "10"], ["-1", "-1"]])
+        with tempfile.TemporaryDirectory() as folder:  # no program: nothing for the first clip to do on channel 1
+            _, out = self.export(folder, "M:0=17,0")
+            root = live_set(out / "Beat.als")
+        first = [slot.find("ClipSlot/Value/MidiClip") for slot in slots(self.tracks(root)[0])]
+        self.assertIsNone(first[0])
+        self.assertEqual(notes(first[1]), [(0.0, 60)])
+
     def test_prints_beside_plugin_track(self):
         # A plug-in track: a MIDI track of its notes, no instrument, and an audio track of its prints beside it.
         with tempfile.TemporaryDirectory() as folder:

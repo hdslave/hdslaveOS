@@ -163,7 +163,7 @@ class PluginHostTests(unittest.TestCase):
         self.run_rack_fixture("panel-lag")
 
     def test_a_pot_turned_as_a_page_returns_turns_what_its_screen_names_now(self):
-        for mode in ("screen-mode", "screen-held"):
+        for mode in ("screen-mode", "screen-held", "screen-late"):
             with self.subTest(mode=mode):
                 self.run_rack_fixture(mode)
 

@@ -258,10 +258,11 @@ std::vector<PresetLine> presetFile(const char* path) {
 std::string besideLibrary(const char* folder) { return libraryPath.substr(0, libraryPath.rfind('/') + 1) + folder; }
 bool isFolder(const std::string& path) { struct stat st {}; return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode); }
 
-// MELODEE_TEST_PRESET_HOLD names a file: while it is there, a preset load waits (at most 20 s), having made <file>.in.
-// The host holds the plug-in's main lock meanwhile, so its screen cannot be asked its three (busy, as in a slow load).
-void presetHold() {
-    const char* hold = std::getenv("MELODEE_TEST_PRESET_HOLD");
+// `variable` names a file: while it is there, what asks here waits (at most 20 s), having made <file>.in.
+// MELODEE_TEST_PRESET_HOLD, a preset load: the host holds the plug-in's main lock meanwhile, so its screen cannot be
+// asked its three (busy, as in a slow load). MELODEE_TEST_CONTROLS_HOLD, its screen asked its three.
+void holdWhile(const char* variable) {
+    const char* hold = std::getenv(variable);
     if (!hold) return;
     struct stat st {};
     if (stat(hold, &st) != 0) return;
@@ -271,7 +272,7 @@ void presetHold() {
 bool fromLocation(const clap_plugin* p, uint32_t kind, const char* location, const char* key) {
     auto& s = of(p);
     s.main();
-    presetHold();
+    holdWhile("MELODEE_TEST_PRESET_HOLD");
     if (kind != CLAP_PRESET_DISCOVERY_LOCATION_FILE || location == nullptr) return false;
     auto lines = presetFile(location);
     size_t n = key != nullptr ? std::strtoul(key, nullptr, 10) : 0;
@@ -596,6 +597,7 @@ void screenControls(const void* p, uint32_t ids[3]) {
     ids[2] = MELODEE_SCREEN_NO_CONTROL;
     if (s.secondBank) ids[1] = 7;
     if (s.instrument && s.mode >= 0.5) std::swap(ids[0], ids[1]); // Mode up: Wave on K1, Level on K2
+    holdWhile("MELODEE_TEST_CONTROLS_HOLD");
 }
 const melodee_screen_t screen {screenDraw, screenInput, screenControls};
 

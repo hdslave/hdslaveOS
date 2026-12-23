@@ -1677,11 +1677,13 @@ bool PluginRack::set_screen_param(const PluginPanel& panel, unsigned k, int valu
 // The screen thread, under `lock`, its three just asked with no input pending: turns held for this page given to the
 // parameters it names on those pots now. An absolute turn takes its place; a relative one (Scaled, Pickup) moves the
 // parameter now named by as much as it would have moved the card it was turned on. Ones held for another page, or for
-// this one before it was left (`page`: another page came into view since), are let go.
+// this one before it was left (`page`: another page came into view since), are let go; but not one held for a page that
+// came into view while this one's screen was being asked (another track picked, its pot turned at once): its own asks next.
 void PluginRack::give_held_pots(PluginHandle& h, unsigned entry, uint64_t page, const std::array<int, 3>& controls) {
     const auto& params = h.instance->getParameters();
     for (unsigned k = 0; k < held_pots.size(); ++k) {
         auto pot = held_pots[k];
+        if (pot.entry >= 0 && pot.page > page) continue; // pages are numbered as they come into view
         held_pots[k] = {};
         if (pot.entry < 0 || pot.entry != int(entry) || pot.generation != h.generation || pot.page != page) continue;
         if (controls[k] < 0 || controls[k] >= params.size()) continue;

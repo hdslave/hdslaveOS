@@ -1128,7 +1128,7 @@ int main(int argc, char** argv) {
     // The fixture's three presets, as preset-keys has them, without its slow opening.
     if (mode == "stage-presets" || mode == "presets-track" || mode == "undo-state" || mode == "copy-presets" || mode == "copy-presets-late" || mode == "panel-lag"
         || mode == "turn-effect" || mode == "presets-frozen" || mode == "load-wake" || mode == "companion-frozen" || mode == "shared-frozen"
-        || mode == "screen-held") {
+        || mode == "screen-held" || mode == "screen-late") {
         const auto folder = fs::path(plugin).parent_path() / "TestPresets";
         fs::create_directories(folder);
         std::ofstream(folder / "Bank.tsp") << "Low\t0.25\nMid\t0.5\nHigh\t0.75\nLoud\t1.5\tgain\n"; // and one of Test Gain's
@@ -1137,6 +1137,8 @@ int main(int argc, char** argv) {
     if (mode == "screen-mode") setenv("MELODEE_TEST_SCREEN_MODE", "1", 1); // its screen's K1 and K2 follow its Mode
     const auto preset_hold = fs::path(card).parent_path() / "preset-hold";
     if (mode == "screen-held") setenv("MELODEE_TEST_PRESET_HOLD", preset_hold.c_str(), 1); // a preset load waits while that file is there
+    const auto controls_hold = fs::path(card).parent_path() / "controls-hold";
+    if (mode == "screen-late") setenv("MELODEE_TEST_CONTROLS_HOLD", controls_hold.c_str(), 1); // a screen asked its three waits while that file is there
     const bool steady = mode == "transport-steady", deaf = mode == "transport-off";
     if (mode == "relative-stage") { // a stage named relative to where it runs (its card's folder)
         fs::current_path(fs::path(card).parent_path());
@@ -1276,7 +1278,7 @@ int main(int argc, char** argv) {
         for (unsigned k = 1; k < max_plugins; ++k) std::snprintf(project.plugins[k].path, sizeof(project.plugins[k].path), "/nowhere/X%u.clap", k);
     const bool late = mode == "copy-presets-late"; // copy-presets with every other entry in use: effects that will not open
     if (mode == "presets-track" || mode == "copy-presets" || late || mode == "panel-lag" || mode == "screen-mode"
-        || mode == "screen-held") { // two tracks of the same synth, each its own instance, and a kit
+        || mode == "screen-held" || mode == "screen-late") { // two tracks of the same synth, each its own instance, and a kit
         project.plugins[1] = ref;
         load_sound(project.tracks[1], EngineKind::Plugin, 0);
         project.tracks[1].plugin = 1;
@@ -2015,6 +2017,42 @@ int main(int argc, char** argv) {
         wait([&] { return ui.plugin_panel.entry == 1 && ui.plugin_panel.screen; }); // back, its three asked again
         for (int k = 0; k < 40; ++k) tick();
         CHECK(values(1) == loaded);
+        shell->set_plugins(nullptr);
+        return 0;
+    }
+    // The screen thread still at track 1's screen, asking its three, when track 2 is picked and K1 turned at once: that
+    // turn is held for track 2's page, and what the thread was at then ends without letting it go.
+    if (mode == "screen-late") {
+        wait([&] { return ready(1); });
+        const auto panel = stage_find(EngineKind::Plugin, StageKind::PluginScreen);
+        CHECK(panel.found);
+        for (unsigned t : {0u, 1u}) { ui.stage_group[t] = uint8_t(panel.at.group); ui.stage_sub[t] = uint8_t(panel.at.sub); }
+        c.open(PageId::Stage);
+        for (unsigned t : {1u, 0u}) { // both drawn, so each one's panel names its three
+            c.select_track(t);
+            wait([&] { return ui.plugin_panel.entry == project.tracks[t].plugin && ui.plugin_panel.screen; });
+        }
+        wait([&] { return rack->screen_settled(); });
+        ui.settings.knob_takeover = Takeover::Instant;
+        const auto first = values(entry);
+        std::ofstream(controls_hold) << "hold";
+        ScreenInput wheel;
+        wheel.key = ScreenKey::Wheel; wheel.value = 0; // no turn at all, but its screen is drawn and asked again
+        CHECK(rack->screen_input(entry, wheel));
+        const auto started = std::chrono::steady_clock::now();
+        while (!fs::exists(fs::path(controls_hold.string() + ".in")) && std::chrono::steady_clock::now() - started < patience)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        CHECK(fs::exists(fs::path(controls_hold.string() + ".in")));
+        SurfaceEvent turn_k1;
+        turn_k1.input.kind = SurfaceInput::Kind::Control;
+        turn_k1.input.index = uint8_t(SurfaceControl::K1);
+        turn_k1.input.value = 127;
+        c.select_track(1);
+        shell->surface(turn_k1, ++now);
+        CHECK(ui.plugin_panel.entry == 1 && ui.plugin_panel.screen);
+        fs::remove(controls_hold);
+        wait([&] { return values(1)[0] > 0.99; });
+        CHECK(values(entry) == first);
         shell->set_plugins(nullptr);
         return 0;
     }

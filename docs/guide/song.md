@@ -329,7 +329,10 @@ to a computer and open the `.als` in Ableton Live 12.1 or later.
 - A plug-in track becomes a MIDI track of its notes with no instrument,
   plus an audio track of its prints beside it. The export prints each
   clip with notes first, as for MPC 3: save the project first.
-- A MIDI track becomes a MIDI track. Each clip sends its program.
+- A MIDI track becomes a MIDI track. Each clip sends its program. Pick
+  its output port and channel in Live. A Live track plays one channel, so a
+  track on **Multi** becomes one MIDI track for each channel its pads play,
+  **CH 1** to **CH 16** after its name.
 - An audio track's takes become audio clips.
 - Each track keeps its level, pan, mute, solo and sends. Buses that tracks
   send to become return tracks.
