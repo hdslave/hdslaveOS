@@ -2854,6 +2854,7 @@ const Preview previews[] {
          stems_scene(s);
          s.ui.page = PageId::Stage;
          s.ui.name.start(NameTarget::SampleAs, "DUSTY BREAK", 27, false);
+         s.ui.name.track = s.ui.track; s.ui.name.pad_at = uint8_t(s.project.tracks[s.ui.track].last_pad % sampler_pads); // the pad it opened for
      }},
     {"stemstwo", [](Shell&, Snapshot& s) { stems_scene(s); s.ui.settings.stems_make = uint8_t(StemsMake::VocalsRest); }}, // K1 MAKE (issue 144)
     {"stemsone", [](Shell&, Snapshot& s) { stems_scene(s); s.ui.settings.stems_make = uint8_t(StemsMake::Instrumental); }},
@@ -4419,12 +4420,12 @@ int preview(const std::string& folder, const std::vector<std::string>& names) {
         // (Context::open_name and the job that asks): for the track in view, with Save Bank's bank and Save Sample's
         // pad of that track. Aimed elsewhere, it would draw another track's header and colour than the page under it.
         const auto sound = [](NameTarget t) {
-            return t == NameTarget::Sound || t == NameTarget::Sample || t == NameTarget::Bank || t == NameTarget::PluginPreset;
+            return t == NameTarget::Sound || t == NameTarget::Sample || t == NameTarget::SampleAs || t == NameTarget::Bank || t == NameTarget::PluginPreset;
         };
         if (const auto& n = snapshot->ui.name; n.open() && sound(n.target)) {
             const bool aimed = n.track == snapshot->ui.track % track_count
                             && (n.target != NameTarget::Bank || n.bank == track.bank % sampler_banks)
-                            && (n.target != NameTarget::Sample || n.pad_at == track.last_pad % sampler_pads);
+                            && ((n.target != NameTarget::Sample && n.target != NameTarget::SampleAs) || n.pad_at == track.last_pad % sampler_pads);
             if (!aimed) {
                 std::printf("MELODEE_NAME %s: the Name sheet is not for track %u in view\n", preview.name, snapshot->ui.track % track_count + 1);
                 ++name_breaks;
