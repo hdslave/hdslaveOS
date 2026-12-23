@@ -5085,6 +5085,7 @@ int frames(unsigned count, unsigned page, unsigned track, bool play, unsigned pa
     Shell shell(*host);
     board_project(shell);
     host->load(shell.project(), shell.patterns());
+    shell.preview_done(); // as the live app, which never borrows them: without this every snapshot is a whole one
     shell.ui().track = uint8_t(track % track_count);
     shell.ui().page = PageId(page % unsigned(PageId::Count));
     SurfaceLights lights;

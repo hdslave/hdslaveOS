@@ -159,6 +159,8 @@ public:
     // From then on this shell takes whole snapshots. The live app loads its engine without borrowing either.
     Project& project() { preview_editable_.store(true, std::memory_order_relaxed); return *project_; }
     PatternBank& patterns() { preview_editable_.store(true, std::memory_order_relaxed); return *patterns_; }
+    // A preview writer that has set its project up and keeps neither reference: light snapshots from here on.
+    void preview_done() { preview_editable_.store(false, std::memory_order_relaxed); }
     // The screen's snapshot: snapshot_light off forces every snapshot whole. snapshot_verify (monkey, tests)
     // checks every light snapshot against a whole one, counting any drift in snapshot_stale() and repairing it.
     static inline bool snapshot_light = true, snapshot_verify = false;

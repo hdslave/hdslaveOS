@@ -212,6 +212,8 @@ What was left at the top was the loop of a voice that holds its sustain (`held_r
 
 **Proof that nothing changes.** The two loops were run side by side on 400,000 random runs (25.8 million frames; random places, speeds, levels, pans and lengths): every sample and every end place the same to the bit. The self-test's hash and the bench's four are unchanged. The core's tests compare the loop with the frame-by-frame one, and fail when the new loop is made wrong on purpose, by a doubled pan, by an unfused product or by adding the four steps in one go.
 
+**The screen, looked at again.** After the merge a light snapshot still adds about 0.8 million cycles to a frame (6,000 last-level misses), as the third pass left it. The tool that measures it, `--melodee-frames`, had stopped taking light ones on 24 November, when a shell whose project is borrowed for a preview began to take every snapshot whole: from then on it compared whole frames with whole frames. The app never borrows its project and was not affected, and the monkey test checks that its own frames are light. The tool now hands the project back, and `tests/test_frames.py` fails if most of its frames are not light or draw anything else than whole ones do.
+
 **Left as they are.** Voices whose values glide take the full loop. In the bench they are 7 % of the frames; going round what does not move would save about 1 % of a core there. The effects' cost is spread over many kinds, none large.
 
 ## Tests
