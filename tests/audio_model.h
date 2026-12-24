@@ -109,7 +109,7 @@ template <typename House> struct AudioModel {
         return sum / double(h->audio.size());
     }
     void until(const char* what, const std::function<bool()>& ready) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(300); // a disk that others write to too
         while (!ready()) {
             if (std::chrono::steady_clock::now() > end) wrong(std::string("not within the time: ") + what + ", notice '" + h->notice() + "'");
             pass();
@@ -357,8 +357,10 @@ template <typename House> struct AudioModel {
         settle(12);
         std::string last;
         bool well = false;
+        bool lacks = unread; // a take of the project is missing: that is said with each save, of the clips as they were then
         const std::string message = page();
         for (const auto& s : out) {
+            lacks = lacks || std::any_of(s.at.begin(), s.at.end(), [&](unsigned r) { return absent.count(r) > 0; });
             const melodee::SaveEnd* end = nullptr;
             for (const auto& e : h->c().saves_ended) if (e.number == s.number) end = &e;
             if (!end) wrong("a save that never ended");
@@ -384,7 +386,7 @@ template <typename House> struct AudioModel {
         if (!well && changed && !h->c().dirty) wrong("a save that did not end well, and the project counts as saved");
         if (well && last != open) wrong("saved as " + last + ", open is " + open);
         home = open;
-        const bool lacks = unread || std::any_of(now.begin(), now.end(), [&](unsigned r) { return absent.count(r) > 0; }); // that is said with each save
+        lacks = lacks || std::any_of(now.begin(), now.end(), [&](unsigned r) { return absent.count(r) > 0; }); // or are by now
         if (well && stale.empty() && ((message.find("take") != std::string::npos && !(lacks && message.find("missing") != std::string::npos)) || message.find("not save") != std::string::npos)) stale = "the Project page still says '" + message + "' after " + story.back();
     }
     std::string any(bool there) { // a project's name: one on the card, or any
