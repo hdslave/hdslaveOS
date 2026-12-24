@@ -303,7 +303,7 @@ void Context::card_access() {
     if (!card || card_away(ui.card)) return;
     ui.sheet_open = false; ui.move_open = false;
     if (card_hold != CardHold::None) { open(PageId::CardAccess); return; } // asked already
-    if (audio_take_track >= 0 || (audio_tracks && audio_tracks->writing()) || (printer && printer->busy()) || latest_save_out()) {
+    if (audio_take_track >= 0 || (audio_tracks && audio_tracks->writing()) || (printer && printer->busy()) || latest_save_out() || kit_save_out()) {
         notice(ui::Icon::Ban, "Still writing"); // a take, a print or the project on its way to the card
         return;
     }

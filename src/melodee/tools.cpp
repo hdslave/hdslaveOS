@@ -6988,6 +6988,96 @@ unsigned project_file_jobs() {
             check(b.message() == "A project has that name", "renamed to a name another has, " + how + ": said");
         }
     }
+    { // What was refused is said until it is over: the next such job, the Project page left, or the card back.
+        Bench b(platform, root);
+        const auto refused = [&] { b.rename(b.at("Mine"), "Other"); b.settle(); return b.message() == "A project has that name"; };
+        check(refused(), "a refused rename: said");
+        b.rename(b.at("Mine"), "New");
+        b.settle();
+        check(b.path() == b.at("New") && b.message().empty(), "a rename done after a refused one: nothing more said");
+        b.rename(b.at("New"), "Mine");
+        b.settle();
+        check(refused(), "a refused rename again: said");
+        b.with([&](Context& c) { c.ui.page = PageId::Project; c.open(PageId::Stage); });
+        check(b.message().empty(), "the Project page left: nothing more said");
+        check(refused(), "a refused rename once more: said");
+        b.with([&](Context& c) { c.ui.page = PageId::Project; c.new_project(); });
+        b.settle();
+        check(b.path().empty() && b.message().empty(), "the Project page left for a new project: nothing more said");
+        ::setenv("MELODEE_PROJECTS", "", 1); // the card out: a save refused
+        b.store->rescan();
+        b.with([](Context& c) { c.save_project(); });
+        b.settle();
+        const bool said = b.message() == "No card for projects";
+        b.with([](Context& c) { c.new_project(); });
+        check(said && b.message().empty(), "another project after a refused save: nothing more said of the last one");
+        ::setenv("MELODEE_PROJECTS", root.c_str(), 1);
+        b.store->rescan();
+        b.settle();
+        for (bool save : {false, true}) {
+            ::setenv("MELODEE_PROJECTS", "", 1); // the card out
+            b.store->rescan();
+            b.with([&](Context& c) { if (save) c.save_project(); else c.store->list(""); });
+            b.settle();
+            check(b.message() == "No card for projects", std::string(save ? "a save" : "the list") + " without a card: said");
+            ::setenv("MELODEE_PROJECTS", root.c_str(), 1);
+            b.store->rescan();
+            b.settle();
+            check(b.message().empty(), std::string(save ? "a save" : "the list") + " without a card, then the card back: nothing more said");
+        }
+    }
+    { // SAVE KIT says so once the kit is on the card, and not when the card refused it.
+        Bench b(platform, root);
+        b.with([](Context& c) { c.dirty = false; }); // the bench's own edits: no kit saved or refused below marks the project
+        const auto kit = [&](const char* name = "AIR") { b.with([&](Context& c) { c.ui.track = 5; c.save_kit(); c.ui.name.set(name); c.ui.notice[0] = 0; c.finish_name(); }); };
+        const auto words = [&] { return b.with([](Context& c) { return std::string(c.ui.notice); }); };
+        std::ofstream(root / "Kits") << "no folder";
+        kit();
+        check(words().empty(), "SAVE KIT on its way: not said to be saved");
+        b.settle();
+        check(words() == "Could not save", "SAVE KIT refused: said, " + words());
+        fs::remove(root / "Kits", error);
+        kit();
+        b.settle();
+        check(words() == "AIR saved" && fs::exists(b.at("Kits/AIR"), error), "SAVE KIT done: said, " + words());
+        check(b.message().empty(), "SAVE KIT done after a refused one: nothing more said on the Project page");
+        const auto press = [&](SurfaceButton key) {
+            for (bool down : {true, false}) {
+                SurfaceEvent e;
+                e.input.kind = SurfaceInput::Kind::Button;
+                e.input.index = uint8_t(key);
+                e.input.pressed = down;
+                b.shell->surface(e, b.now += 20);
+                b.tick();
+            }
+        };
+        fs::remove_all(root / "Kits", error);
+        std::ofstream(root / "Kits") << "no folder";
+        kit();
+        b.shell->power_pressed(); // the Exit sheet, Autosave off: nothing else to wait for
+        b.tick();
+        press(SurfaceButton::TopRight); // MPC APP
+        b.settle();
+        const auto stays = [&] { return !b.shell->leaving() && b.with([](Context& c) { return !c.ui.exit_open && !c.dirty; }) && words() == "Could not save"; };
+        check(stays(), "MPC APP with SAVE KIT refused: stays, the sheet closed over the words, " + words()); // the sheet covers a notice
+        fs::remove(root / "Kits", error);
+        kit("AIR");
+        kit("BIRD");
+        fs::create_directories(b.at("Kits/AIR") + "/no file", error); // the first of the two refused
+        b.shell->power_pressed();
+        b.tick();
+        press(SurfaceButton::TopMiddle); // POWER OFF
+        b.settle();
+        check(stays() && fs::is_regular_file(b.at("Kits/BIRD"), error), "POWER OFF with the first of two SAVE KITs refused: stays and says it, " + words());
+        fs::remove_all(b.at("Kits/AIR"), error);
+        kit();
+        b.shell->power_pressed();
+        b.tick();
+        press(SurfaceButton::TopRight);
+        check(!b.shell->leaving(), "MPC APP with SAVE KIT on its way: waits for it");
+        b.settle();
+        check(b.shell->leaving() && fs::exists(b.at("Kits/AIR"), error), "MPC APP once the kit is on the card: leaves");
+    }
     { // The card cannot rename it (its file is gone).
         Bench b(platform, root);
         fs::remove(b.at("Mine"), error);

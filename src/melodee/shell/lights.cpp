@@ -372,7 +372,9 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         for (const auto& m : store_->take_moves()) context_.project_moved(m.from, m.to); // after a load: it may name the old path
         // Task 8F: the saves that ended. One the card refused leaves the project changed (Context::save_ends()): the
         // background save tries again later, as after a save that found no card; a way out waiting on it asks.
-        if (const unsigned refused = context_.save_ends()) {
+        const unsigned refused = context_.save_ends();
+        leave_kit_refused = leave_after_save >= 0 && (leave_kit_refused || (refused & Context::KitRefused));
+        if (refused & ~unsigned(Context::KitRefused)) {
             autosave_failed_ = true;
             autosave_try_ = now;
             if (refused & Context::TempRefused) temp_for_ = last_input_ - 1; // the temp project again, the same input
@@ -386,12 +388,18 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         if (!start_seen) start_seen = now ? now : 1;
         if (ui_.starting && (!store_->start_waits() || now - start_seen >= start_most_ms)) ui_.starting = false;
         const auto exit_save = leave_after_save >= 0 ? context_.save_state(uint32_t(leave_after_save)) : Context::SaveState::Out;
+        if (leave_after_save >= 0 && exit_save == Context::SaveState::Written && leave_kit_refused && !context_.kit_save_out()) { // hdslaveOS: as STAY, whose page shows the words
+            ui_.exit_open = ui_.exit_off = ui_.exit_saved = ui_.exit_asked = ui_.exit_unsaved = false;
+            leave_after_save = -1;
+            off_after_save = false;
+            context_.say_refused(context_.kit_refused, false); // again: a later kit's "saved" may stand there
+        }
         if (leave_after_save >= 0 && exit_save == Context::SaveState::Refused) { // said why: Melodee stays, the sheet open
             leave_after_save = -1;
             off_after_save = ui_.exit_off = false;
             ui_.exit_unsaved = true; // POWER OFF or MPC APP again leaves without it
         }
-        if (leave_after_save >= 0 && exit_save == Context::SaveState::Written && !(library_ && library_->loops_busy())) { // loop files too
+        if (leave_after_save >= 0 && exit_save == Context::SaveState::Written && !(library_ && library_->loops_busy()) && !context_.kit_save_out()) { // loop files too, and a kit
             if (!off_after_save) leave.store(true);
             else if (!ui_.exit_saved) { ui_.exit_saved = true; off_saved_at = now; } // the sheet says it is saved, then off
         }

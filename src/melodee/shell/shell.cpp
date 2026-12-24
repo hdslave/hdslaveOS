@@ -656,7 +656,7 @@ void Shell::press(Button b, bool pressed) {
                     }
                 }
                 else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) leave_after_save = int(context_.autosave_temp()); // the stock app's temp project, as it leaves it
-                else if (const uint32_t out = context_.latest_save_out()) leave_after_save = int(out);
+                else if (const uint32_t out = context_.latest_save_out(); out || context_.kit_save_out()) leave_after_save = int(out);
             }
             if (leave_after_save < 0) {
                 if (off_after_save) { ui.exit_saved = true; off_saved_at = context_.now; } // nothing to save: the second, then off

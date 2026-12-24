@@ -217,6 +217,13 @@ unsigned Context::save_ends() {
     for (const auto& end : store->take_save_ends()) {
         saves_ended.push_back(end);
         if (saves_ended.size() > 32) saves_ended.erase(saves_ended.begin());
+        if (auto kit = std::find_if(kits_out.begin(), kits_out.end(), [&](const auto& k) { return k.first == end.number; }); kit != kits_out.end()) {
+            if (end.refused != SaveRefusal::None) { say_refused(kit_refused = end.refused, false); out |= KitRefused; }
+            else if (!end.all_left.empty()) notice(ui::Icon::Warn, end.all_left); // "1 sample not copied"
+            else notice(ui::Icon::Save, kit->second + " saved"); // hdslaveOS: once it is on the card
+            kits_out.erase(kit);
+            continue;
+        }
         auto it = std::find_if(saves_out.begin(), saves_out.end(), [&](const SaveOut& s) { return s.number == end.number; });
         if (it == saves_out.end()) continue;
         const SaveOut s = std::move(*it);
@@ -436,6 +443,7 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     const bool overview_waits = overview_load > load_ended && ui.page == PageId::Overview;
     const auto overview_page = ui.overview_page;
     const auto overview_pick = ui.overview_pick;
+    if (store) store->project_left(); // hdslaveOS: what was said of the project that was open
     ui = UiState {};
     if (overview_waits) { ui.page = PageId::Overview; ui.overview_page = overview_page; ui.overview_pick = overview_pick; }
     ui.pots = keep;
@@ -644,6 +652,7 @@ void Context::open(PageId page) {
         if (track().engine == EngineKind::Sampler) stage_go(ui, 0, 0);
         page = PageId::Stage;
     }
+    if (page != ui.page && ui.page == PageId::Project && store) store->message_read(); // hdslaveOS
     if (page != ui.page) punch_release(); // a pad held over a page change would never let go
     if (page != ui.page && ui.page == PageId::Chop) for (unsigned n = 0; n < 16; ++n) slice_release(n); // and a slice hit held (issue 24)
     if (page == PageId::Chop && ui.page != PageId::Chop) // a visit to Chop: what B1 CANCEL puts back (D14-A)
@@ -2062,8 +2071,7 @@ void Context::finish_name() {
         auto none = std::make_unique<PatternBank>();
         const std::string path = store->kit_path(text);
         if (path.empty()) { notice(ui::Icon::Card, "No card"); break; }
-        store->save_copy(path, melodee::save_project(*kit, *none));
-        notice(ui::Icon::Save, notice_name(text) + " saved");
+        kits_out.push_back({store->save_copy(path, melodee::save_project(*kit, *none)), notice_name(text)}); // said by save_ends()
         break;
     }
     case NameTarget::Mixdown:

@@ -125,7 +125,7 @@ public:
     uint32_t save(const std::string& path, std::vector<uint8_t> bytes, std::vector<BroughtFile> files = {},
                   std::filesystem::file_time_type when = std::filesystem::file_time_type::max());
     // A file of project bytes that is not the open project (Save Kit): written as save() writes, not the one to resume.
-    void save_copy(const std::string& path, std::vector<uint8_t> bytes);
+    uint32_t save_copy(const std::string& path, std::vector<uint8_t> bytes); // hdslaveOS: its number, as save()'s
     // Issue 90: a save that copies the samples in `collect` into the project's own folder (shell/project_samples.h)
     // first, `bytes` naming the copies. A copy that cannot be made: `linked` (the project naming the files where they
     // are) is written instead. `chops`: slices to write into a copy once made (Chop's, written this save). `replace`:
@@ -254,6 +254,8 @@ public:
     };
     void view(View& out) const;
     void say(const std::string& message) { publish_message(message, true); } // hdslaveOS: View::message until a save ends well
+    void message_read() { message_over(false); } // hdslaveOS: the Project page, which shows it, is left
+    void project_left(); // hdslaveOS: for another one: what was said of it is over
     unsigned generation() const { return changes.load(std::memory_order_acquire); }
     unsigned saves() const { return saved.load(std::memory_order_acquire); }
 
@@ -317,10 +319,12 @@ private:
     void run(Request& request);
     void scan();
     void find_all(bool internal); // FIND's list
-    // hdslaveOS: `of_save`: about a save, over as one ends with nothing to say (save_ended_well()). A refused rename's stays.
-    void publish_message(const std::string& message, bool of_save = false);
-    void save_ended_well();
-    bool said_of_save = false; // under `lock`: View::message is
+    // hdslaveOS: `of_save`: about a save, over as one ends with nothing to say. A refused rename's stays then: it is over as
+    // the next such job begins, the card is back or the Project page is left (message_read()).
+    // `of_next`: about the project a load is opening: it stays as that one comes in (project_left()).
+    void publish_message(const std::string& message, bool of_save = false, bool of_next = false);
+    void message_over(bool of_save);
+    bool said_of_save = false, said_of_next = false; // under `lock`: View::message is
     // Service thread: the MPC project open as itself (stock_projects): its text, where each part came from, and the
     // project as last read or saved, which the next SAVE compares with.
     struct StockOpen;

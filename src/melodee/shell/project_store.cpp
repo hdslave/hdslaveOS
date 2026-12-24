@@ -536,7 +536,7 @@ SaveRefusal ProjectStore::refusal_of(const std::string& path, size_t bytes) cons
 SaveRefusal ProjectStore::refuse_save(const Request& r, size_t bytes) {
     const SaveRefusal why = refusal_of(r.path.empty() ? temp_file : r.path, bytes);
     publish_message(why == SaveRefusal::Full ? "Could not save: card full" : why == SaveRefusal::NoCard ? "Could not save: no card"
-                    : why == SaveRefusal::ReadOnly ? "Could not save: card read only" : "Could not save", true);
+                    : why == SaveRefusal::ReadOnly ? "Could not save: card read only" : "Could not save", r.kind == Request::Kind::Save); // SAVE KIT's is over as any other job's
     return why;
 }
 
@@ -618,8 +618,11 @@ uint32_t ProjectStore::save(const std::string& path, std::vector<uint8_t> bytes,
     push(r);
     return number;
 }
-void ProjectStore::save_copy(const std::string& path, std::vector<uint8_t> bytes) {
-    push(new Request {Request::Kind::SaveCopy, path, std::move(bytes)});
+uint32_t ProjectStore::save_copy(const std::string& path, std::vector<uint8_t> bytes) {
+    auto* r = new Request {Request::Kind::SaveCopy, path, std::move(bytes)};
+    const uint32_t number = r->number = ++save_number;
+    push(r);
+    return number;
 }
 uint32_t ProjectStore::save_collected(const std::string& path, std::vector<uint8_t> bytes, std::vector<uint8_t> linked, std::vector<CollectedSample> collect,
                                       std::vector<std::pair<std::string, SampleChop>> chops, std::vector<BroughtFile> files, bool replace, std::filesystem::file_time_type when) {
@@ -883,19 +886,29 @@ std::string ProjectStore::free_path(const std::string& base) const {
 
 void ProjectStore::new_stock() { push(new Request {Request::Kind::NewStock, {}, {}}); }
 
-void ProjectStore::publish_message(const std::string& message, bool of_save) {
+void ProjectStore::publish_message(const std::string& message, bool of_save, bool of_next) {
     std::lock_guard<std::mutex> guard(lock);
     known.message = message;
     said_of_save = of_save;
+    said_of_next = of_next;
     changes.fetch_add(1, std::memory_order_release);
 }
 
-void ProjectStore::save_ended_well() {
+void ProjectStore::message_over(bool of_save) {
     std::lock_guard<std::mutex> guard(lock);
-    if (!said_of_save) return;
+    if (known.message.empty() || said_of_save != of_save) return;
     known.message.clear();
     said_of_save = false;
     changes.fetch_add(1, std::memory_order_release);
+}
+
+void ProjectStore::project_left() {
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (said_of_next) { said_of_next = false; return; } // the one coming in now is that project
+    }
+    message_over(false);
+    message_over(true);
 }
 
 namespace {
@@ -961,6 +974,7 @@ void ProjectStore::service(const Platform& platform) {
             // Nothing is created on the card until something is saved there.
             // What to open at start lives next to the projects: the one set to, else the last one open.
             auto file = read_settings_file(root);
+            if (!root.empty()) { message_over(false); message_over(true); } // hdslaveOS: "No card for projects", and all said of the card before
             start = on_card_now(file.start, card_of(root)); // a settings file copied from another card: this card's
             last = on_card_now(file.last, card_of(root));
             settings = std::move(file.settings);
@@ -1579,6 +1593,11 @@ void ProjectStore::open_stock(LoadedProject* l, bool ask) {
 
 void ProjectStore::run(Request& r) {
     std::error_code error;
+    switch (r.kind) { // hdslaveOS: what the last of these was refused for is over as the next begins
+    case Request::Kind::Rename: case Request::Kind::Move: case Request::Kind::Duplicate: case Request::Kind::Remove:
+    case Request::Kind::NewFolder: case Request::Kind::SaveSound: case Request::Kind::SaveCopy: message_over(false); break;
+    default: break;
+    }
     switch (r.kind) {
     case Request::Kind::List:
         folder = r.path;
@@ -1593,6 +1612,7 @@ void ProjectStore::run(Request& r) {
             scanned.erase(r.path);
             remember(r.path);
             saved.fetch_add(1, std::memory_order_release);
+            message_over(true);
             if (r.number) end_save(r.number, SaveRefusal::None);
             break;
         }
@@ -1646,10 +1666,13 @@ void ProjectStore::run(Request& r) {
             return out.empty() ? out : out + " not copied";
         };
         const auto all_left = say({{left.samples, " sample"}, {left.takes, " take"}, {left.prints, " print"}});
-        if (!all_left.empty()) publish_message(all_left, true);
-        else if (r.kind == Request::Kind::Save) save_ended_well(); // what the last one said is over
+        if (!all_left.empty()) publish_message(all_left, r.kind == Request::Kind::Save);
+        else if (r.kind == Request::Kind::Save) message_over(true); // what the last one said is over
         scanned.erase(r.path); // read again whatever its time says: a card's clock steps two seconds at a time
-        if (r.kind == Request::Kind::SaveCopy) break; // not the open project: nothing to resume, no save counted
+        if (r.kind == Request::Kind::SaveCopy) { // not the open project: nothing to resume, no save counted
+            end_save(r.number, SaveRefusal::None, {}, all_left); // hdslaveOS: SAVE KIT says so only now
+            break;
+        }
         // Save As (freeze plan F2d). hdslaveOS: what did not come along is said, and tried again by its next save.
         if (brought_to != r.path) { brought_to = r.path; brought.clear(); }
         for (const auto& f : came) brought.insert(f.name);
@@ -1879,7 +1902,7 @@ bool ProjectStore::write_temp(xpj::Document& document, const std::string& copy_a
         for (const auto& item : FolderEntries(copy_all_from, walk))
             if (item.is_regular_file(error)) whole = copy_sample(item.path(), fs::path(temp_data) / item.path().filename()) && whole;
         error.clear();
-        if (!whole || (walk && !nothing_at(copy_all_from))) publish_message("Could not copy the samples"); // hdslaveOS: it stands for the project, short of some
+        if (!whole || (walk && !nothing_at(copy_all_from))) publish_message("Could not copy the samples", false, true); // hdslaveOS: it stands for the project, short of some
     }
     for (const auto& c : copy) { // as the stock app copies a sample loaded onto a pad: under its name there, 0644
         const fs::path target = fs::path(temp_data) / c.name;

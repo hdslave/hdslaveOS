@@ -1031,15 +1031,18 @@ public:
         bool changed = false; // the project holds changes this file lacks: a save since asked for with changes
     };
     std::vector<SaveOut> saves_out;
+    std::vector<std::pair<uint32_t, std::string>> kits_out; // hdslaveOS: SAVE KIT's on their way: the save's number, the name to say
     SaveAnchor save_anchor;
     uint32_t last_save = 0, last_temp = 0; // the open project's latest save to its file, to the temp project
     bool save_refused = false;             // and the latest of those to its file was refused (not saved since)
     std::vector<SaveEnd> saves_ended;      // the last few ended, any project's: save_state()
-    enum SavesEnded : unsigned { FileRefused = 1, TempRefused = 2 };
+    enum SavesEnded : unsigned { FileRefused = 1, TempRefused = 2, KitRefused = 4 }; // hdslaveOS: SAVE KIT's, the project as it was
     unsigned save_ends();
     enum class SaveState : uint8_t { Out, Written, Refused };
     SaveState save_state(uint32_t number) const; // 0, or one ended long ago: Written
     bool file_save_out() const;            // a save of the open project to its file on its way
+    SaveRefusal kit_refused = SaveRefusal::None; // hdslaveOS: why the last one refused was
+    bool kit_save_out() const { return !kits_out.empty(); } // hdslaveOS: SAVE KIT's on its way: leaving waits for it too
     uint32_t latest_save_out() const;      // the latest save of the open project on its way (its file or the temp project), 0 none
     void say_refused(SaveRefusal why, bool unsaved); // the notice: "Unsaved · card full"; nothing unsaved: "Failed · card full"
     void file_gone();                      // the open project's file deleted: it has none now

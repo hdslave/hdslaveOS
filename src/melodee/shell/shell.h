@@ -318,6 +318,7 @@ private:
     unsigned store_seen = ~0u, settings_seen = ~0u, sounds_seen = ~0u;
     bool settings_loaded = false;
     bool open_seq_ = false; // the project just loaded was saved in SEQ (issue 201)
+    bool leave_kit_refused = false; // hdslaveOS: a kit on its way as leaving began was refused: Melodee stays, and says it
     int leave_after_save = -1; // the save (its number, Context::save_state(); 0 none) to wait for before leaving; -1 not leaving
     bool off_after_save = false; // and then turn the MPC off instead of starting the stock app
     uint32_t off_saved_at = 0;   // when the save to turn off after landed (ms): the MPC turns off a second later

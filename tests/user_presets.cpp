@@ -2403,10 +2403,10 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
                 CardFault fault;
                 fault.folder = own.string();
                 h.open(stock.string());
-                CHECK(fault.hits() && said() == "Could not copy the samples");
+                CHECK(fault.hits() && said() == "Could not copy the samples"); // of the project just opened
             }
             h.open(stock.string());
-            CHECK(count(data) == count(own));
+            CHECK(count(data) == count(own) && said().empty());
             // One put on a pad: under a name no file there has, those the list lacks too.
             h.c().project.samples.edit(1) = h.c().project.samples[0];
             std::snprintf(h.c().project.samples.edit(1).path, sizeof(SampleRef::path), "%s/Packs/Kick.wav", card.c_str());
