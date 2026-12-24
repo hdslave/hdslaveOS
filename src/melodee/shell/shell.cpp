@@ -636,6 +636,7 @@ void Shell::press(Button b, bool pressed) {
         if (b == Button::TopLeft) { ui.exit_open = ui.exit_off = ui.exit_saved = ui.exit_asked = ui.exit_unsaved = false; leave_after_save = -1; off_after_save = false; }
         if ((b == Button::TopMiddle || b == Button::TopRight) && leave_after_save < 0) {
             off_after_save = ui.exit_off = b == Button::TopMiddle;
+            context_.let_take_go(); // hdslaveOS: armed, not begun
             context_.send({Command::Type::Stop});
             context_.send({Command::Type::AllNotesOff, 255});
             context_.held_leave = {}; // a way out of the project waiting for its save: leaving Melodee instead

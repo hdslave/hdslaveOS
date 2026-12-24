@@ -721,9 +721,16 @@ public:
     AudioTakeJob take_job(unsigned track, unsigned tempo);
     bool landed(const AudioTakeDone& take);
     // Recorded, or a loop's, and not in its clip yet (`track`: on that one): no project is renamed or moved then, nor this one
-    // left. take_refuses(): said too. Since when: `take_since`.
+    // left. take_refuses(): said too. Since when: `take_since`. One armed that has not begun is not (take_waits()): there is
+    // nothing of it to lose. let_take_go() disarms it, for a way out of the project; without_take() does before `act`, a
+    // rename, move or delete of `path`, if it was to lie there: done once nothing of it is on the card any more.
     bool take_on_its_way(int track = -1) const;
     bool take_refuses(int track = -1);
+    bool take_waits() const;
+    void let_take_go();
+    void without_take(const std::string& path, std::function<void()> act);
+    std::vector<std::function<void()>> take_gone; // those acts
+    int audio_unsaid = 0;                         // end_audio()'s word, while the audio thread's queue had no room for it
     std::filesystem::file_time_type take_since {};
     std::array<int, track_count> takes_gone {}; // each track's clips whose take could not be read, -1 while they are looked at
     enum class SayGone : uint8_t { No, Page, Notice } say_gone = SayGone::No; // once they are: a save has ended, and it lacks them
@@ -1044,7 +1051,9 @@ public:
     // The store's loads (ProjectStore::load's numbers) as they end here (Shell::lights takes them): the latest one ended,
     // and whether it opened (the project open now, a copy of an MPC project included). One held for its missing samples
     // (`load_held`) ends when its question is answered: RESOLVE opens it later, ABORT gives it up at once.
+    // hdslaveOS: load_given_up(): ABORT, and where that question goes without an answer (Shell::lights).
     uint32_t load_ended = 0, load_held = 0;
+    void load_given_up();
     bool load_opened = false;
     void load_ends(uint32_t load, bool opened) {
         if (load == 0 || load < load_ended) return; // not a load(), or one ended already by a later one

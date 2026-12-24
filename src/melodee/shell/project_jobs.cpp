@@ -37,6 +37,14 @@ void Context::ask_new_project() {
     leave_saved(*this, leave);
 }
 
+// hdslaveOS: a load held for its missing samples, not opened after all. A later one on its way keeps its kit's name.
+void Context::load_given_up() {
+    if (store) store->settle_missing(false, load_held);
+    if (!store || !store->loading(load_held)) kit_from.clear();
+    load_ends(load_held, false);
+    load_held = 0;
+}
+
 bool Context::start_new_project(bool kit, bool save) {
     if (save) { // saved first: the new project once the file is written (task 8F); late or refused, asked again
         HeldLeave leave;

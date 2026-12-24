@@ -382,9 +382,9 @@ class PluginHostTests(unittest.TestCase):
                 self.run_rack_fixture("prints-" + part)
 
     def test_a_card_that_fails_is_told_and_loses_nothing(self):
-        """hdslaveOS: a Save As that is not whole or cut off, a take's dates and name, a project left as one is on its way,
-        the Set Overview's pads, a sample's copy."""
-        for part in ("short", "cut", "dates", "leaving", "pads", "copies", "names", "threads", "stock"):
+        """hdslaveOS: a Save As that is not whole or cut off, a take's dates and name, a project left as one is on its way
+        (and what is refused then: no longer than that), the Set Overview's pads, a sample's copy."""
+        for part in ("short", "cut", "dates", "leaving", "waiting", "pads", "copies", "names", "threads", "stock"):
             with self.subTest(part=part):
                 self.run_rack_fixture("prints-" + part)
 

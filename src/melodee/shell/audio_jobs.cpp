@@ -9,6 +9,7 @@
 #include "melodee/engine/engine_host.h"
 #include "melodee/shell/audio_tracks.h"
 #include "melodee/shell/context.h"
+#include "melodee/shell/device_places.h"
 #include "melodee/shell/song_take.h"
 #include "melodee/shell/free_length.h"
 #include "melodee/shell/pattern_name.h"
@@ -82,6 +83,7 @@ void Context::sync_audio() {
 }
 
 void Context::audio_tick() {
+    if (audio_unsaid) end_audio(audio_unsaid == -2); // hdslaveOS: there may be room now
     // What Stage shows: the take armed, and whether it runs. One that ended by itself (its pass done) ends Seq Record.
     const int engine_track = host.audio_take_track();
     if (audio_take_track >= 0 && engine_track == audio_take_track) audio_began = true;
@@ -133,6 +135,7 @@ void Context::audio_tick() {
         if (take.loop >= 0) { land_loop_take(take); continue; }
         audio_take_track = -1;
         audio_began = false;
+        audio_unsaid = 0;
         const unsigned t = take.job.track % track_count;
         if (song_take.track == int(t)) { land_song_take(take); continue; }
         // D13-B: a Free pattern's take: the pattern as it was before it, unless the take goes in.
@@ -171,6 +174,7 @@ void Context::audio_tick() {
         dirty = true;
         notice(ui::Icon::Check, "T" + std::to_string(t + 1) + " \xc2\xb7 " + pattern_name(p) + " recorded");
     }
+    if (audio_take_track < 0) for (const auto& act : std::exchange(take_gone, {})) act(); // hdslaveOS
 }
 
 // D13-B: Seq Record off while an audio track's take grows its empty Free pattern: the pattern ends at the end of the bar
@@ -227,14 +231,34 @@ bool Context::landed(const AudioTakeDone& take) {
     return true;
 }
 
+bool Context::take_waits() const {
+    if (audio_take_track < 0 || !audio_tracks || host.count_in()) return false;
+    const auto& ring = host.audio_take();
+    const auto state = ring.state(); // before begun(): it is Idle again once a take is over, and that one has begun
+    if (audio_tracks->begun()) return false;
+    return state == Bounce::State::Idle || state == Bounce::State::Cued || (state == Bounce::State::Cancelled && !ring.taken());
+}
 bool Context::take_on_its_way(int track) const {
-    if (track >= 0) return audio_take_track == track || loop_take.track == track;
-    return audio_take_track >= 0 || loop_take.track >= 0 || (audio_tracks && audio_tracks->writing());
+    const int taking = take_waits() ? -1 : audio_take_track;
+    if (track >= 0) return taking == track || loop_take.track == track;
+    return taking >= 0 || loop_take.track >= 0 || (audio_take_track < 0 && audio_tracks && audio_tracks->writing());
 }
 bool Context::take_refuses(int track) {
     if (!take_on_its_way(track)) return false;
     notice(ui::Icon::Ban, "Still writing");
     return true;
+}
+void Context::let_take_go() { // as Seq Record off does
+    if (!take_waits()) return;
+    if (ui.recording) set_recording(false);
+    else end_audio(true); // -2: begun since, it ends here and is kept
+    if (audio_free_edit && audio_free_edit->pattern_before) // Free again at once, not when the take is back: a save may be next
+        restore_pattern(audio_free_edit->track, unsigned(audio_free_edit->pattern), *audio_free_edit->pattern_before);
+}
+void Context::without_take(const std::string& path, std::function<void()> act) {
+    if (audio_take_track < 0 || !(same_on_card(path, project_path) || same_on_card(path, save_anchor.path))) { act(); return; }
+    let_take_go();
+    take_gone.push_back(std::move(act)); // audio_tick()
 }
 
 void Context::add_peaks(TakePeaks&& more) {
@@ -254,8 +278,10 @@ bool Context::record_audio(unsigned track) {
     if (store && store->moving()) { notice(ui::Icon::Ban, "Still moving"); return false; } // hdslaveOS: a project's folder, this one's perhaps
     if (store && store->loading(load_ended)) { notice(ui::Icon::Ban, "Still loading"); return false; } // hdslaveOS: another project, or a kit on this track
     take_since = std::filesystem::file_time_type::clock::now();
-    if (!audio_tracks->record(take_job(t, tempo_now()))) { notice(ui::Icon::Ban, "Still writing"); return false; }
+    // hdslaveOS: the audio thread first: with no room for its word nothing is armed, and its file would be waited for for good.
     if (!host.send({Type::AudioRecord, uint8_t(t), 0, 0, 0})) { notice(ui::Icon::Ban, "Busy"); return false; }
+    audio_tracks->record(take_job(t, tempo_now())); // none is being written: asked above
+    audio_unsaid = 0;
     audio_take_track = int(t);
     audio_began = false;
     ui.audio_rec_track = int8_t(t);
@@ -264,7 +290,8 @@ bool Context::record_audio(unsigned track) {
 
 void Context::end_audio(bool keep) {
     if (audio_take_track < 0) return;
-    host.send({Type::AudioRecord, uint8_t(audio_take_track), 0, 0, int16_t(keep ? -2 : -1)});
+    const int word = keep ? -2 : -1;
+    audio_unsaid = host.send({Type::AudioRecord, uint8_t(audio_take_track), 0, 0, int16_t(word)}) ? 0 : word; // hdslaveOS: said again (audio_tick())
 }
 
 // Seq Record on an audio track's lane with the song playing, or Play about to play it from `bar`: the clip first (the

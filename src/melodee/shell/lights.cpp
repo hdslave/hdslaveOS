@@ -367,6 +367,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             if (loaded->missing.empty()) context_.load_ends(loaded->load, opened); // asked: it ends with the answer
             if (context_.kit_from == loaded->path && loaded->missing.empty()) context_.kit_from.clear(); // asked: kept for RESOLVE
         }
+        // hdslaveOS: its question replaced by another, or closed as the card went: no answer comes any more.
+        if (context_.load_held && ui_.ask != UiState::Ask::MissingSamples) context_.load_given_up();
         for (const auto& m : store_->take_moves()) context_.project_moved(m.from, m.to); // after a load: it may name the old path
         // Task 8F: the saves that ended. One the card refused leaves the project changed (Context::save_ends()): the
         // background save tries again later, as after a save that found no card; a way out waiting on it asks.

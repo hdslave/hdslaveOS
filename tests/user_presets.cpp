@@ -41,11 +41,11 @@ namespace fs = std::filesystem;
 #define CHECK(x) do { if (!(x)) throw std::runtime_error("line " + std::to_string(__LINE__) + ": " #x); } while (false)
 // How long a wait on the rack's threads may take (a plug-in opening, a listing): generous, since a VM busy with other
 // builds slows them many times over. A passing run never comes near it.
-constexpr auto patience = std::chrono::seconds(60);
+constexpr auto patience = std::chrono::seconds(300);
 
 static void run_job(PrintEngine& printer, PrintJob job) {
     CHECK(printer.start(std::move(job)));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto deadline = std::chrono::steady_clock::now() + patience;
     while (printer.busy() && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     CHECK(!printer.busy());
@@ -1891,6 +1891,263 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             if (!told.count("Take not kept")) wrong += "\n  a take with no place to go: not a word";
         }
         if (!wrong.empty()) throw std::runtime_error("leaving:" + wrong);
+    } else if (part == "waiting") { // what keeps the player from recording, loading or leaving ends with its cause
+        with_takes(11025);
+        const std::string other = projects + "/L.mldp", as_it_was = top + "/as-it-was";
+        { // the same without a take
+            auto p = std::make_unique<Project>();
+            auto b = std::make_unique<PatternBank>();
+            CHECK(load_project(bytes_in(file), *p, *b).empty());
+            for (auto& pattern : b->at[4]) pattern.audio = {};
+            const auto bytes = save_project(*p, *b);
+            std::ofstream(other, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        }
+        fs::create_directories(projects + "/Set");
+        fs::copy(projects, as_it_was, fs::copy_options::recursive);
+        const auto again = [&] { fs::remove_all(projects); fs::copy(as_it_was, projects, fs::copy_options::recursive); };
+        std::string wrong;
+        const auto say = [&](bool good, const std::string& what) { if (!good) wrong += "\n  " + what; };
+        const auto passes = [](House& h, int n) { while (n-- > 0) h.pass(); };
+        const auto fill = [](House& h) { while (h.host->send({Command::Type::AllNotesOff, 255})) {} }; // the audio thread's queue
+        const auto new_takes = [&] { // each file of a take that was not there
+            std::string out;
+            for (const auto& e : fs::recursive_directory_iterator(projects)) {
+                const auto name = e.path().filename().string();
+                if (name.rfind("Take ", 0) == 0 && std::atoi(name.c_str() + 5) > 4) out += " " + e.path().lexically_relative(projects).string();
+            }
+            return out;
+        };
+        const auto free_after = [&](House& h, const std::string& what) { // a way out is open, and REC records
+            h.host->send({Command::Type::Stop});
+            passes(h, 20);
+            say(!h.c().take_refuses(), what + ": no way out, '" + h.notice() + "'");
+            h.c().ui.track = 4;
+            const bool begun = h.c().record_audio(4);
+            say(begun, what + ": no recording, '" + h.notice() + "'");
+            if (!begun) return;
+            h.c().end_audio(false);
+            h.until("it let go", [&] { return h.c().audio_take_track < 0; });
+        };
+        { // loads with no card in: a project, and a kit
+            House h(hw, card);
+            h.open(file);
+            const auto root = [&] { ProjectStore::View v; h.store->view(v); return v.root; };
+            unsetenv("MELODEE_PROJECTS");
+            h.until("no card", [&] { return root().empty(); });
+            for (const bool kit : {false, true}) {
+                h.shell->ui().notice[0] = 0;
+                if (kit) h.c().load_kit_file(other, "L"); else h.store->load(other);
+                passes(h, 40);
+                say(!h.store->loading(h.c().load_ended) && h.c().kit_from.empty(), std::string(kit ? "a kit" : "a project") + " with no card in: it still loads");
+                say(h.notice() == "No card", std::string(kit ? "a kit" : "a project") + " with no card in: '" + h.notice() + "'");
+            }
+            setenv("MELODEE_PROJECTS", projects.c_str(), 1);
+            h.until("the card", [&] { return !root().empty(); });
+            free_after(h, "loads with no card");
+        }
+        { // more of them ended than wait for the shell at once: the last one opens, and ends them all
+            House h(hw, card);
+            h.open(file);
+            for (int n = 0; n < 7; ++n) h.store->load(n == 6 ? other : file);
+            for (int n = 0; n < 20; ++n) h.store->service(hw);
+            for (int n = 0; n < 1000 && h.store->loading(h.c().load_ended); ++n) h.pass();
+            say(!h.store->loading(h.c().load_ended) && h.c().project_path == other, "seven loads at once: the last is not in");
+            free_after(h, "seven loads at once");
+        }
+        again();
+        { // REC as the audio thread's queue is full
+            House h(hw, card);
+            h.open(file);
+            h.c().ui.track = 4;
+            fill(h);
+            say(!h.c().record_audio(4) && h.notice() == "Busy", "REC with the queue full: '" + h.notice() + "'");
+            passes(h, 100);
+            free_after(h, "REC with the queue full");
+            say(new_takes().empty(), "REC with the queue full:" + new_takes());
+        }
+        // Playing, with REC pressed after the top of a long pattern: the take waits for it to come round.
+        const auto armed = [&](House& h) {
+            auto& c = h.c();
+            c.ui.track = 4;
+            c.project.tracks[4].pattern = 5;
+            auto& p = c.patterns.at[4][5];
+            p.free = false;
+            p.length = c.project.max_length(5);
+            c.sync_pattern(4, 5);
+            h.host->send({Command::Type::Pattern, 4, 0, 0, 5});
+            h.pass();
+            h.host->send({Command::Type::Play});
+            h.until("playing", [&] { return h.host->position_of(4) > 0; });
+            c.set_recording(true);
+            passes(h, 10);
+            CHECK(c.audio_take_track == 4 && c.ui.recording && h.host->audio_take().cued());
+        };
+        const auto let_go = [](House& h) { return h.c().audio_take_track < 0 && h.host->audio_take().state() == Bounce::State::Idle && !h.c().ui.recording; };
+        { // SEQ RECORD off, as the queue is full: said again
+            again();
+            House h(hw, card);
+            h.open(file);
+            armed(h);
+            fill(h);
+            h.c().set_recording(false);
+            passes(h, 200);
+            say(let_go(h), "REC off with the queue full: the take is armed still");
+            say(new_takes().empty(), "REC off with the queue full:" + new_takes());
+        }
+        const auto press = [](House& h, SurfaceButton b) {
+            for (const bool down : {true, false}) {
+                SurfaceEvent e;
+                e.input.kind = SurfaceInput::Kind::Button;
+                e.input.index = uint8_t(b);
+                e.input.pressed = down;
+                h.shell->surface(e, h.now += 5);
+                h.pass();
+            }
+        };
+        const auto row = [&](House& h, const std::string& path) { // the Project list, on that one
+            h.c().project_list_opened = true;
+            h.c().project_folder.clear();
+            h.c().open(PageId::Project);
+            h.c().ui.project_list = true;
+            h.store->list("");
+            h.until("listed", [&] { ProjectStore::View v; h.store->view(v); return v.entries.size() >= 3; });
+            h.c().project_row_path = path;
+            h.until("its row", [&] { project_listed(h.c()); return h.c().project_row_path.empty(); });
+        };
+        // Each way out goes at once, the take disarmed; `there`: it has gone.
+        const auto way = [&](const std::string& what, const std::string& open, const std::function<void(House&)>& leaves, const std::function<bool(House&)>& there) {
+            again();
+            House h(hw, card);
+            h.open(open);
+            armed(h);
+            std::set<std::string> told;
+            h.shell->ui().notice[0] = 0;
+            leaves(h);
+            told.insert(h.notice());
+            for (int n = 0; n < 600 && !(there(h) && let_go(h)); ++n) { h.pass(); told.insert(h.notice()); }
+            std::string why;
+            for (const char* word : {"Still writing", "Take not kept"}) if (told.count(word)) why += ", '" + std::string(word) + "'";
+            if (!there(h)) why += ", it does not go";
+            if (!let_go(h)) why += ", the take is armed still";
+            passes(h, 40);
+            why += new_takes().empty() ? "" : "," + new_takes();
+            if (!why.empty()) wrong += "\n  " + what + " with a take armed: " + why.substr(2);
+        };
+        const auto came_in = [&](House& h) { return h.c().project_path == other && !h.shell->ui().loading; };
+        way("LOAD", file, [&](House& h) { row(h, other); press(h, SurfaceButton::WheelPush); press(h, SurfaceButton::WheelPush); if (h.shell->ui().ask != UiState::Ask::None) press(h, SurfaceButton::TopRight); }, came_in);
+        for (const bool in_song : {true, false}) { // armed in the song, or on a Free pattern: what LOAD saves has neither's own clip
+            again();
+            House h(hw, card);
+            h.open(file);
+            auto& c = h.c();
+            c.ui.track = 4;
+            c.project.tracks[4].pattern = 5;
+            c.patterns.at[4][5].free = true;
+            c.sync_pattern(4, 5);
+            CHECK(c.project.song.place({4, 0, 0, 8, false}));
+            c.sync_song();
+            const auto clips_of = [](const Song& s) {
+                std::string out;
+                for (unsigned n = 0; n < s.count; ++n) out += std::to_string(s.clips[n].track) + ":" + std::to_string(s.clips[n].pattern) + "@" + std::to_string(s.clips[n].bar) + "+" + std::to_string(s.clips[n].bars) + " ";
+                return out;
+            };
+            const std::string song = clips_of(c.project.song);
+            const Pattern pattern = c.patterns.at[4][5];
+            CHECK(pattern.is_free());
+            h.host->send({Command::Type::Pattern, 4, 0, 0, 5});
+            h.host->send({Command::Type::Play, 0, 0, 0, int16_t(in_song)});
+            h.until("playing", [&] { return h.host->playing() && h.host->ticks() > 0 && h.host->song_playing() == in_song; });
+            c.set_recording(true);
+            passes(h, 5);
+            CHECK(c.audio_take_track == 4 && h.host->audio_take().cued() && (in_song ? clips_of(c.project.song) != song : !(c.patterns.at[4][5] == pattern)));
+            h.shell->ui().settings.autosave = true;
+            row(h, other);
+            press(h, SurfaceButton::WheelPush);
+            press(h, SurfaceButton::WheelPush);
+            for (int n = 0; n < 600 && !came_in(h); ++n) h.pass();
+            const std::string what = in_song ? "armed in the song" : "armed on a Free pattern";
+            auto p = std::make_unique<Project>();
+            auto b = std::make_unique<PatternBank>();
+            CHECK(load_project(bytes_in(file), *p, *b).empty());
+            say(came_in(h), what + ": LOAD does not go");
+            say(clips_of(p->song) == song && b->at[4][5].is_free() && b->at[4][5].length == pattern.length, what + ": the project is saved with what was made for the take");
+        }
+        way("NEW", file, [&](House& h) {
+            h.c().open(PageId::Project);
+            h.c().ui.project_list = false;
+            press(h, SurfaceButton::TopRight);
+            if (h.shell->ui().ask != UiState::Ask::None) press(h, SurfaceButton::TopRight);
+        }, [](House& h) { return h.c().project_path.empty(); });
+        way("REVERT", file, [&](House& h) {
+            HeldLeave leave;
+            leave.kind = UiState::Ask::RevertProject;
+            leave.asks = HeldLeave::Asks::Always;
+            leave_saved(h.c(), leave);
+            press(h, SurfaceButton::TopRight);
+        }, [](House& h) { return h.c().load_ended == h.store->loads_asked() && !h.shell->ui().loading; });
+        way("a way out held for a save", file, [&](House& h) {
+            h.serving = true; // the card's thread is at something else
+            h.swing(5);
+            h.c().save_project();
+            HeldLeave leave;
+            leave.kind = UiState::Ask::LoadLoses;
+            leave.path = other;
+            leave.name = "L";
+            say(!leave_saved(h.c(), leave) && h.c().held_leave.held(), "a way out with a save on its way: not held for it");
+            h.serving = false;
+        }, came_in);
+        for (const auto button : {SurfaceButton::TopMiddle, SurfaceButton::TopRight})
+            way(button == SurfaceButton::TopRight ? "MPC APP" : "POWER OFF", file, [&](House& h) {
+                h.shell->power_pressed();
+                h.until("the Exit sheet", [&] { return h.shell->ui().exit_open; });
+                press(h, button);
+            }, [](House& h) { return h.shell->leaving() || h.shell->powering_off() || h.shell->ui().exit_off; });
+        way("RENAME", file, [&](House& h) {
+            h.c().name_path = file;
+            h.c().open_name(NameTarget::ProjectRename, "N", 31, false);
+            h.c().finish_name();
+        }, [&](House& h) { return h.c().project_path == projects + "/N.mldp" && fs::exists(projects + "/N Audio/" + audio_take_name(1)) && !fs::exists(projects + "/K Audio"); });
+        way("MOVE", file, [&](House& h) { row(h, file); h.c().ui.move_open = true; h.c().ui.move_cursor = 0; press(h, SurfaceButton::WheelPush); },
+            [&](House& h) { return h.c().project_path == projects + "/Set/K.mldp" && fs::exists(projects + "/Set/K Audio/" + audio_take_name(1)) && !fs::exists(projects + "/K Audio"); });
+        way("DELETE", other, [&](House& h) { // the open one: it has no takes
+            h.c().load_asked = other;
+            ask(h.c(), UiState::Ask::DeleteProject, 1);
+            press(h, SurfaceButton::TopRight);
+        }, [&](House& h) { return h.c().project_path.empty() && !fs::exists(other) && !fs::exists(projects + "/L Audio"); });
+        { // another project's name is none of its business: it stays armed
+            again();
+            House h(hw, card);
+            h.open(file);
+            armed(h);
+            h.c().name_path = other;
+            h.c().open_name(NameTarget::ProjectRename, "N", 31, false);
+            h.c().finish_name();
+            for (int n = 0; n < 600 && (!fs::exists(projects + "/N.mldp") || h.store->moving()); ++n) h.pass();
+            passes(h, 20);
+            say(fs::exists(projects + "/N.mldp"), "another project renamed with a take armed: '" + h.notice() + "'");
+            say(h.c().ui.recording && h.host->audio_take().cued(), "another project renamed: the take is not armed any more");
+        }
+        { // counted in: refused from there on, and the take comes
+            again();
+            House h(hw, card);
+            h.open(file);
+            h.c().ui.track = 4;
+            h.c().project.tracks[4].pattern = 5;
+            h.host->send({Command::Type::Pattern, 4, 0, 0, 5});
+            h.pass();
+            CHECK(h.c().record_audio(4));
+            say(!h.c().take_refuses(), "armed: '" + h.notice() + "'");
+            h.host->send({Command::Type::Play, 1});
+            h.until("the count-in", [&] { return h.host->count_in() != 0; });
+            say(h.c().take_refuses() && h.notice() == "Still writing", "counted in: not refused");
+            h.tone = 0.5;
+            h.until("a take", [&] { return h.host->audio_take().running(); });
+            passes(h, 40);
+            say(h.c().take_refuses(), "a take running: not refused");
+            end_take(h);
+            say(h.c().patterns.at[4][5].audio.take == 5 && fs::exists(projects + "/K Audio/" + audio_take_name(5)), "counted in: no take");
+        }
+        if (!wrong.empty()) throw std::runtime_error("waiting:" + wrong);
     } else if (part == "pads") { // the Set Overview's pads: a list or a file not read to its end loses none
         for (const char* name : {"A", "B", "C", "D"}) { song(true); fs::rename(file, projects + "/" + name + ".mldp"); }
         song(true);
@@ -2075,6 +2332,30 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             CHECK(fs::exists(data / "Kick003.wav") && bytes_of(data / "Kick003.wav") == kick);
             for (const char* name : {"Kick.wav", "Kick001.wav", "Kick002.wav"}) CHECK(bytes_of(data / name) == bytes_of(own / name));
         }
+        { // "Sample not found": the load ends too where another question takes its place, and as the card is gone at RESOLVE
+            House h(hw, card);
+            h.open(file);
+            fs::rename(own, projects + "/away");
+            std::string wrong;
+            for (const std::string how : {"ABORT", "another question", "RESOLVE with no card"}) {
+                const auto root = [&] { ProjectStore::View v; h.store->view(v); return v.root; };
+                h.store->load(stock.string());
+                h.until("the question", [&] { return h.shell->ui().ask == UiState::Ask::MissingSamples; });
+                CHECK(h.store->loading(h.c().load_ended));
+                if (how == "ABORT") ask_button(h.c(), SurfaceButton::TopLeft);
+                else if (how == "another question") ask(h.c(), UiState::Ask::ResetSettings, 0);
+                else {
+                    unsetenv("MELODEE_PROJECTS");
+                    h.until("no card", [&] { return root().empty(); });
+                    ask_button(h.c(), SurfaceButton::TopRight);
+                }
+                for (int n = 0; n < 40; ++n) h.pass();
+                if (h.store->loading(h.c().load_ended)) wrong += "\n  " + how + ": it still loads";
+                h.shell->ui().ask = UiState::Ask::None;
+            }
+            setenv("MELODEE_PROJECTS", projects.c_str(), 1);
+            if (!wrong.empty()) throw std::runtime_error("a load whose samples are missing:" + wrong);
+        }
         app_profile() = profile;
         fs::remove_all(temp);
         if (data_made) fs::remove("/data");
@@ -2228,7 +2509,7 @@ static void freeze_ring_wavs(const std::string& card, const std::string& plugin,
         context.freeze(ask);
         CHECK(!context.frozen(0));
         context.print_tick();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        const auto deadline = std::chrono::steady_clock::now() + patience;
         while (printer.busy() && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(!printer.busy());

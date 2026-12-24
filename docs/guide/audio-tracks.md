@@ -177,9 +177,10 @@ made. Others stay until you save it and open it again. So do all of them if
 the clock was set back.
 
 Until a take is in its clip, the project cannot be left: **LOAD**, **NEW** and
-the other ways out say **Still writing**. While another project loads,
-recording says **Still loading**. A project that lacks takes says how many as
-it opens (**1 take missing**) and with each save.
+the other ways out say **Still writing**, from the count-in on. A track that
+is armed and still waits for its clip to come round is disarmed as you leave.
+While another project loads, recording says **Still loading**. A project that
+lacks takes says how many as it opens (**1 take missing**) and with each save.
 
 When you [export to MPC 3](song.md#export), each audio track becomes an MPC 3
 Audio track, and each clip's take an audio region in its scene.

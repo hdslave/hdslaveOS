@@ -147,7 +147,10 @@ void do_asked(Context& c, UiState::Ask kind) {
         ui.plugin_replace = false;
     }
     else if (kind == UiState::Ask::InstallUpdate) begin_update(c, ui.ask_target == 0); // shell/update.h
-    else if (kind == UiState::Ask::MissingSamples && c.store) c.store->settle_missing(true); // RESOLVE: opened without them
+    else if (kind == UiState::Ask::MissingSamples && c.store) { // RESOLVE: opened without them
+        if (!c.store->settle_missing(true, c.load_held)) { c.load_given_up(); c.notice(ui::Icon::Ban, "Busy"); } // hdslaveOS: never asked
+        c.load_held = 0;
+    }
     else if (kind == UiState::Ask::OverwriteMixdown) { c.mixdown_overwrite = true; c.mixdown(ui.ask_name.data()); } // Yes: written over
     else if (kind == UiState::Ask::LoadProject && c.store && !c.load_asked.empty()) { // Yes: opened, then Sample mode, as the stock app
         c.store->load(c.load_asked);
@@ -206,6 +209,7 @@ bool leave_saved(Context& c, const HeldLeave& leave) {
     if (c.take_refuses()) return false; // hdslaveOS: a take is this project's until it is in its clip (shell/project_files.h, 3)
     if (c.held_leave.held()) { c.notice(ui::Icon::Ban, "Still saving"); return false; } // one way out at a time
     if (c.file_save_out()) { c.held_leave = leave; return false; } // SAVE or the background save first: decided once it has ended
+    c.let_take_go(); // hdslaveOS: armed, not begun: first, as the clip or pattern made for it is not for the save
     return leave_now(c, leave, false);
 }
 
@@ -216,6 +220,7 @@ void leave_tick(Context& c) {
     HeldLeave leave = std::move(held);
     held = {};
     if (c.take_refuses()) return; // hdslaveOS: begun since
+    c.let_take_go(); // hdslaveOS: armed since
     if (leave_now(c, leave, true)) leave_go(c, leave);
 }
 
@@ -255,11 +260,7 @@ bool ask_button(Context& c, SurfaceButton button) {
         if (ui.ask == UiState::Ask::InstallUpdate && c.updates) c.updates->decline();
         if (ui.ask == UiState::Ask::Rechop) c.chop_pending = nullptr; // the slices stay as they are
         if (ui.ask == UiState::Ask::FindSearching && c.moved) { c.moved->cancel(c); return true; } // hdslaveOS: CANCEL (NOT NOW, KEEP: as they are)
-        if (ui.ask == UiState::Ask::MissingSamples && c.store) { // ABORT: the open project stays, that load given up
-            c.store->settle_missing(false);
-            c.kit_from.clear();
-            c.load_ends(c.load_held, false);
-        }
+        if (ui.ask == UiState::Ask::MissingSamples && c.store) c.load_given_up(); // ABORT: the open project stays
         if (ui.ask == UiState::Ask::OverwriteMixdown) { // No: the name sheet again, as the stock app's
             ui.ask = UiState::Ask::None;
             stock_song_rename(c, ui.ask_name.data());
@@ -282,12 +283,14 @@ bool ask_button(Context& c, SurfaceButton button) {
     }
     if (button == B::TopMiddle && ui.ask == UiState::Ask::NewProject && !app_profile().stock_projects) { // KIT: a new project with the factory kit on track 1 (the stock app has No and Yes only)
         ui.ask = UiState::Ask::None;
+        c.let_take_go(); // hdslaveOS
         if (!overview_yes(c, UiState::Ask::NewProject, true)) c.start_new_project(true, ui.ask_target != 3);
         return true;
     }
     if (button != B::TopRight) return true;                                  // the rest wait
     auto kind = ui.ask;
     ui.ask = UiState::Ask::None;                                              // Do it
+    if (leaves_project(kind)) c.let_take_go(); // hdslaveOS
     do_asked(c, kind);
     return true;
 }

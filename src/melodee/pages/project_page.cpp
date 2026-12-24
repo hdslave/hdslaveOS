@@ -329,8 +329,10 @@ void move_here(Context& c) {
     auto list = destinations(v, e->path);
     if (list.empty()) return;
     if (c.take_refuses()) return; // hdslaveOS: a project's folder (shell/project_files.h)
-    c.store->move(e->path, list[std::min<size_t>(c.ui.move_cursor, list.size() - 1)]);
-    c.store->list(c.project_folder);
+    c.without_take(e->path, [&c, path = e->path, to = list[std::min<size_t>(c.ui.move_cursor, list.size() - 1)]] {
+        c.store->move(path, to);
+        c.store->list(c.project_folder);
+    });
 }
 
 void open_list(Context& c) {
@@ -519,8 +521,10 @@ void project_ask_yes(Context& c, UiState::Ask kind) {
     if (path.empty() || !c.store) return;
     if (kind == UiState::Ask::DeleteProject) {
         if (project_in_use(c, path)) { c.notice(ui::Icon::Ban, "In use"); return; } // taken up since the question
-        c.store->remove(path);
-        if (same_on_card(path, c.project_path)) c.file_gone(); // still open, but no longer on the card
+        c.without_take(path, [&c, path] {
+            c.store->remove(path);
+            if (same_on_card(path, c.project_path)) c.file_gone(); // still open, but no longer on the card
+        });
     } else if (kind == UiState::Ask::RevertProject) {
         c.store->load(path); // switch_to() clears dirty
         c.notice(ui::Icon::Undo, "Reverted to saved");

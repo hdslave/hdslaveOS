@@ -82,6 +82,7 @@ public:
     // once every pack built was given back and freed: the card can then be unmounted (Context::card_tick()).
     bool holding() const;
     bool writing() const { return busy.load(std::memory_order_relaxed); }
+    bool begun() const { return begun_.load(); } // hdslaveOS: the take record() asked for last has: some of it may be in its file
     // The take number after every take in `folder` (files left by takes undone count too, so none is written twice).
     static unsigned next_take(const std::string& folder, unsigned at_least);
     // hdslaveOS: the same of two folders at once.
@@ -128,7 +129,7 @@ private:
     std::vector<float> write_left, write_right;
     unsigned write_rate = 44100;
     static std::vector<uint8_t> peaks_of(const std::string& folder, unsigned take); // read beside it, else made and kept
-    std::atomic<bool> busy {false};
+    std::atomic<bool> busy {false}, begun_ {false};
 };
 
 } // namespace melodee

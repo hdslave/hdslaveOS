@@ -93,6 +93,7 @@ bool AudioTracks::record(const AudioTakeJob& job) {
     if (take_wanted || busy.load()) return false;
     take_job = job;
     take_wanted = true;
+    begun_.store(false);
     busy.store(true);
     wake.notify_all();
     return true;
@@ -336,6 +337,7 @@ void AudioTracks::drain() {
     }
     auto state = ring.state();
     bool ended = state == Bounce::State::Done || state == Bounce::State::Cancelled || state == Bounce::State::Failed;
+    if (take_file.frames() || (state != Bounce::State::Idle && state != Bounce::State::Cued && state != Bounce::State::Cancelled)) begun_.store(true);
     if (!ended || !ring.drained()) return; // a take stopped before its first bar ends Cancelled, with nothing in it
     AudioTakeDone done;
     done.job = take_job;

@@ -2011,10 +2011,10 @@ void Context::finish_name() {
     case NameTarget::ProjectRename:
         if (name_path.empty()) std::snprintf(project.name, sizeof(project.name), "%s", text.c_str());
         else if (take_refuses()) {} // hdslaveOS: a project's folder (shell/project_files.h)
-        else if (store) {
-            store->rename(name_path, text); // the open project takes the name once its file has it (file_moved)
+        else if (store) without_take(name_path, [this, path = name_path, text] {
+            store->rename(path, text); // the open project takes the name once its file has it (file_moved)
             store->list(project_folder);
-        }
+        });
         break;
     case NameTarget::Marker: {
         int at = project.song.marker_at(name_bar);

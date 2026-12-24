@@ -74,7 +74,8 @@ own the first time: **Project 1**, **Project 2** and so on.
   **LOAD** asks first.
 - While a take is recorded or written, the project stays open: **LOAD**,
   **NEW**, **REVERT**, the Set Overview, a lesson, **POWER OFF** and **MPC
-  APP** say **Still writing**. Stop the recording first.
+  APP** say **Still writing**. Stop the recording first. **SEQ RECORD** that
+  is armed and does not record yet goes off as you leave.
 - Undo and redo are not saved with the project.
 - To keep an earlier state, press **SHIFT** + **B1** (**SAVE AS**) before
   you go on.

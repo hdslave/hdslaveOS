@@ -213,7 +213,8 @@ public:
     static bool internal_path(const std::string& path); // on the internal drive's projects (stock_path's Internal)
     // stock_projects: the answer to a Load's samples not found (LoadedProject::missing): RESOLVE opens the project
     // with them taken out of it, as the stock app does (core drop_mpc_samples); ABORT leaves the project open as it is.
-    void settle_missing(bool resolve);
+    // hdslaveOS: `load`: that load's number (LoadedProject::load). False: it could not be asked.
+    bool settle_missing(bool resolve, uint32_t load);
     std::unique_ptr<LoadedProject> take_loaded(); // a loaded project, if one is waiting
     // Any thread: the project opened at start not handed over by take_loaded() yet (false too once the store found
     // none to open). An app without the boot animation draws no page meanwhile (shell/ui_state.h starting).
@@ -261,7 +262,7 @@ private:
         std::vector<uint8_t> bytes;
         std::string from = {}; // ExportMpc3, ExportLive: its file; Load: keep_import_takes()'s
         int pad = -1;          // Duplicate, Pad: the Set Overview's pad (shell/set_overview.h)
-        uint32_t serial = 0;   // SaveTemp: the opening the bytes were made from; Settle: 1 RESOLVE, 0 ABORT; Load: its number
+        uint32_t serial = 0;   // SaveTemp: the opening the bytes were made from; Settle, Load: the load's number
         uint32_t number = 0;   // Save, SaveTemp: the save's number (save()), its end reported by it
         // Save (issue 90): the samples copied in first, the project naming the files where they are if they cannot
         // be, and slices for the copies (ProjectStore::save_collected).
@@ -271,6 +272,7 @@ private:
         std::vector<BroughtFile> files = {}; // Save: the takes and prints that go along
         std::vector<std::string> missing = {}; // Relink: the files looked for
         bool replace = false;    // Save: over another project (issue 183), whose samples are not this one's
+        bool resolve = false;    // Settle: RESOLVE, else ABORT
         std::filesystem::file_time_type when = std::filesystem::file_time_type::max(); // Save: its file's date (max(): as it is written)
         std::string makes = {};  // Save, Rename, Move: the project file it is about to make (taken())
         unsigned moves_seen = 0; // the moves take_moves() had handed over when it was asked
@@ -339,6 +341,10 @@ private:
 
     MidiQueue<32, Request*> requests;           // MIDI thread produces
     MidiQueue<4, LoadedProject*> loaded;        // service thread produces
+    // hdslaveOS: service thread: how a load ended, handed to the app: each does, or the app waits for it for good. With no
+    // room it waits here for the next service(); a later one takes its place, and ends it too.
+    std::unique_ptr<LoadedProject> unhanded;
+    void hand(LoadedProject* l = nullptr);
     MidiQueue<4, StoreNote*> notes;             // the export thread produces
     std::thread exporter;                       // service thread starts and joins it
     std::atomic<bool> export_busy {false};

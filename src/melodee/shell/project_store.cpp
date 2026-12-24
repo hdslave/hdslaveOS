@@ -813,10 +813,16 @@ std::string ProjectStore::stock_path(const std::string& name, bool internal) con
 
 bool ProjectStore::internal_path(const std::string& path) { return fs::path(path).parent_path() == fs::path(internal_projects()); }
 
-void ProjectStore::settle_missing(bool resolve) {
+bool ProjectStore::settle_missing(bool resolve, uint32_t load) {
     auto* request = new Request {Request::Kind::Settle, {}, {}};
-    request->serial = resolve;
-    push(request);
+    request->serial = load;
+    request->resolve = resolve;
+    return push(request);
+}
+
+void ProjectStore::hand(LoadedProject* l) {
+    if (unhanded && loaded.push(unhanded.get())) unhanded.release();
+    if (l && (unhanded || !loaded.push(l))) unhanded.reset(l);
 }
 
 // Sounds of one's own, read whole: they are a few hundred bytes each.
@@ -976,6 +982,7 @@ void ProjectStore::service(const Platform& platform) {
         std::lock_guard<std::mutex> guard(lock);
         if (known.free_bytes != free_bytes) { known.free_bytes = free_bytes; changes.fetch_add(1, std::memory_order_release); }
     }
+    hand(); // hdslaveOS: one that waits
     Request* request = nullptr;
     if (requests.pop(request)) {
         std::unique_ptr<Request> owned(request);
@@ -984,6 +991,14 @@ void ProjectStore::service(const Platform& platform) {
         else {
             publish_message("No card for projects");
             if (owned->number) end_save(owned->number, SaveRefusal::NoCard); // a save: refused
+            const bool answer = owned->kind == Request::Kind::Settle && held.load == owned->serial;
+            if (owned->kind == Request::Kind::Load || (answer && owned->resolve)) { // hdslaveOS: a load ends too
+                auto* l = new LoadedProject {answer ? held.path : owned->path, "No card", {}, false, "No card", {}, {}};
+                l->note_glyph = ui::Icon::Card;
+                l->load = owned->serial;
+                hand(l);
+            }
+            if (answer || owned->kind == Request::Kind::Load) held = {};
         }
         if (owned->kind == Request::Kind::Rename || owned->kind == Request::Kind::Move) --moves_out;
         if (!owned->makes.empty()) { // made, or refused
@@ -1527,13 +1542,13 @@ void ProjectStore::open_stock(LoadedProject* l, bool ask) {
             held = {l->path, std::move(l->bytes), l->missing, l->load};
             l->bytes.clear();
             l->stock = true;
-            if (!loaded.push(l)) { delete l; held = {}; }
+            hand(l);
             return;
         }
     }
     load_stock(*l);
     if (l->stock && stock_open) write_temp(stock_open->document, data_folder_of(l->path), {}); // as the stock app does on Load
-    if (!loaded.push(l)) delete l;
+    hand(l);
 }
 
 void ProjectStore::run(Request& r) {
@@ -1662,18 +1677,19 @@ void ProjectStore::run(Request& r) {
         if (l->bytes.empty()) l->error = "Could not read";
         else if (stock_project_path(r.path)) { open_stock(l); return; }
         else if (is_mpc_project(r.path) || is_drum_program(r.path)) import_mpc(*l, root, r.from);
-        if (!loaded.push(l)) delete l;
+        hand(l);
         return;
     }
     case Request::Kind::Settle: { // the answer to "Sample not found": RESOLVE opens it without them, ABORT drops it
+        if (held.load != r.serial) return; // hdslaveOS: another load since, whose end is this one's too
         HeldLoad load = std::move(held);
         held = {};
-        if (load.path.empty() || !r.serial) return;
+        if (load.path.empty() || !r.resolve) return;
         xpj::Document document;
         if (!xpj::parse(mpc_file_text(load.bytes), document).empty()) { // not opened after all: that load ends so
             auto* l = new LoadedProject {load.path, "Could not read", {}, false, {}, {}, card_of(root)};
             l->load = load.load;
-            if (!loaded.push(l)) delete l;
+            hand(l);
             return;
         }
         drop_mpc_samples(document, load.missing);
