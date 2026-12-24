@@ -490,16 +490,17 @@ ProjectStore::~ProjectStore() {
 
 bool ProjectStore::push(Request* request) {
     request->moves_seen = moves_seen;
-    if (request->kind == Request::Kind::Save) request->makes = request->path;
+    if (request->kind == Request::Kind::Save || request->kind == Request::Kind::SaveCopy) request->makes = request->path; // hdslaveOS: a kit's too
     if (request->kind == Request::Kind::Load) request->from = import_kept;
     const bool moves = request->kind == Request::Kind::Rename || request->kind == Request::Kind::Move;
     if (moves) ++moves_out;
-    const std::string makes = request->makes;
+    const std::string makes = request->makes, leaves = moves ? request->path : std::string();
     if (!makes.empty()) { std::lock_guard<std::mutex> guard(lock); making.push_back(makes); } // before the service thread can have it
+    if (moves) { std::lock_guard<std::mutex> guard(lock); leaving.push_back(leaves); }
     if (requests.push(request)) return true;
     const uint32_t number = request->number;
     delete request;
-    if (moves) --moves_out;
+    if (moves) { std::lock_guard<std::mutex> guard(lock); leaving.erase(std::find(leaving.begin(), leaving.end(), leaves)); --moves_out; }
     if (!makes.empty()) { std::lock_guard<std::mutex> guard(lock); making.erase(std::find(making.begin(), making.end(), makes)); }
     if (number) end_save(number, SaveRefusal::Unknown); // never asked of the card: as refused
     return false;
@@ -544,6 +545,7 @@ bool ProjectStore::taken(const std::string& path) const {
     const std::string name = lower(path); // a card's names are the same in capitals
     std::lock_guard<std::mutex> guard(lock);
     for (const auto& p : making) if (lower(p) == name) return true;
+    for (const auto& p : leaving) if (lower(p) == name) return true;
     for (const auto& m : moves) if (lower(m.from) == name) return true; // the open project may still go by it
     return false;
 }
@@ -575,6 +577,12 @@ bool ProjectStore::moving() const {
     if (moves_out) return true;
     std::lock_guard<std::mutex> guard(lock);
     return !moves.empty();
+}
+
+bool ProjectStore::moving(const std::string& path) const {
+    std::lock_guard<std::mutex> guard(lock);
+    return std::find(leaving.begin(), leaving.end(), path) != leaving.end()
+        || std::any_of(moves.begin(), moves.end(), [&](const Moved& m) { return m.from == path; });
 }
 
 std::function<std::string()> ProjectStore::where(const std::string& path) const {
@@ -759,10 +767,9 @@ std::string ProjectStore::kit_path(const std::string& name) const {
     std::string dir;
     { std::lock_guard<std::mutex> guard(lock); dir = known.root.empty() ? std::string() : known.root + "/Kits"; }
     if (dir.empty() || name.empty()) return {};
-    std::error_code error;
     for (unsigned n = 1; n < 1000; ++n) {
         auto path = dir + "/" + name + (n == 1 ? std::string() : " " + std::to_string(n)) + extension;
-        if (!fs::exists(path, error)) return path;
+        if (!taken(path)) return path; // hdslaveOS: nor a project's on its way there
     }
     return {};
 }
@@ -1015,7 +1022,11 @@ void ProjectStore::service(const Platform& platform) {
             }
             if (answer || owned->kind == Request::Kind::Load) held = {};
         }
-        if (owned->kind == Request::Kind::Rename || owned->kind == Request::Kind::Move) --moves_out;
+        if (owned->kind == Request::Kind::Rename || owned->kind == Request::Kind::Move) { // done, or refused
+            std::lock_guard<std::mutex> guard(lock);
+            leaving.erase(std::find(leaving.begin(), leaving.end(), owned->path));
+            --moves_out;
+        }
         if (!owned->makes.empty()) { // made, or refused
             std::lock_guard<std::mutex> guard(lock);
             making.erase(std::find(making.begin(), making.end(), owned->makes));

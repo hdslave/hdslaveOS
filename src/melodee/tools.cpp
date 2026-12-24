@@ -7160,6 +7160,28 @@ unsigned project_file_jobs() {
         b.with([&](Context& c) { c.store->move(b.at("Air"), "Set"); c.project.tempo = 1340; c.save_project_to(c.store->path_in("Set", "Air")); });
         b.settle();
         check(b.tempo(b.at("Set/Air")) == 131 && b.tempo(b.at("Set/Air 2")) == 134 && b.tempo(b.at("Set/Air 3")) == 100, "moved to a name that is there, and a save on its way to the next: each its own");
+        // SAVE KIT beside a project on its way to Kits, and before one: each its own.
+        const auto kit = [&](Context& c, unsigned tempo) {
+            auto p = std::make_unique<Project>(c.project);
+            p->tempo = uint16_t(tempo);
+            c.store->save_copy(c.store->kit_path("Air"), melodee::save_project(*p, PatternBank {}));
+        };
+        fs::create_directories(root / "Kits", error);
+        b.with([&](Context& c) { c.store->move(b.at("Set/Air"), "Kits"); kit(c, 1350); });
+        b.settle();
+        check(b.tempo(b.at("Kits/Air")) == 131 && b.tempo(b.at("Kits/Air 2")) == 135, "SAVE KIT with a project on its way to that name: the number after it");
+        fs::copy_file(b.at("Song 2"), b.at("Air"), error);
+        b.with([&](Context& c) { kit(c, 1360); c.store->move(b.at("Air"), "Kits"); kit(c, 1370); });
+        b.settle();
+        check(b.tempo(b.at("Kits/Air 3")) == 136 && b.tempo(b.at("Kits/Air 4")) == 137 && b.tempo(b.at("Kits/Air 5")) == 132, "SAVE KIT before and after a project moved there: each its own");
+        // A copy of the open project as it is renamed itself: not until it is known where its samples and takes are.
+        const std::string open = b.path();
+        b.rename(open, "Wind");
+        check(b.with([&](Context& c) { c.ui.notice[0] = 0; return c.save_project_to(b.at("Rain")) == 0 && std::string(c.ui.notice) == "Still moving"; }), "SAVE AS as the open one is renamed: refused");
+        b.settle();
+        b.with([&](Context& c) { c.save_project_to(b.at("Rain")); });
+        b.settle();
+        check(b.path() == b.at("Rain") && b.tempo(b.at("Rain")) == 134 && b.tempo(b.at("Set/Wind")) == 134 && !fs::exists(open), "SAVE AS once it is renamed: a copy");
     }
     { // Issue 183: over another project. Its samples go; one of the same name, newer, is not taken for this one's.
         Bench b(platform, root);

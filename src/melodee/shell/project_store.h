@@ -195,6 +195,7 @@ public:
     std::vector<Moved> take_moves(); // MIDI thread
     bool moving() const; // hdslaveOS: MIDI thread: a rename or move is on its way, or take_moves() has yet to tell of one
     bool moving_and_taken(const std::string& path) const { return moving() && taken(path); } // the same, and `path` is no free name: the one it leaves or takes, perhaps
+    bool moving(const std::string& path) const; // the same, of the project at `path`
     // MIDI thread: what the service thread asks for the file of the project now at `path`, wherever it went since.
     std::function<std::string()> where(const std::string& path) const;
     // A project path in the folder in view for a typed name: the name itself,
@@ -380,6 +381,7 @@ private:
     mutable std::mutex lock;
     View known;
     std::vector<std::string> making; // under `lock`: what the requests waiting are about to make (Request::makes)
+    std::vector<std::string> leaving; // under `lock`: hdslaveOS: what the renames and moves waiting, or under way, take away
     std::vector<Moved> moves;        // under `lock`: for take_moves()
     unsigned moves_seen = 0;         // MIDI thread: how many it has handed over
     std::vector<std::string> removed; // MIDI thread: the projects deleted since take_moves()
