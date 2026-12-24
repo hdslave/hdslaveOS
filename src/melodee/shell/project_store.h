@@ -251,7 +251,7 @@ public:
         std::vector<std::string> folders; // every folder under the root, relative ("Live/Set 1"), by name
     };
     void view(View& out) const;
-    void say(const std::string& message) { publish_message(message); } // hdslaveOS: View::message from now on
+    void say(const std::string& message) { publish_message(message, true); } // hdslaveOS: View::message until a save ends well
     unsigned generation() const { return changes.load(std::memory_order_acquire); }
     unsigned saves() const { return saved.load(std::memory_order_acquire); }
 
@@ -314,7 +314,10 @@ private:
     void run(Request& request);
     void scan();
     void find_all(bool internal); // FIND's list
-    void publish_message(const std::string& message);
+    // hdslaveOS: `of_save`: about a save, over as one ends with nothing to say (save_ended_well()). A refused rename's stays.
+    void publish_message(const std::string& message, bool of_save = false);
+    void save_ended_well();
+    bool said_of_save = false; // under `lock`: View::message is
     // Service thread: the MPC project open as itself (stock_projects): its text, where each part came from, and the
     // project as last read or saved, which the next SAVE compares with.
     struct StockOpen;

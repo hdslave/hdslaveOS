@@ -535,7 +535,7 @@ SaveRefusal ProjectStore::refusal_of(const std::string& path, size_t bytes) cons
 SaveRefusal ProjectStore::refuse_save(const Request& r, size_t bytes) {
     const SaveRefusal why = refusal_of(r.path.empty() ? temp_file : r.path, bytes);
     publish_message(why == SaveRefusal::Full ? "Could not save: card full" : why == SaveRefusal::NoCard ? "Could not save: no card"
-                    : why == SaveRefusal::ReadOnly ? "Could not save: card read only" : "Could not save");
+                    : why == SaveRefusal::ReadOnly ? "Could not save: card read only" : "Could not save", true);
     return why;
 }
 
@@ -870,9 +870,18 @@ std::string ProjectStore::free_path(const std::string& base) const {
 
 void ProjectStore::new_stock() { push(new Request {Request::Kind::NewStock, {}, {}}); }
 
-void ProjectStore::publish_message(const std::string& message) {
+void ProjectStore::publish_message(const std::string& message, bool of_save) {
     std::lock_guard<std::mutex> guard(lock);
     known.message = message;
+    said_of_save = of_save;
+    changes.fetch_add(1, std::memory_order_release);
+}
+
+void ProjectStore::save_ended_well() {
+    std::lock_guard<std::mutex> guard(lock);
+    if (!said_of_save) return;
+    known.message.clear();
+    said_of_save = false;
     changes.fetch_add(1, std::memory_order_release);
 }
 
@@ -989,7 +998,7 @@ void ProjectStore::service(const Platform& platform) {
         follow_moves(*owned);
         if (!root.empty()) run(*owned);
         else {
-            publish_message("No card for projects");
+            publish_message("No card for projects", owned->number != 0);
             if (owned->number) end_save(owned->number, SaveRefusal::NoCard); // a save: refused
             const bool answer = owned->kind == Request::Kind::Settle && held.load == owned->serial;
             if (owned->kind == Request::Kind::Load || (answer && owned->resolve)) { // hdslaveOS: a load ends too
@@ -1620,7 +1629,8 @@ void ProjectStore::run(Request& r) {
             return out.empty() ? out : out + " not copied";
         };
         const auto all_left = say({{left.samples, " sample"}, {left.takes, " take"}, {left.prints, " print"}});
-        if (r.kind == Request::Kind::Save || !all_left.empty()) publish_message(all_left); // nothing: what the last one said is over
+        if (!all_left.empty()) publish_message(all_left, true);
+        else if (r.kind == Request::Kind::Save) save_ended_well(); // what the last one said is over
         scanned.erase(r.path); // read again whatever its time says: a card's clock steps two seconds at a time
         if (r.kind == Request::Kind::SaveCopy) break; // not the open project: nothing to resume, no save counted
         // Save As (freeze plan F2d). hdslaveOS: what did not come along is said, and tried again by its next save.
@@ -1818,7 +1828,7 @@ void ProjectStore::run(Request& r) {
         break;
     }
     }
-    if (error) publish_message(error.message());
+    if (error) publish_message(error.message(), r.kind == Request::Kind::Save);
     scan();
 }
 

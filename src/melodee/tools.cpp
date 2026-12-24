@@ -7146,9 +7146,12 @@ unsigned project_file_jobs() {
         b.settle();
         check(b.tempo(b.at("Song")) == 131 && b.tempo(b.at("Song 2")) == 132, "a name a save is on its way to: the number after it");
         b.rename(b.at("Other"), "Tune");
-        b.with([&](Context& c) { c.new_project(); c.project.tempo = 1330; c.save_project_to(c.store->named_path("Tune")); });
+        const bool waits = b.with([&](Context& c) { c.new_project(); c.project.tempo = 1330; return c.save_project_to(c.store->named_path("Tune")) == 0 && std::string(c.ui.notice) == "Still moving"; });
         b.settle();
-        check(b.tempo(b.at("Tune")) == 100 && b.tempo(b.at("Tune 2")) == 133, "a name a rename is on its way to: the number after it");
+        check(waits && b.path().empty() && b.tempo(b.at("Tune")) == 100, "a name a rename is on its way to: said, and nothing is saved yet"); // hdslaveOS: Context::save_project_to()
+        b.with([&](Context& c) { c.save_project_to(c.store->named_path("Tune")); });
+        b.settle();
+        check(b.tempo(b.at("Tune")) == 100 && b.tempo(b.at("Tune 2")) == 133, "a name a rename has just taken: the number after it");
     }
     { // Issue 183: over another project. Its samples go; one of the same name, newer, is not taken for this one's.
         Bench b(platform, root);
