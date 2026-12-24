@@ -646,7 +646,15 @@ void Shell::press(Button b, bool pressed) {
             ProjectStore::View v;
             if (store_) store_->view(v);
             if (!ui.exit_unsaved) { // its save refused (said so): now leaves without it
-                if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) leave_after_save = int(context_.save_project());
+                if (!v.root.empty() && !saves_by_hand(ui.settings.autosave, context_.project_path)) {
+                    leave_after_save = int(context_.save_project());
+                    if (!leave_after_save) { // hdslaveOS: not even asked for: as one refused (Shell::lights)
+                        leave_after_save = -1;
+                        off_after_save = ui.exit_off = false;
+                        ui.exit_unsaved = true;
+                        return;
+                    }
+                }
                 else if (!v.root.empty() && app_profile().stock_projects && context_.dirty) leave_after_save = int(context_.autosave_temp()); // the stock app's temp project, as it leaves it
                 else if (const uint32_t out = context_.latest_save_out()) leave_after_save = int(out);
             }

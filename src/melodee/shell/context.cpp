@@ -147,8 +147,8 @@ uint32_t Context::save_project_to(const std::string& path, bool replace) {
     // A REVERT waiting for the save on its way (shell/ask.h leave_saved()): nothing more is written until it is asked,
     // so its yes brings back that save's file, not the changes it is to drop.
     if (held_leave.kind == UiState::Ask::RevertProject) { notice(ui::Icon::Ban, "Still saving"); return 0; }
-    // hdslaveOS: a name a project is just leaving, or taking: known once it has.
-    if (path != project_path && store->moving()) { notice(ui::Icon::Ban, "Still moving"); return 0; }
+    // hdslaveOS: a name a project is just leaving, or taking: known once it has. A free one is neither.
+    if (path != project_path && store->moving_and_taken(path)) { notice(ui::Icon::Ban, "Still moving"); return 0; }
     const bool changed = dirty; // refused, changed again only if it was (fix round 1)
     // hdslaveOS: its file's date: a take not in these bytes, and not undone, is never older than it (shell/project_files.h).
     const auto when = take_on_its_way() ? take_since : std::filesystem::file_time_type::clock::now();

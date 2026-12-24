@@ -194,6 +194,7 @@ public:
     struct Moved { std::string from, to; }; // hdslaveOS: `to` "": deleted
     std::vector<Moved> take_moves(); // MIDI thread
     bool moving() const; // hdslaveOS: MIDI thread: a rename or move is on its way, or take_moves() has yet to tell of one
+    bool moving_and_taken(const std::string& path) const { return moving() && taken(path); } // the same, and `path` is no free name: the one it leaves or takes, perhaps
     // MIDI thread: what the service thread asks for the file of the project now at `path`, wherever it went since.
     std::function<std::string()> where(const std::string& path) const;
     // A project path in the folder in view for a typed name: the name itself,
@@ -309,6 +310,7 @@ private:
     SaveRefusal refuse_save(const Request& r, size_t bytes); // service thread: said on the Project page, and why
     SaveRefusal stock_refusal = SaveRefusal::Unknown;        // service thread: why save_stock() last returned false
     bool taken(const std::string& path) const;                   // there already (project_there()), or about to be: not a free name
+    bool spoken_for(const Request& r, const std::string& path) const; // hdslaveOS: `path` is what a request other than `r` is about to make
     void moved(const std::string& from, const std::string& to);  // service thread: a project's file has another path
     void follow_moves(Request& r);                               // service thread: asked before the shell knew of a move
     void run(Request& request);

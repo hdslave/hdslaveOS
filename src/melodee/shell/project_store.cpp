@@ -548,6 +548,12 @@ bool ProjectStore::taken(const std::string& path) const {
     return false;
 }
 
+bool ProjectStore::spoken_for(const Request& r, const std::string& path) const {
+    const std::string name = lower(path);
+    std::lock_guard<std::mutex> guard(lock);
+    return std::count_if(making.begin(), making.end(), [&](const std::string& p) { return lower(p) == name; }) > (lower(r.makes) == name ? 1 : 0);
+}
+
 void ProjectStore::moved(const std::string& from, const std::string& to) {
     moves_made.push_back({++move_count, {from, to}});
     if (brought_to == from) brought_to = to;
@@ -1793,7 +1799,7 @@ void ProjectStore::run(Request& r) {
         fs::path target;
         for (unsigned n = 1; n < 1000; ++n) {
             target = dir / (stem + (n == 1 ? std::string() : " " + std::to_string(n)) + extension);
-            if (!project_there(target)) break;
+            if (!project_there(target) && !spoken_for(r, target.string())) break; // hdslaveOS: nor a save's that comes after it
         }
         fs::rename(r.path, target, error);
         if (!error && !carry_folders(r.path, target)) { std::error_code e; fs::rename(target, r.path, e); error = std::make_error_code(std::errc::io_error); }

@@ -2175,6 +2175,34 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
         begun("DELETE on its pad", other, [&](House& h) { fill(h); delete_on_its_pad(h, other); }, other, "L Audio");
         begun("DELETE of the first project after SAVE AS", file, [&](House& h) { save_as(h); fill(h); delete_asked(h, file); }, file, "K Audio");
         begun("RENAME of the first project after SAVE AS", file, [&](House& h) { save_as(h); fill(h); rename_first(h); }, projects + "/N.mldp", "N Audio");
+        // A project never saved, left as another one is being renamed: it is saved first, or nothing is left.
+        for (const auto button : {SurfaceButton::TopMiddle, SurfaceButton::TopRight}) {
+            again();
+            House h(hw, card);
+            h.open(file);
+            h.c().new_project();
+            h.until("a new one", [&] { return h.c().project_path.empty() && !h.shell->ui().loading; });
+            h.rest();
+            h.shell->ui().settings.autosave = true;
+            h.c().project.tempo = 777;
+            h.c().dirty = true;
+            h.serving = true; // the card's thread is at something else
+            h.store->rename(other, "N");
+            h.shell->power_pressed();
+            h.until("the Exit sheet", [&] { return h.shell->ui().exit_open; });
+            press(h, button);
+            passes(h, 10);
+            const std::string what = button == SurfaceButton::TopRight ? "MPC APP" : "POWER OFF";
+            say(!h.shell->leaving() && !h.shell->ui().exit_saved, what + " with a new project, as another is renamed: it goes before the card has it");
+            h.serving = false;
+            for (int n = 0; n < 600 && !(h.shell->leaving() || h.shell->ui().exit_saved); ++n) h.pass();
+            say(h.shell->leaving() || h.shell->ui().exit_saved, what + " with a new project, as another is renamed: it does not go");
+            auto p = std::make_unique<Project>();
+            auto b = std::make_unique<PatternBank>();
+            const std::string there = h.c().project_path;
+            say(!there.empty() && fs::exists(there) && load_project(bytes_in(there), *p, *b).empty() && p->tempo == 777, what + " with a new project, as another is renamed: it is not on the card");
+            say(fs::exists(projects + "/N.mldp") && !fs::exists(other), what + ": the other one is not renamed");
+        }
         { // another project's name is none of its business: it stays armed
             again();
             House h(hw, card);

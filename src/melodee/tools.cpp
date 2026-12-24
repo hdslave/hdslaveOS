@@ -7146,12 +7146,20 @@ unsigned project_file_jobs() {
         b.settle();
         check(b.tempo(b.at("Song")) == 131 && b.tempo(b.at("Song 2")) == 132, "a name a save is on its way to: the number after it");
         b.rename(b.at("Other"), "Tune");
-        const bool waits = b.with([&](Context& c) { c.new_project(); c.project.tempo = 1330; return c.save_project_to(c.store->named_path("Tune")) == 0 && std::string(c.ui.notice) == "Still moving"; });
+        b.with([&](Context& c) { c.new_project(); c.project.tempo = 1330; c.save_project_to(c.store->named_path("Tune")); });
         b.settle();
-        check(waits && b.path().empty() && b.tempo(b.at("Tune")) == 100, "a name a rename is on its way to: said, and nothing is saved yet"); // hdslaveOS: Context::save_project_to()
-        b.with([&](Context& c) { c.save_project_to(c.store->named_path("Tune")); });
+        check(b.tempo(b.at("Tune")) == 100 && b.tempo(b.at("Tune 2")) == 133, "a name a rename is on its way to: the number after it");
+        // hdslaveOS: the very names a rename leaves and takes are refused till it is done; a move gives way to a save's name.
+        b.rename(b.at("Tune"), "Air");
+        for (const char* name : {"Tune", "Air"})
+            check(b.with([&](Context& c) { c.ui.notice[0] = 0; return c.save_project_to(b.at(name), true) == 0 && std::string(c.ui.notice) == "Still moving"; }), std::string("over ") + name + " as it is renamed: refused");
         b.settle();
-        check(b.tempo(b.at("Tune")) == 100 && b.tempo(b.at("Tune 2")) == 133, "a name a rename has just taken: the number after it");
+        check(b.tempo(b.at("Air")) == 100 && b.tempo(b.at("Tune")) == 0, "refused as it is renamed: the project there");
+        fs::create_directories(root / "Set", error);
+        fs::copy_file(b.at("Song"), b.at("Set/Air"), error);
+        b.with([&](Context& c) { c.store->move(b.at("Air"), "Set"); c.project.tempo = 1340; c.save_project_to(c.store->path_in("Set", "Air")); });
+        b.settle();
+        check(b.tempo(b.at("Set/Air")) == 131 && b.tempo(b.at("Set/Air 2")) == 134 && b.tempo(b.at("Set/Air 3")) == 100, "moved to a name that is there, and a save on its way to the next: each its own");
     }
     { // Issue 183: over another project. Its samples go; one of the same name, newer, is not taken for this one's.
         Bench b(platform, root);

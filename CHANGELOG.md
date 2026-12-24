@@ -20,6 +20,7 @@ What hdslave's fork fixes on top of Melodee 1.1.0, not released yet.
 - **A project stays open while a take is recorded.** **LOAD**, **NEW**, **REVERT**, the Set Overview, a lesson, **POWER OFF** and **MPC APP** say **Still writing** until the take is in its clip. They left the project at once, and the take was lost without a word. An audio track that is armed and does not record yet is disarmed as you leave, and as you rename, move or delete the project.
 - **A take that SAVE AS could not copy stays in the first project's folder.** It was deleted when you opened that project again, although the new one still needed it. A project that lacks a take now says so with each save (**1 take missing**), not only as it opens.
 - **A SAVE AS or DUPLICATE cut off by a power cut leaves no half files.** A take cut short could take the place of the good one when the project was opened, and a duplicate could have empty files. What a cut-off save left under a new name is removed when you open the project list, so the name is free again.
+- **A project moved into a folder never takes the name of one that is being saved there.** The save went over it.
 - **LOAD KIT from an MPC project leaves the takes alone** of one that is open and not saved yet.
 - **DUPLICATE, RENAME and MOVE do all of it or nothing**, and say so if the card fails at a project's samples, takes or prints.
 - **A project or a take's overview the card cannot read no longer ends Melodee.** The project says **Could not open**.
