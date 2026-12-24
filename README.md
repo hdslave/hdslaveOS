@@ -29,11 +29,11 @@ up for making and playing techno.
 
 ## Built for techno
 
-- **Eleven instruments and effects of its own.** The Complete SD Card Install
+- **Twelve instruments and effects of its own.** The Complete SD Card Install
   comes with the hdslave plug-ins: a drum machine in the style of the
   808, 909 and 606, a kick synth, a 303-style acid bass with a generative
-  sequencer, a percussion synth and a hand drum with step sequencers, a 3D
-  morphing filter, and more. Each one draws its own hardware-style page on
+  sequencer, a percussion synth and a hand drum with step sequencers, an
+  eight-oscillator synth, a 3D morphing filter, and more. Each one draws its own hardware-style page on
   the MPC's screen. [The instruments](#the-instruments)
 - **The kick drives the sidechain.** The master compressor's **Sidechain**
   can listen to a plug-in's second output. Foundry's **SC Key** bus carries
@@ -81,7 +81,7 @@ up for making and playing techno.
 
 ## The instruments
 
-Eleven hdslave CLAP plug-ins come with the Complete SD Card Install, or on
+Twelve hdslave CLAP plug-ins come with the Complete SD Card Install, or on
 their own from the
 [hdslave MPC Sample Synths & Drum Machines](https://github.com/hdslave/hdslave-MPCSample-Synths-and-Drum-Machines)
 collection. Each one draws its own interface on the MPC Sample through
@@ -105,7 +105,7 @@ Melodee's official `melodee.screen/1` extension.
     </td>
     <td align="center" width="50%">
       <a href="https://github.com/hdslave/hdslave-Reverie-Synth"><img src="docs/images/plugins/reverie.gif" alt="Reverie chord and pad synth interface on hdslaveOS" width="320"></a><br>
-      <b><a href="https://github.com/hdslave/hdslave-Reverie-Synth">Reverie</a></b> — pad and chord synth. The pads play chord progressions. <a href="https://github.com/hdslave/hdslave-Reverie-Synth/releases/tag/v0.6.9">Reverie 0.6.9</a>
+      <b><a href="https://github.com/hdslave/hdslave-Reverie-Synth">Reverie</a></b> — pad and chord synth. The pads play chord progressions.
     </td>
   </tr>
   <tr>
@@ -139,16 +139,20 @@ Melodee's official `melodee.screen/1` extension.
     </td>
   </tr>
   <tr>
-    <td align="center" colspan="2">
+    <td align="center" width="50%">
+      <a href="https://github.com/hdslave/hdslave-Echelon-Synth"><img src="https://raw.githubusercontent.com/hdslave/hdslave-Synths-and-Drum-Machines/4ecc3e8a26ea9fdce0575cc31c48c96693707b3e/docs/previews/mpc/echelon.webp" alt="Echelon eight-oscillator synth interface on hdslaveOS" width="320"></a><br>
+      <b><a href="https://github.com/hdslave/hdslave-Echelon-Synth">Echelon</a></b> — eight-oscillator synth for stacks and chords, with an 8-step sequencer
+    </td>
+    <td align="center" width="50%">
       <a href="https://github.com/hdslave/hdslave-Cortex-Filter"><img src="docs/images/plugins/cortex-filter.gif" alt="Cortex Filter 3D morphing filter interface on hdslaveOS" width="320"></a><br>
       <b><a href="https://github.com/hdslave/hdslave-Cortex-Filter">Cortex Filter</a></b> — the effect: a stereo 3D morphing filter with a filter sequencer
     </td>
   </tr>
 </table>
 
-<p align="center">The <a href="https://github.com/hdslave/hdslave-MPCSample-Synths-and-Drum-Machines"><b>hdslave MPC Sample Synths &amp; Drum Machines</b></a> hub collects all eleven, with one download for the set.</p>
+<p align="center">The <a href="https://github.com/hdslave/hdslave-MPCSample-Synths-and-Drum-Machines"><b>hdslave MPC Sample Synths &amp; Drum Machines</b></a> hub collects all twelve, with one download for the set.</p>
 
-> **Desktop CLAP versions (macOS & Windows):** Each plug-in repository also includes a separate desktop CLAP build in its `mac-clap/` folder (for FL Studio and other desktop CLAP hosts) with all MPC screens on one interactive panel and MIDI Learn.
+> **Desktop CLAP versions (macOS & Windows):** Each plug-in repository but Echelon's also includes a separate desktop CLAP build in its `mac-clap/` folder (for FL Studio and other desktop CLAP hosts) with all MPC screens on one interactive panel and MIDI Learn.
 
 ### Opening a plug-in screen
 
@@ -280,7 +284,7 @@ page and control, read the [user guide](docs/GUIDE.md).
 
 ## Install
 
-Download the **Complete SD Card Install** for hdslaveOS and all eleven MPC
+Download the **Complete SD Card Install** for hdslaveOS and all twelve MPC
 plug-ins, or the **OS-only** ZIP to update an existing install. Install
 the unsigned ZIP by hand. [Latest hdslaveOS release](https://github.com/hdslave/hdslaveOS/releases/latest)
 
@@ -324,14 +328,21 @@ the `Melodee` folder at the top level), in any subfolders. hdslaveOS loads:
 Plug-ins built only for Windows or macOS do not run on the MPC. The
 plug-in picker shows them dimmed, with the reason.
 
-The latest complete installer and the standalone collection contain the same
-eleven MPC plug-ins. The included `MPC-PLUGINS.tsv` lists the exact source
-revisions and file hashes. [Complete installer](https://github.com/hdslave/hdslaveOS/releases/download/v0.11.0-hdslave.1/hdslaveOS-MPC-Sample-Complete-SD-Card-Install-v0.11.0-hdslave.1-Reverie-0.6.9-unsigned.zip) · [11-plug-in collection](https://github.com/hdslave/hdslaveOS/releases/download/v0.11.0-hdslave.1/hdslaveOS-MPC-Sample-11-CLAP-Plugins-v0.11.0-hdslave.1-Reverie-0.6.9.zip)
+The complete installer and the plug-in pack of a release contain the same
+twelve plug-ins. The included `MPC-PLUGINS.tsv` lists the exact source
+revisions and file hashes.
 
-The installer includes **hdslave Slink 0.9.21**. In **Stage → Panel**, open Pattern and press Minus for Step Edit. Note, gate, accent and slide edits are saved with each seed. [Standalone MPC download](https://github.com/hdslave/hdslave-Slink-Synth/releases/download/v0.9.21/Slink-0.9.21-MPC-Sample.zip) · [All editions and release notes](https://github.com/hdslave/hdslave-Slink-Synth/releases/tag/v0.9.21)
-Keep the supplied `hdslave TB-MPC-3-P-0.clap` filename for saved projects.
+| hdslaveOS 1.1.0-hdslave.3 for the MPC Sample | |
+| --- | --- |
+| hdslaveOS and all twelve plug-ins | [Complete SD Card Install](https://github.com/hdslave/hdslaveOS/releases/download/v1.1.0-hdslave.3/hdslaveOS-MPC-Sample-Complete-SD-Card-Install-v1.1.0-hdslave.3-unsigned.zip) |
+| hdslaveOS alone | [OS-only ZIP](https://github.com/hdslave/hdslaveOS/releases/download/v1.1.0-hdslave.3/hdslaveOS-MPC-Sample-SD-Card-Install-v1.1.0-hdslave.3-unsigned.zip) |
+| The twelve plug-ins alone | [Plug-in pack](https://github.com/hdslave/hdslaveOS/releases/download/v1.1.0-hdslave.3/hdslaveOS-MPC-Sample-12-CLAP-Plugins-v1.1.0-hdslave.3.zip) |
 
-<a href="https://github.com/hdslave/hdslave-Slink-Synth/blob/v0.9.21/docs/screen.md#silver-panel-on-mpc"><img src="https://raw.githubusercontent.com/hdslave/hdslave-Slink-Synth/v0.9.21/docs/slink-mpc-pattern.png" width="320" alt="Slink silver MPC panel in Stage"></a>
+Slink's file on the card is `hdslave TB-MPC-3-P-0.clap`. Keep that name, so
+saved projects find it. In **Stage → Panel**, open Pattern and press Minus
+for Step Edit: note, gate, accent and slide edits are saved with each seed.
+
+<a href="https://github.com/hdslave/hdslave-Slink-Synth/blob/v0.9.33/docs/screen.md#silver-panel-on-mpc"><img src="https://raw.githubusercontent.com/hdslave/hdslave-Slink-Synth/v0.9.33/docs/slink-mpc-pattern.png" width="320" alt="Slink silver MPC panel in Stage"></a>
 
 The Melodee synths are free downloads:
 [Melodee Poly](https://github.com/keremimo/mpc-vst-melodee-poly/releases/latest), [Melodee PD](https://github.com/keremimo/mpc-vst-melodee-pd/releases/latest) and
@@ -369,8 +380,8 @@ and package (`release.sh` itself makes Melodee's
 signed releases and needs its author's key):
 
 ```sh
-MELODEE_VERSION=v0.11.0-hdslave.1 ./build.sh
-python3 tools/package_unsigned.py v0.11.0-hdslave.1
+MELODEE_VERSION=v1.1.0-hdslave.3 ./build.sh
+python3 tools/package_unsigned.py v1.1.0-hdslave.3
 ```
 
 This writes `dist/hdslaveOS-MPC-Sample-<version>-unsigned.zip`.

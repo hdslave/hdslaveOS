@@ -553,7 +553,7 @@ card to someone else.
 
 Install the unsigned release ZIP by hand. Download the **OS-only** ZIP
 to update the OS, or the **Complete SD Card Install** to update the OS
-and all eleven hdslave plug-ins together. [Latest hdslaveOS release](https://github.com/hdslave/hdslaveOS/releases/latest)
+and all twelve hdslave plug-ins together. [Latest hdslaveOS release](https://github.com/hdslave/hdslaveOS/releases/latest)
 
 1. Save your project, exit to the stock app, and power off. Back up the card
    on your computer and extract the ZIP.

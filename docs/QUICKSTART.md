@@ -23,7 +23,7 @@ You need:
 - On firmware 1.4: **Developer Mode** on, in the stock app's Settings on
   the **DEV ENHANCEMENTS (BETA)** page.
 - A microSD card.
-- The **Complete SD Card Install** ZIP for hdslaveOS and eleven plug-ins,
+- The **Complete SD Card Install** ZIP for hdslaveOS and twelve plug-ins,
   or the **OS-only** ZIP. [Latest hdslaveOS release](https://github.com/hdslave/hdslaveOS/releases/latest)
 
 The OS-only ZIP holds `autorun/` and `autorun.sh` at its top level.
@@ -274,7 +274,8 @@ control while nothing plays. A new project is saved as **Project 1**,
 **Project 2** and so on. To give it a name of its own:
 
 1. Press **SHIFT** + **Pad 16** to open **Project**.
-2. Press **B1** (**SAVE AS**).
+2. Press **SHIFT** + **B1** (**SAVE AS**). On a project that has no file yet,
+   **B1** alone reads **SAVE AS**.
 
 ![Project: SAVE AS, OPEN, NEW](images/screens/project.png)
 

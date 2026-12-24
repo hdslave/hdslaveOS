@@ -2,9 +2,14 @@
 
 Changes in Melodee for the Akai MPC Sample. Install and update steps, and the notes of earlier versions, are on the [releases page](https://github.com/keremimo/melodee-sample/releases).
 
-## hdslaveOS, after 1.1.0
+## hdslaveOS 1.1.0-hdslave.3 (2026-12-23)
 
-What hdslave's fork fixes on top of Melodee 1.1.0, not released yet.
+What hdslave's fork changes and fixes on top of Melodee 1.1.0. Its installer is on [hdslaveOS's releases page](https://github.com/hdslave/hdslaveOS/releases).
+
+### New
+
+- **Pictures in the plug-in picker.** A plug-in's picture shows on its row, and larger for the plug-in under the cursor. The hdslave plug-ins bring theirs. For any other, put a picture with the plug-in's name beside it on the card.
+- **Echelon** joins the hdslave plug-ins: eight oscillators as one stack or as chords, with an 8-step sequencer.
 
 ### Changed
 
@@ -22,6 +27,8 @@ What hdslave's fork fixes on top of Melodee 1.1.0, not released yet.
 - **A SAVE AS or DUPLICATE cut off by a power cut leaves no half files.** A take cut short could take the place of the good one when the project was opened, and a duplicate could have empty files. What a cut-off save left under a new name is removed when you open the project list, so the name is free again.
 - **A project moved into a folder never takes the name of one that is being saved there.** The save went over it.
 - **SAVE KIT never goes over a project that is on its way to Kits.** It takes the next free number.
+- **SAVE KIT says saved once the kit is on the card.** It said so at once, also when the card was full and there was no kit. **MPC APP**, **POWER OFF** and **SD card access** now wait for a kit on its way.
+- **A refusal on the Project page goes once it is over**: **No card for projects** when the card is back, **A project has that name** with the next rename or as you leave the page.
 - **LOAD KIT from an MPC project leaves the takes alone** of one that is open and not saved yet.
 - **DUPLICATE, RENAME and MOVE do all of it or nothing**, and say so if the card fails at a project's samples, takes or prints.
 - **A project or a take's overview the card cannot read no longer ends Melodee.** The project says **Could not open**.
