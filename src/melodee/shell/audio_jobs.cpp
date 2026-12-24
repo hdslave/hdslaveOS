@@ -256,7 +256,8 @@ void Context::let_take_go() { // as Seq Record off does
         restore_pattern(audio_free_edit->track, unsigned(audio_free_edit->pattern), *audio_free_edit->pattern_before);
 }
 void Context::without_take(const std::string& path, std::function<void()> act) {
-    if (audio_take_track < 0 || !(same_on_card(path, project_path) || same_on_card(path, save_anchor.path))) { act(); return; }
+    const bool its = same_on_card(audio_folder(path), take_folder) || same_on_card(path, project_path) || same_on_card(path, save_anchor.path);
+    if (audio_take_track < 0 || !its) { act(); return; }
     let_take_go();
     take_gone.push_back(std::move(act)); // audio_tick()
 }
@@ -280,7 +281,9 @@ bool Context::record_audio(unsigned track) {
     take_since = std::filesystem::file_time_type::clock::now();
     // hdslaveOS: the audio thread first: with no room for its word nothing is armed, and its file would be waited for for good.
     if (!host.send({Type::AudioRecord, uint8_t(t), 0, 0, 0})) { notice(ui::Icon::Ban, "Busy"); return false; }
-    audio_tracks->record(take_job(t, tempo_now())); // none is being written: asked above
+    auto job = take_job(t, tempo_now());
+    take_folder = job.folder;
+    audio_tracks->record(std::move(job)); // none is being written: asked above
     audio_unsaid = 0;
     audio_take_track = int(t);
     audio_began = false;

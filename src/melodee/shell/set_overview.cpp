@@ -180,13 +180,9 @@ void overview_delete(Context& c, unsigned pad) {
     if (project_in_use(c, e->path)) { c.ui.overview_asks = -1; c.notice(ui::Icon::Ban, "In use"); return; } // its folders go with it (shell/delete_jobs.h)
     if (c.ui.overview_asks != at) { c.ui.overview_asks = int16_t(at); c.notice(ui::Icon::Trash, "Delete " + notice_name(e->name) + "? Again"); return; }
     if (!c.store) return;
-    c.without_take(e->path, [&c, path = e->path] {
-        c.store->remove(path);
-        if (path == c.project_path) c.file_gone(); // still open, but no longer on the card
-    });
     c.ui.overview_asks = -1;
-    c.store->list(c.project_folder);
     c.notice(ui::Icon::Trash, "Deleted " + notice_name(e->name));
+    delete_project(c, e->path);
 }
 
 void overview_confirm(Context& c) {

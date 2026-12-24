@@ -29,8 +29,9 @@
 //    was opened from. It is written as "<name>.part" and named once whole. Its number is new to the session and free in both
 //    folders. It lands in the project that was open when it began, however the save ends; the next save brings it along.
 //    Until it has landed that project is not left, nor may one asked for before it still come in ("Still writing", "Still
-//    loading"). Neither outlives its cause: a take armed that has not begun is none yet (it is disarmed as its project is
-//    left, renamed, moved or deleted), and every load hands back its end, a refused one too (ProjectStore::hand()).
+//    loading"). Neither outlives its cause: a take armed that has not begun is none yet (it is disarmed as the project is
+//    left, or as the one it was to lie beside is renamed, moved or deleted), and every load hands back its end, a refused
+//    one too (ProjectStore::hand()).
 // 4. A save brings every file its project names that is not known to be in its folder (BroughtFile), from where it is
 //    known to be. First all of them are copied beside, under names of their own that end in ".part". Once every one is whole
 //    and on the card, each gets the name of a whole copy (copying_name()), and once those are on the card the project's file

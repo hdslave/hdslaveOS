@@ -521,10 +521,7 @@ void project_ask_yes(Context& c, UiState::Ask kind) {
     if (path.empty() || !c.store) return;
     if (kind == UiState::Ask::DeleteProject) {
         if (project_in_use(c, path)) { c.notice(ui::Icon::Ban, "In use"); return; } // taken up since the question
-        c.without_take(path, [&c, path] {
-            c.store->remove(path);
-            if (same_on_card(path, c.project_path)) c.file_gone(); // still open, but no longer on the card
-        });
+        delete_project(c, path);
     } else if (kind == UiState::Ask::RevertProject) {
         c.store->load(path); // switch_to() clears dirty
         c.notice(ui::Icon::Undo, "Reverted to saved");

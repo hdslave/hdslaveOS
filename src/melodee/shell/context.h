@@ -723,13 +723,15 @@ public:
     // Recorded, or a loop's, and not in its clip yet (`track`: on that one): no project is renamed or moved then, nor this one
     // left. take_refuses(): said too. Since when: `take_since`. One armed that has not begun is not (take_waits()): there is
     // nothing of it to lose. let_take_go() disarms it, for a way out of the project; without_take() does before `act`, a
-    // rename, move or delete of `path`, if it was to lie there: done once nothing of it is on the card any more.
+    // rename, move or delete of `path`, if it was to lie there (`take_folder`: after a SAVE AS the first project's still):
+    // done once nothing of it is on the card any more, or it is in its clip, should it have begun at that moment.
     bool take_on_its_way(int track = -1) const;
     bool take_refuses(int track = -1);
     bool take_waits() const;
     void let_take_go();
     void without_take(const std::string& path, std::function<void()> act);
     std::vector<std::function<void()>> take_gone; // those acts
+    std::string take_folder;                      // where the last one armed goes
     int audio_unsaid = 0;                         // end_audio()'s word, while the audio thread's queue had no room for it
     std::filesystem::file_time_type take_since {};
     std::array<int, track_count> takes_gone {}; // each track's clips whose take could not be read, -1 while they are looked at

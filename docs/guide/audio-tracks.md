@@ -178,7 +178,8 @@ the clock was set back.
 
 Until a take is in its clip, the project cannot be left: **LOAD**, **NEW** and
 the other ways out say **Still writing**, from the count-in on. A track that
-is armed and still waits for its clip to come round is disarmed as you leave.
+is armed and still waits for its clip to come round is disarmed as you leave,
+and as you rename, move or delete the project.
 While another project loads, recording says **Still loading**. A project that
 lacks takes says how many as it opens (**1 take missing**) and with each save.
 

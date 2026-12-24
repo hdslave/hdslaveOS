@@ -1966,13 +1966,13 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             say(new_takes().empty(), "REC with the queue full:" + new_takes());
         }
         // Playing, with REC pressed after the top of a long pattern: the take waits for it to come round.
-        const auto armed = [&](House& h) {
+        const auto armed = [&](House& h, bool one_bar = false) {
             auto& c = h.c();
             c.ui.track = 4;
             c.project.tracks[4].pattern = 5;
             auto& p = c.patterns.at[4][5];
             p.free = false;
-            p.length = c.project.max_length(5);
+            p.length = one_bar ? uint16_t(4 * ticks_per_quarter) : c.project.max_length(5);
             c.sync_pattern(4, 5);
             h.host->send({Command::Type::Pattern, 4, 0, 0, 5});
             h.pass();
@@ -2114,6 +2114,67 @@ static void prints_kept(const std::string& top, const std::string& plugin, const
             ask(h.c(), UiState::Ask::DeleteProject, 1);
             press(h, SurfaceButton::TopRight);
         }, [&](House& h) { return h.c().project_path.empty() && !fs::exists(other) && !fs::exists(projects + "/L Audio"); });
+        // Armed in K, and saved under another name before it began: it was to go to K's folder still.
+        const std::string third = projects + "/M.mldp";
+        const auto save_as = [&](House& h) {
+            h.c().save_project_to(third);
+            h.until("saved under another name", [&] { return !h.c().file_save_out(); });
+            CHECK(h.c().project_path == third && fs::exists(third) && h.c().audio_take_track == 4 && h.host->audio_take().cued());
+            h.shell->ui().notice[0] = 0;
+        };
+        const auto rename_first = [&](House& h) {
+            h.c().name_path = file;
+            h.c().open_name(NameTarget::ProjectRename, "N", 31, false);
+            h.c().finish_name();
+        };
+        const auto no_samples = [](House& h) { for (unsigned n = 0; n < sample_slots; ++n) if (h.c().project.samples[n].used()) h.c().project.samples.edit(n) = {}; }; // one played from its folder keeps a project
+        const auto delete_asked = [&](House& h, const std::string& path) {
+            no_samples(h);
+            h.c().load_asked = path;
+            ask(h.c(), UiState::Ask::DeleteProject, 0);
+            SurfaceEvent e; // no pass() yet: begun() keeps the queue full from here on
+            e.input.kind = SurfaceInput::Kind::Button;
+            e.input.index = uint8_t(SurfaceButton::TopRight);
+            e.input.pressed = true;
+            h.shell->surface(e, h.now += 5);
+            e.input.pressed = false;
+            h.shell->surface(e, h.now += 5);
+        };
+        const auto delete_on_its_pad = [&](House& h, const std::string& path) {
+            no_samples(h);
+            h.c().project_folder.clear();
+            overview_open(h.c());
+            int pad = -1;
+            h.until("its pad", [&] { ProjectStore::View v; h.store->view(v); for (const auto& e : v.entries) if (e.path == path) pad = e.pad; return pad >= 0; });
+            for (int n = 0; n < 2; ++n) overview_delete(h.c(), unsigned(pad)); // asked, and again
+        };
+        const auto first_gone = [&](House& h) { return h.c().project_path == third && !fs::exists(file) && !fs::exists(projects + "/K Audio"); };
+        way("RENAME of the first project after SAVE AS", file, [&](House& h) { save_as(h); rename_first(h); },
+            [&](House& h) { return first_gone(h) && fs::exists(projects + "/N Audio/" + audio_take_name(1)); });
+        way("MOVE of the first project after SAVE AS", file, [&](House& h) { save_as(h); row(h, file); h.c().ui.move_open = true; h.c().ui.move_cursor = 0; press(h, SurfaceButton::WheelPush); },
+            [&](House& h) { return first_gone(h) && fs::exists(projects + "/Set/K Audio/" + audio_take_name(1)); });
+        way("DELETE of the first project after SAVE AS", file, [&](House& h) { save_as(h); delete_asked(h, file); }, first_gone);
+        way("DELETE of the first project on its pad after SAVE AS", file, [&](House& h) { save_as(h); delete_on_its_pad(h, file); }, first_gone);
+        // The take begins at that very moment, before the audio thread hears that it is not to: it is kept, and what it is in.
+        const auto begun = [&](const std::string& what, const std::string& open, const std::function<void(House&)>& act, const std::string& kept, const std::string& folder) {
+            again();
+            House h(hw, card);
+            h.open(open);
+            if (open == other) load_sound(h.c().project.tracks[4], EngineKind::Audio, 0);
+            armed(h, true);
+            h.tone = 0.5;
+            act(h);
+            for (int n = 0; n < 2000 && h.host->audio_take().cued(); ++n) { fill(h); h.pass(); }
+            h.until("it let go", [&] { return let_go(h); });
+            passes(h, 60);
+            const unsigned take = h.c().patterns.at[4][5].audio.take;
+            say(take && fs::exists(projects + "/" + folder + "/" + audio_take_name(take)), what + " as the take begins: it is lost," + (new_takes().empty() ? " no file" : new_takes()));
+            say(fs::exists(kept), what + " as the take begins: " + kept + " is not there, '" + h.notice() + "'");
+        };
+        begun("DELETE", other, [&](House& h) { fill(h); delete_asked(h, other); }, other, "L Audio");
+        begun("DELETE on its pad", other, [&](House& h) { fill(h); delete_on_its_pad(h, other); }, other, "L Audio");
+        begun("DELETE of the first project after SAVE AS", file, [&](House& h) { save_as(h); fill(h); delete_asked(h, file); }, file, "K Audio");
+        begun("RENAME of the first project after SAVE AS", file, [&](House& h) { save_as(h); fill(h); rename_first(h); }, projects + "/N.mldp", "N Audio");
         { // another project's name is none of its business: it stays armed
             again();
             House h(hw, card);

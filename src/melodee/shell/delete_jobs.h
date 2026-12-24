@@ -32,6 +32,8 @@ bool plugins_erase(Context& c);
 // A project's folders (shell/project_samples.h project_tails) go with it, and the open project plays a sample in one: it stays.
 // Asked again at the question's yes, as a file is.
 bool project_in_use(const Context& c, const std::string& path);
+// hdslaveOS: the player's yes: gone, or "In use" after all, where a take armed for its folder began at that moment.
+void delete_project(Context& c, const std::string& path);
 // B3 on the question: deleted on the library's thread; its notice says how it went.
 void delete_asked(Context& c);
 // Every pass: the plug-in picker listed again after a deletion.

@@ -8,6 +8,7 @@
 #include "melodee/shell/device_places.h"
 #include "melodee/shell/files_view.h"
 #include "melodee/shell/project_samples.h"
+#include "melodee/shell/project_store.h"
 #include "melodee/shell/sample_library.h"
 #include "melodee/shell/sample_lists.h"
 #include <algorithm>
@@ -62,6 +63,15 @@ bool project_in_use(const Context& c, const std::string& path) {
     std::vector<std::string> folders;
     for (const char* tail : project_tails) folders.push_back(project_folder_of(path, tail).string());
     return slot_plays(c, folders);
+}
+
+void delete_project(Context& c, const std::string& path) {
+    c.without_take(path, [&c, path] {
+        if (project_in_use(c, path)) { c.notice(ui::Icon::Ban, "In use"); return; }
+        c.store->remove(path);
+        if (same_on_card(path, c.project_path)) c.file_gone(); // still open, but no longer on the card
+        c.store->list(c.project_folder);
+    });
 }
 
 bool samples_erase(Context& c) {
